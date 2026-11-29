@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 295
+**Status revision:** 296
 
-**Stage:** CognitiveOS #108 continuation plan: owner decisions recorded
+**Stage:** CognitiveOS #108 continuation plan: in-progress work located and backed up
 
-**Summary:** Recorded two owner decisions in the continuation plan: containment (linux) becomes a required Workbench main check once the integration branch lands, and the #118 dedicated SEA-Forge service account is provisioned by the owner (instructions given; the owner supplies the uid).
+**Summary:** Before the owner restarts WSL to provision the #118 service account, recorded the three uncommitted in-progress worktrees in the continuation plan and saved them as checksummed patches in ~/projects/_backups/wip-20261129/. Stopped the leftover pg0 instances.
 
 **Verified:**
 
-- Plan section 4H updated; evidence ledger appended.
+- Patches written with SHA256SUMS; no pg0 or build processes left running.
 
 **Limits:**
 

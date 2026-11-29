@@ -42,6 +42,18 @@ A new agent should start here: read this file, then the evidence ledger, then ac
 
 ## 3. State at handoff
 
+### Uncommitted in-progress work (from agents stopped by the usage limit)
+
+Each piece is still in its worktree, and is also saved as a patch in `~/projects/_backups/wip-20261129/`. That directory has a `README.txt` with the base SHAs and `SHA256SUMS`.
+
+| Work | Worktree | Branch | Base |
+|---|---|---|---|
+| Cognate #94: I3/I5/I6 invariant work (unverified, mid-debug) | `~/projects/_wt/cognate-rlm113` | `fix/rlm-dispatch-intent` | a61347a |
+| Workbench SEA/RealityTrace CI gate (started) | `~/projects/_wt/ci-sea` | `ci/required-sea-realitytrace` | 3a29ddc |
+| DomainForge leap-second ordering fix (started, untested) | `~/projects/_wt/df-leap` | `fix/leap-second-order` | 00c8740 |
+
+Treat all of it as an unreviewed draft: read it, keep what is right, and test it before committing.
+
 ### Done and merged
 
 | Item | Evidence |
