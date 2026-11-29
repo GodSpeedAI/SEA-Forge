@@ -1,16 +1,14 @@
 # Current status
 
-**Status revision:** 293
+**Status revision:** 294
 
-**Stage:** Local records committed and leftovers removed
+**Stage:** CognitiveOS #108 continuation plan recorded
 
-**Summary:** Committed the uncommitted FDE convergence, CognitiveOS design and domain-modeling records from 2026-11-12 to 2026-11-26, removed a stale contracts schema copy and an identity-staging diagnostic bundle after a verified backup, and allowlisted 97 git commit SHAs that gitleaks misread as Sourcegraph tokens.
+**Summary:** Recorded the CognitiveOS #108 and WP-23 continuation plan (.agents/plans/20261129_cognitiveos-108-continuation.md) and the updated evidence ledger, so another agent can finish the work: DomainForge 0.23.0 release, the SEA chrono-to-time swap that unblocks #128/#129/#130, the Cognate #94 aggregate, Workbench CI coverage for SEA and RealityTrace suites, the remaining #108 tickets and the final report.
 
 **Verified:**
 
-- Gitleaks on every committed path with the repository config: no leaks. The 166 earlier hits were 97 unique 40-hex commit SHAs in the OD-4 branch-backup ledger; the allowlist is scoped by rule, path and exact value.
-- Backup ~/projects/_backups/sea-rs-untracked-leftovers-20261127.tar.gz: 15,775 entries, equal to the source file count; sha256 verified. Only two dead socket files were skipped.
-- bun run generate:contracts after removing workbench/packages/contracts/schema and generated/PendingApproval.ts leaves generated/ unchanged: the generator reads the repository-level contracts/schema, and PendingApproval was renamed to CaseTaskApproval in #87.
+- Plan cross-checked against the evidence ledger and live PR state on 2026-11-29: DomainForge #188/#189 and RealityTrace #22/#23 merged; Workbench integration at 3a29ddc green on hosted verify 46222686160.
 
 **Limits:**
 
@@ -18,11 +16,4 @@
 - The deja machine-local rule cache .deja/live_rules.jsonl is now gitignored; the shareable .deja/memory.jsonl is not.
 - Hosted SEA lint and Security are red on main from RUSTSEC-2026-0592 (url) and RUSTSEC-2026-0543 (chrono unmaintained); the url fix and chrono migration are separate work.
 
-**Next:** Land the url advisory fix, then the chrono-to-time migration across DomainForge, RealityTrace and SEA.
-
-**Evidence:**
-
-- .agents/reports/2026-11-26-cognitiveos-108-wp23/evidence-ledger.md
-- .gitleaks.toml
-- workbench/packages/contracts/README.md
-- .gitignore
+**Next:** Follow .agents/plans/20261129_cognitiveos-108-continuation.md section 4 in order: DomainForge 0.23.0, RealityTrace advisories, the SEA chrono swap, Cognate #94, Workbench SEA/RealityTrace CI, the remaining #108 tickets, then merge to main and the final report.

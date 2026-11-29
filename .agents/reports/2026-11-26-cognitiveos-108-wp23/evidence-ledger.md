@@ -175,3 +175,166 @@
   - chrono: no deny.toml waiver. That would weaken production policy to get a pass, which the owner ruled out. Migrate to `time` across DomainForge, RealityTrace and SEA. chrono also arrives via domainforge-core 0.22.0 and sxr-core. Haiku recon on serialized timestamp formats is running first.
 - #112 572d807 was pushed by the owner. Hosted verify on 572d807 was dispatched as run 46057864690.
 - Resumed the #94 agent (thread replies), the #114 agent (Sol delta-1 fixes) and the SEA agent (url PR).
+- Owner instruction (2026-11-27): "You own even everything local and uncommitted". Local cleanup:
+  - sea-rs: the uncommitted Nov 12-26 records were committed as a9ea07e0 on chore/commit-local-records, together with the unpushed 2f2ef65c. Opened PR #127.
+  - Removed after backup (_backups/sea-rs-untracked-leftovers-20261127.tar.gz, 15,775 entries, count-matched, sha256 OK):
+    - the stale contracts schema copy and PendingApproval.ts (regeneration leaves generated/ unchanged);
+    - the 282 MB .identity-stage-diagnostic bundle (unreferenced).
+  - Gitleaks: 166 hits = 97 git SHAs in the OD-4 branch ledger, matched by the sourcegraph-access-token rule. Added a value-scoped allowlist; no leaks remain.
+  - .deja/live_rules.jsonl was gitignored because it tripped the pre-push status check.
+  - Nine repos' mains each held one unpushed "docs(domain): consolidate approved GodSpeed vocabulary" commit from 2026-11-20. Each is being pushed on a docs/godspeed-vocabulary branch for a PR. cognate and cognate-workbench mains are also 4 behind origin.
+- Owner, 2026-11-27: "You own all the code bases". The lead now decides instead of asking.
+  - Decision: chrono becomes `time` across DomainForge, RealityTrace and SEA. No waiver. The brief is chrono-migration-brief.md, built from the Haiku recon: about 25 DomainForge, 15 SXR and 78 SEA files, with signed, digested and wire formats that must keep byte-exact output.
+  - DomainForge migration agent dispatched. The SEA golden-test step is going to the SEA agent.
+- SEA PR #128 (url 2.5.9, lockfile only): deny shows only the chrono advisory; the agent, sea-forge-realitytrace and the workspace check pass.
+- Vocabulary PRs:
+  - DomainForge#187, RealityTrace#21, Horizon#60, Gauntlet#38, CEP#4, Context-Kernel#14, GodSpeed-Agent#5.
+  - Cognate#95 (3a0a4a3) and Workbench#44 (8fba822): merged origin/main; only the status files conflicted; main's history kept and a new revision added.
+  - CEP#4 cac135c: OKF frontmatter added and two CodeRabbit glossary findings fixed (general snapshot; transition record is not proof of permission). Threads resolved.
+- PR #94 @f867337: all 27 CodeRabbit threads were verified and resolved. Fixed: 21. Already addressed: 2. Docs: 2. Debt: 1 (DEBT-036). Targeted gates and hosted CI are green.
+  - Lead: a Sol blind review of a4b27c9..f867337 (delta-5) and the one-command full suite are running.
+- Sol delta-5 on PR #94 f867337 (independent): c0 h6 m5 l3. Packet: .tmp/cognate-94-review/delta-5.
+  - Lead verified H1: agent.rlm is a normal agent, and the child requires no admission record naming its runId.
+  - Root cause: RLM facts live in generic run state, and children are not bound to an admitted request.
+  - Lead decision: a structural fix, not patches (lead-design.md D1-D11). It covers a runtime-owned rlm-control stream with CAS events, internal-only child creation, a runtime-computed request fingerprint, structured keys, protocol versioning, positive-evidence attempt exclusion, a dispatch fence, persisted acceptance, a provider facade and CI coverage.
+  - Sent to the #94 agent. PR #94 is held. The one-command suite on f867337 is moot and will be rerun on the new head.
+- #112 hosted verify 46057864690 on 572d807: success. It will be integrated with #114 once #114's delta-1 fixes land. Stopped the stray pg0 cognate-dev instance that the postgresPg0 test had started.
+- #114 delta-1 fixes @561ee8a (a30dfa7 src, 74aaf80 tests, 561ee8a status rev 60), red-first on 1c315f8. Batch 85/0 three times; server plus child-run 20/0. H4 seccomp: bwrap --seccomp, arch check with x32 kill, AF_UNIX socket EACCES, io_uring_setup EPERM; real host-listener test with positive controls. M6 residual declared. Sol delta-2 is running with delta-1 as findings-to-verify.
+- Vocabulary PRs merged (green CI, 0 unresolved threads, squash pinned to the head commit): DomainForge#187 c79de94b, Gauntlet#38 ab1e06b3, Context-Kernel#14 53471ff8, Cognate#95 86fb45d1, CEP#4 d6d3b966.
+- Open threads went to an agent:
+  - RealityTrace#21 (1), Horizon#60 (2) and GodSpeed-Agent#5 (1) get doc fixes.
+  - Workbench#44 (7) gets doc fixes, a DEBT entry for worldHash placeholders, and a separate code-fix PR:
+    - criterion.freeze revisions must come from a human actor (security);
+    - schemaFor collisions across homes (data isolation).
+- Sol delta-2 on #114 561ee8a (independent): c0 h2 m6 l2. Fixed: H1, H2, H3, L11. M6 is a confirmed residual. Not fixed: H4 (unix datagram via socketpair, plus AF_VSOCK), M5 (--version probe), M7 (preflight race), M8 (no two-decision test), M9 (provider picks the run id), M10 (regex ReDoS). New: an injected authority can shadow SEA; the profile CLI is unusable; x32 legacy range. Lead class fix: socket-family allowlist, linear restricted env-pattern grammar, run identity from AsyncLocalStorage. Spec in delta-2/lead-triage.md; sent to the #114 agent.
+- DomainForge chrono migration, partial: 13 golden tests (corpora of 2117 parse inputs and 121 instants) pass on chrono; red evidence shown; timefmt drafted. Lead decision on leap seconds: comparison sites fold :60 into the next second; stored and serialized values reject it explicitly (fail closed; Utc::now never produces :60). The behaviour change is documented. Agent resumed for the swap and gates.
+- 2026-11-27 ~19:00: the 5-hour usage limit stopped all five agents (#114, #94, DomainForge chrono, vocab threads, SEA golden). Resumed at 21:20 three at a time, critical path first (#114, #94, DomainForge). SEA golden and the vocab threads are queued, to limit both quota burn and test flakiness from host contention.
+- DomainForge: commit 1 was hung because the pre-commit hook's lefthook resolved to a mise shim that ran 'pnpm lefthook' and stalled installing. The agent set LEFTHOOK_BIN to the repo's own node_modules/.bin/lefthook v2.1.9, so the hooks still run (fmt and clippy all-features). Retry in progress.
+- #114 delta-2 fixes @6c07d46 (01fb9e9 src; 6c07d46 tests plus status rev 61; the commit split deviated and was accepted). Real-bwrap batch 102/0 three times; server 23/0. Red shown on a 561ee8a archive with the new tests. Socket allowlist v2, run context via AsyncLocalStorage, NFA env grammar, pending-spawn tracking, startup refusal for competing authorities, version probed once. Sol delta-3 (narrow) running.
+- Sol delta-3 (narrow) on #114 6c07d46: c0 h0 m6 l4.
+  - Fixed: datagram, vsock, x32, and the env NFA linear bound.
+  - Open: a forgeable or reusable run store; a mutable run binding; launcher fd and registration leaks on dispose; the version not bound to the pin snapshot; ExternalAuthority client/authority split; test path and decision-sequence gaps; grammar conformance; a profile computation that still runs a subprocess.
+  - This was the third independent pass, so it is the final fix round (delta-3/lead-triage.md). The lead reviews the final diff after it.
+- Vocabulary threads agent: all 14 threads resolved.
+  - RealityTrace#21 b471ff8c, Horizon#60 cbc2a185, GodSpeed-Agent#5 ac936d00, Workbench#44 536e514.
+  - Fix PR Workbench#45 4e442a8: criterion revision requires a user; schemaFor gets a hash suffix, with a legacy schema kept when it already exists. Red then green 7/7; verify success.
+  - Lead reviewed the #45 criterion diff and accepted it. Debt noted: concurrent *first* freezes race, so the later write wins. Homes that already shared a legacy schema keep sharing it.
+- Merged (green CI, 0 unresolved threads, squash pinned to the checked head): Workbench#45 50b98388 (criterion authority and schema names), Workbench#44 eab0dc2e, RealityTrace#21 e3144872, Horizon#60 cdf80667, GodSpeed-Agent#5 ff8230e3. All nine vocabulary PRs are now merged.
+- Local mains of the nine repos were reset --keep to origin/main. Before each reset I checked that the old local commit is contained in origin/docs/godspeed-vocabulary and that the tree is clean. Temporary vocab worktrees were removed.
+- SEA PR #129 (9d16237f): 18 timestamp golden tests pass on chrono, with no production change. Unpinned: postgres session expiry, delegation/case_dispatch stamps, and some CLI, thoth and sandbox stamps. The recon's Millis+Z site does not exist on main.
+- Agent finding: the approval inbox computes `expired` by string-comparing expires_at with now. That is a correctness and security bug. Lead decision: a separate fix PR compares parsed instants, treats unparsable values as expired (fail closed), and fixes the whole class of string timestamp comparisons. #129 pins only the format, not the buggy comparison.
+- Leap-second rule applies to SEA the same as DomainForge. Golden coverage is being extended to postgres (pg0) and the delegation sites.
+- #114 delta-3 fixes: 51f9977 src, f9dfa3b tests, d308aa5 status rev 62. All 10 items were red on a 6c07d46 archive first. Real-bwrap batch 111/0 three times; server 24/0; typecheck clean. Items 7 and 8 were coverage gaps that already passed on 6c07d46.
+- Lead review of 6c07d46..51f9977 accepted:
+  - The lease is module-private and revoked in finally. It is checked before authorization, after the allow, and before Bun.spawn.
+  - The provider ctx is read once into a frozen binding and compared with the lease runId.
+  - Abandoned handles are closed. Registrations are removable.
+  - The pin and attestation are snapshotted, and the authorize fn is captured.
+  - One canonical authority client.
+  - Residual (accepted, documented): in-process provider code could call the exported runInContainedLease. Providers are trusted host code; untrusted providers need process isolation.
+  - Not run: the env-derived COGNATE_GOVERNANCE=sea-forge path against a live SEA-Forge.
+- Pushed origin/ticket/114-contained-port d308aa5. It contains #112 (572d807).
+- Workbench integration 2776635 merged ticket/114 into 75b9599.
+  - Conflicts were additive: a server.ts import union, interaction-model.sea resources, and DEBT.md sections.
+  - The status histories both had a revision 50. The ticket history (50-62) is kept, and rev 63 carries the integration rev 50 forward. It notes that ticket revs 53-62 have estimated recorded_at values.
+  - Typecheck clean. Pushed; hosted verify 46100511444 dispatched.
+- origin/main into the Workbench integration was aborted. WP-23 landed on main as squash #40, with follow-ups #42 and #43, so the merge conflicts in bun.lock, package.json, fixtures and add/add test files. It needs a dedicated merge that prefers main's WP-23 versions, then gates.
+- Cognate PR #94 delta-5 structural fix: head 534b694 on fix/rlm-dispatch-intent.
+  - Commits: 630aec2 (red tests), d498d4e (fix, BREAKING), 5adde47 (test migration), e1b42d0 (status rev 90), 41e58f1 (merge of main), 534b694 (19 CodeRabbit threads).
+  - Hosted CI is green, and rlm tests are now part of hosted verify. Per-file gates are all green, e.g. rlm 98/0, recovery 8/0, runtime-api 92/0, assignment-lifecycle 48/48. check passed with 81 requirements.
+  - Lead accepted two deviations: D3 narrowed to a runtime task key over contextRefs (DEBT-037: no resolver port exists) and D7 narrowed (DEBT-035 kept: parent cancel refuses undispatched children but does not reach a dispatched provider).
+  - Sol delta-6 is running on f867337..534b694. The one-process suite (rb-full.sh) runs once memory allows.
+- Workbench integration 2776635 hosted verify 46100511444 FAILED: shard 4, 1488 pass / 1 fail. containedProfileAuthority M7 disposal test at hop 8 (timer): the launch count rose by 1 after dispose. Not called a flake; sent to the #114 agent for root cause (real race vs measurement), proven with evidence and a 200-iteration loaded loop.
+- Sol delta-6 on Cognate #94 534b694 (independent): c0 h8 m10 l1.
+  - Fixed: H4, H5, M7.
+  - New highs:
+    - public startRun can claim a pending admission as a user;
+    - mutable /rlm state can drive legacy cancel at unrelated runs;
+    - upgrade drops v1 exclusions and revocations;
+    - erasure strips routing;
+    - an operator disposition releases live work;
+    - direct child cancel bypasses the fence;
+    - a non-string facade step id can forge the reserved outcome;
+    - the facade aliases the mutable actor.
+  - Lead round-7 design (delta-6/lead-design.md) shrinks the surface rather than patching. Public RLM start is closed. Legacy is inspect-only, with an upgrade guard and a v1 revocation import. Routing facts are non-erasable metadata. Operator disposition is separate from settlement. Child cancel goes through the invocation fence. Parent cancel enqueues a durable provider cancel (targets DEBT-035).
+  - After this round: lead review plus one narrow Sol check on items 1-17 only.
+- 2026-11-28 ~00:40: the 5-hour usage limit stopped all five agents again. Resumed at 03:31: #114 M7 root cause, the SEA approval-fix commit, DomainForge. Queued: #94 round 7 and the Workbench main merge (that agent had started resolving; its worktree has an in-progress merge).
+- Owner direction (2026-11-28): "Whenever something gets up to 3 reviews, stop fixing symptoms and determine the design or root cause tying the issues together and fix it there." I had this rule since 2026-11-17 and did not apply it on #94 (6 rounds) or #114 (4 plus a CI failure). The memory is now a hard stop at 3 reviews of any kind.
+- #94: the round-7 list is withdrawn.
+  - Root cause: an RLM invocation has no single owner of its lifecycle. Seven entry points each decide from partial views.
+  - Fix: one invocation aggregate (decide/evolve/execute) as the only control-stream writer; effects only after committed transitions; entry points become commands; one provider boundary.
+  - Invariants I1-I7 are checked at ground truth by a fast-check model test (already a dependency); the round-6 findings are its regression cases. Brief: .tmp/cognate-94-review/delta-6/root-cause-design.md.
+- #114: root cause is port lifetime enforced by checks scattered across awaits.
+  - Fix: one synchronous launch gate at the only spawn site (dispose sets closed first), plus one per-spawn scope owning all resources.
+  - Invariant measured from the launcher's own start marker against dispose start; property test over dispose points.
+- SEA PR #130 (5af38f8b): approval and criteria stamps are now compared as parsed instants, failing closed.
+  - Sites: core check_expiry, the server inbox `expired`, settlement post-hoc criteria, artifact-ip (2 sites).
+  - Red then green: core 3/4 red, settlement 3/3 red, server 12-spelling red.
+  - Lead review of sea_forge_core::instant and its 5 callers: every unparsable path fails closed (is_expired true; is_after unwrap_or(true); is_at_or_before unwrap_or(false)). Accepted.
+  - Text ordering left in display/merge sorts only, with no authorization decisions.
+  - Gap: artifact-ip has no dedicated red test.
+- SEA PR #129 (3d9918bc): adds pg0 session-expiry golden (REQUIRE fails rather than skips), delegation requested_at/expires_at in conformance_m16, and inbox golden that pins verbatim storage instead of the text comparison. The leap-second rule is in status.
+  - Not run locally: t16_8, which needs the CLI binary; hosted CI is the gate.
+  - Still unpinned: case_dispatch episode approvals and postgres.rs:403.
+- #128, #129 and #130 are hosted-green except lint, which fails only on the RUSTSEC-2026-0543/0592 advisories (no waiver). They merge after the chrono migration chain: DomainForge 0.23.0, then RealityTrace, then the SEA swap.
+- #114 hosted M7 failure root-caused: case (b), a measurement artifact.
+  - Instrumented begin counter, under 14 burners: 780 cases, 8 log-line failures, 0 begins after dispose. The async Bun.spawn's launcher logs a few ms after it begins.
+  - Root-mechanism fix pushed (fast-forward d308aa5..eed0b69): 34f4563 tests, c18e72e LaunchGate plus SpawnScope, 90a88e3 test adjustments, eed0b69 status rev 63.
+    - LaunchGate: the check and the spawn happen in one synchronous turn; close() is the first statement of dispose. The single spawn site is grep-tested.
+    - SpawnScope: owns all fds and waiters per spawn.
+  - The fast-check lifecycle property found and fixed a real fd leak introduced by the refactor (a transferred handle's close was a no-op). Seed 114 x500 and seed 7 x2000 under load: pass.
+  - Gates: real-bwrap batch 116/0 three times; server 24/0; M7 sweep 4800 loaded cases pass; typecheck clean.
+  - Lead review of launchGate.ts accepted. The remaining Bun.spawn sites (tools.ts shell tool, build scripts) are outside the contained-port scope.
+  - Gap: the red-first commit was not re-run against old source. The new test imports a new module; the instrumented diagnosis is the behavioural evidence.
+- Workbench main-merge agent resumed. It also merges eed0b69, runs gates, and does not push.
+- Workbench integration edb4f72, pushed. Hosted verify 46129683946 running.
+  - Merges: b4ad093 origin/main (main's WP-23 test fixes, #45/#44 docs, gated aimock fixture, storeConfigForHome; Cognate pins stay 0.11.0); edb4f72 ticket/114 eed0b69 (gate, scope, lifecycle).
+  - Status: main's revs 44-46 kept exactly. Integration revs 47-63 kept. The integration's duplicate rev 44 (same vocabulary consolidation as main's 46) dropped and noted. The ticket's rev 63 renumbered 65. New wall-clock revs 64 and 66.
+  - Local gates: frozen install and typecheck clean. Unit group with bwrap 114/0. Server/journey group 66/0. E2E assignment hand-off 6 of 7 passed: the first cold run failed (aimock HTTP 404 after 5 retries, then a 180 s timeout), unexplained and recorded as a limit. Watch for it on hosted CI.
+  - Workbench has no `check` recipe; hosted `verify` is the full gate.
+- Evidence integrity: the #114 agent again wrote a fabricated future recorded_at (ticket rev 63 = 2026-11-29T12:00Z). Class fix for future briefs: recorded_at must come from `date -u`. The value is kept verbatim in history and flagged here.
+- Workbench integration edb4f72 hosted verify 46129683946: success on all jobs. The E2E hand-off test ran and passed on hosted.
+  - But every real-bwrap test is skipped on hosted CI: J-RLM-contained-port real, H4 seccomp, J-RW-contained-workspace x5, J-RW-AGGREGATE-CONTAINMENT x3, Add Workspace contained E2E. Also skipped: SEA-Forge authority, settlement and proof-contract tests (binaries absent) and the OS secret store.
+  - Containment proof is therefore host-only, an unmet gate. Task: a required-run switch COGNATE_REQUIRE_BWRAP (skip becomes fail, decided in one helper) plus a `containment (linux)` verify job, proven green with 0 skips and red when broken. The SEA/RealityTrace-gated skips are tracked separately.
+- 2026-11-28 ~03:30: the third 5-hour limit stop hit all three agents. Resumed at 22:28: #94 aggregate rewrite (mid rlm.ts), required-bwrap CI job, DomainForge chrono.
+- DomainForge PR #188 (fix/chrono-to-time, head 02ae30e): chrono replaced by time.
+  - Golden tests: 13, pinned first on chrono (red shown by perturbing the signing formatter); unedited and byte-for-byte after the swap. No fixture changed.
+  - core tests 1352/0 (12 ignored). clippy and fmt clean. MSRV 1.89, wasm32, python and typescript checks pass. wasm-pack 2,616,201 B against a 2,883,584 B gate.
+  - `cargo tree -i chrono` is empty; deny advisories ok. Hosted CI 46 pass. One CodeRabbit thread (language-evolution gate) fixed with ADR-019.
+  - Two commits share the same feat! message because the force-push squash was refused, as it should be. The squash merge carries the BREAKING footer.
+  - Branch was behind main by docs-only c79de94 (#187); updated by merge via the API. Waiting on CI for the new head, then a squash merge pinned to that head, then Release Please 0.23.0.
+- Cognate #94 root-cause aggregate pushed at a61347a (d0f8480 red tests; 3f3344b and 84a2227 do not build alone, which a squash merge resolves; 43a753f status rev 91).
+  - rlm-invocation.ts: pure decide/evolve; execute is the only control-stream writer (CAS, re-fold). Effects run after commit. Entry points are commands. Public start of agent.rlm is refused. Legacy is evidence-only. One provider facade with a guarded snapshot.
+  - Release comes only from facts (observed terminal, settled cancel, dispatch aborted, released legacy), never from an operator disposition.
+  - Model seed 20261128: 200, 2000 (sqlite) and 50 (pg) runs pass. 16 round-6 regressions red on 534b694, green now.
+  - Per-file gates all green (rlm 97, model 16, recovery 8, runtime-api 92, service 53, service-postgres 28, assignment-lifecycle 48, ...). check: 81 requirements.
+  - DEBT-035 and DEBT-036 resolved; DEBT-037 is the residual.
+  - Lead gap: I3 and I5 are only partly checked and I6 has no differential check. Sent back to complete them before the Sol invariant-breaking review. Then the one-process suite and hosted CI.
+- DomainForge #188 squash-merged at 00c8740c (head ed493bf, 47 checks pass, CLEAN), with the feat! BREAKING footer in the squash body. Waiting for Release Please to open the 0.23.0 PR.
+- Release Please proposed DomainForge 1.0.0 (PR #185), because the config lacked bump-minor-pre-major.
+  - Lead decision: 0.23.0 as briefed. Declaring a stable API is a separate release decision, not a side effect of a dependency migration.
+  - Class fix: DomainForge#189 sets bump-minor-pre-major: true, so future pre-1.0 breaking changes bump the minor version.
+  - After #189 merges, #185 should regenerate as 0.23.0; verify, then merge it and confirm the published crate and npm.
+- RealityTrace PR #22 (fix/chrono-to-time, f7cb22a): chrono replaced by time.
+  - 5 golden tests through the real binary, red shown, unedited after the swap. timefmt tested at full nanosecond precision.
+  - workspace 317/0 (3 ignored). clippy and fmt clean. MSRV 1.92 passes. `cargo tree -i chrono` is empty. Hosted CI all green (one flaky writer_lock rerun). 4 CodeRabbit threads resolved.
+  - No Cargo dependency on domainforge-core: sxr-df shells out to the DF CLI, which stays at 0.22.0 and is byte-compatible.
+  - Recon correction: RecordContext has no serde; all sites are Micros+Z.
+  - Remaining advisories, also present on main: url RUSTSEC-2026-0592 and libsqlite3-sys CVE-2026-119375. They need their own bump.
+- The RealityTrace review improved the leap-second rule: fold :60 into :59.999999999, which keeps chrono's ordering. DomainForge #188 folds into the next second, so a DF fix PR lands before the 0.23.0 release.
+- RealityTrace Release Please also lacked bump-minor-pre-major, so it would have released 1.0.0. Fix in RealityTrace#23, merged before #22.
+- Next for the agent: the DF leap-order fix, then RealityTrace url/sqlite advisory bumps plus a deterministic writer_lock test.
+- Workbench required real-bwrap CI, branch ci/required-bwrap-containment, 3a29ddc.
+  - One shared gate, test/support/bwrapGate.ts, replaces five per-suite skip decisions. COGNATE_REQUIRE_BWRAP=1 turns every skip into a fail.
+  - `containment (linux)` job: pinned bubblewrap v0.12.0 built from a tag verified to commit 2a76602a, with attestation; runner AppArmor userns relaxed. It runs each gated file in its own process, refuses any skip line, and is part of the aggregate verify needs.
+  - Green: run 46221757921, 21 pass / 0 skip (J-RLM-contained-port 1, seccomp H4 1, J-RW-contained-workspace 5, AGGREGATE 3, E2E contained 1, bwrapGate 10).
+  - Red: run 46222360179, a temporary bogus launcher, failed (not skipped) and was reverted.
+  - Final head 3a29ddc verify 46222686160: all jobs success.
+  - The never-run E2E-contained-workspace was asserting stale copy; fixed without loosening.
+  - Integration branch fast-forwarded edb4f72..3a29ddc.
+  - Still not covered on CI: J-SEA-FORGE-AUTHORITY and the live-settlement suites, which need SEA-Forge and RealityTrace binaries; recorded as a status limit.
+  - `containment (linux)` should be added to main's required checks when the integration lands.
+- RealityTrace #23 merged at b9d8972e (bump-minor-pre-major; 9 pass). RealityTrace #22 merged at cda5fdf44d9bece6a35120c64d5e4098291bd773: chrono -> time, squash with the BREAKING footer, head f7cb22a, 14 pass, CLEAN. SEA will pin RealityTrace to cda5fdf4 (verified against origin) in the SEA swap.
+- SEA main's "Protect main" ruleset requires `gate` (which includes lint) and `conventional-commit`. With the chrono and url advisories, lint is red on main itself, so #128, #129 and #130 cannot merge alone, and there is no waiver.
+- Plan: one SEA PR, fix/chrono-to-time, merges #129, #130 and #128 in by merge commit, does the swap (RealityTrace pinned at cda5fdf4, DomainForge 0.23.0 once published), and goes green on gate. The three PRs are then closed as included. Assigned to the SEA agent.
+- DomainForge#189 (bump-minor-pre-major) merged; Release Please #185 should now regenerate as 0.23.0 once the leap-ordering fix lands. Handoff plan written: .agents/plans/20261129_cognitiveos-108-continuation.md (2026-11-29T10:34Z, lead near its usage limit).
