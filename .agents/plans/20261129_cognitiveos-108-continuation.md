@@ -42,17 +42,15 @@ A new agent should start here: read this file, then the evidence ledger, then ac
 
 ## 3. State at handoff
 
-### Uncommitted in-progress work (from agents stopped by the usage limit)
+### Finished lanes waiting for the next agent (2026-11-29)
 
-Each piece is still in its worktree, and is also saved as a patch in `~/projects/_backups/wip-20261129/`. That directory has a `README.txt` with the base SHAs and `SHA256SUMS`.
+The three worktrees that held uncommitted work are now committed and pushed. The patches in `~/projects/_backups/wip-20261129/` are **superseded**; don't apply them. Nothing here is merged. The owner asked this session to stop and hand over.
 
-| Work | Worktree | Branch | Base |
+| Lane | Head | State | Next step |
 |---|---|---|---|
-| Cognate #94: I3/I5/I6 invariant work (unverified, mid-debug) | `~/projects/_wt/cognate-rlm113` | `fix/rlm-dispatch-intent` | a61347a |
-| Workbench SEA/RealityTrace CI gate (started) | `~/projects/_wt/ci-sea` | `ci/required-sea-realitytrace` | 3a29ddc |
-| DomainForge leap-second ordering fix (started, untested) | `~/projects/_wt/df-leap` | `fix/leap-second-order` | 00c8740 |
-
-Treat all of it as an unreviewed draft: read it, keep what is right, and test it before committing.
+| DomainForge leap-second fix, PR #190 | 95aec4a3 | Lead read the source diff; CLEAN | Merge (4A), then release 0.23.0 |
+| Workbench `ci/required-sea-realitytrace` | b59e547d | Lead reviewed; green and red runs read | Fast-forward the integration branch (4F) |
+| Cognate PR #94 | 3a7d6675 | Hosted CI green, CLEAN. **Not** lead-reviewed, **not** Sol-reviewed | Lead review, one Sol review (4D) |
 
 ### Done and merged
 
@@ -85,6 +83,10 @@ Hosted verify 46222686160 passed every job. The #114 ticket branch is `ticket/11
 ## 4. Remaining work, in dependency order
 
 ### A. DomainForge 0.23.0 release (critical path for the SEA swap)
+
+> **Update 2026-11-29.** Step 1 is merged (#189). Step 2 is ready: PR **#190**, head `95aec4a31f04137f5d1a68b2825aa033d9c8533e`, OPEN and CLEAN. Lead reviewed the source diff and the red log; the agent reports 47 checks pass, 1 skipped. Not merged.
+> - **Next step:** recheck CI and the head, then `gh pr merge 190 --repo GodSpeedAI/DomainForge --squash --match-head-commit 95aec4a31f04137f5d1a68b2825aa033d9c8533e`, then steps 3 and 4.
+> - `wasm-pack build` was not run locally (hosted CI covers it). One local red build started at 2262 MB available, under the 2500 MB rule; it finished.
 
 1. **Merge DomainForge#189** (`ci/release-please-minor-pre-major`, head 7d5a3096…, 46 pass and CLEAN at handoff):
    `gh pr merge 189 --repo GodSpeedAI/DomainForge --squash --match-head-commit 7d5a3096fac04376cfe935e1e1559075aedc3446`
@@ -124,6 +126,16 @@ The subagent had just been briefed when it hit the usage limit; check whether th
 
 ### D. Cognate PR #94 (RLM admission): root-cause aggregate
 
+> **Update 2026-11-29.** The "open lead requirement" and steps 1–2 below are done by the agent's report, at head `3a7d66757c653873b18dc49f0856834ae4c74962`. The lead checked only the head, the hosted checks and the clean tree; the code is **not lead-reviewed**.
+> - **#26 was a real defect:** an operator result committed the outcome and the provider stop as two transitions. `decide` now emits both in one append.
+> - **Also fixed, each with a named regression:** #20, #21, #22, #23, #24 and #27. A PostgreSQL double-erasure race is fixed in `packages/store-postgres/src/index.ts` (regression in `commit-order.test.ts`).
+> - **The model now fails if fast-check stops early.** An earlier 2000-run attempt had hit the 600 s cap and silently run fewer. So the earlier "2000 runs pass" claim for a61347a is not reliable; the 2000-run pass at this head confirmed every run executed (1185 s).
+> - **Agent-reported gates:** one-process suite 441 pass, 17 skip, 0 fail. The skips need `CEP_REPO` and the live SEA-Forge binary, so those two blocks are **unmet, not passed**.
+> - **CodeRabbit did not review this head** ("skipping"). Its two older threads were answered and resolved.
+> - **Look hard at, in the lead review:** (a) `evolve` mutates the attempts map in place, so it is not pure as the design requires; (b) the I5 "no provider call in replay" line has no mutation that fails it alone, because I2 fires first; (c) SQLite still writes a second tombstone for a double erasure; PostgreSQL does not; (d) the changes to existing tests in `rlm.test.ts` and `rlm-recovery.test.ts`. The stopped agent's draft had weakened one assertion; the agent restored it.
+> - **Hard stop applies:** this PR is past three reviews. If Sol breaks an invariant, find the mechanism in the aggregate; don't list fixes.
+> - **Remaining:** steps 3–6 below (CodeRabbit on this head, one Sol review to break I1–I7, lead review, merge).
+
 - **Where:** worktree `~/projects/_wt/cognate-rlm113`, branch `fix/rlm-dispatch-intent`, pushed head a61347a or later.
 - **Design (implemented):** one RLM invocation aggregate in `packages/runtime-bun/src/rlm-invocation.ts`. It has pure `decide` and `evolve` functions and an `execute` function, which is the only writer of the control stream, using compare-and-set. Effects run only after a transition commits. Every entry point is a command, and there is one provider facade. The model test is `packages/runtime-bun/test/rlm-model.test.ts` (fast-check, seed 20261128); 200, 2000 and 50-on-PostgreSQL runs pass.
 - **Open lead requirement.** The subagent was mid-task when the limit hit, and was debugging a model case `#26` with an outcome-accepted versus cancel-requested batch assertion. Complete invariant checking at ground truth:
@@ -148,6 +160,14 @@ The subagent had just been briefed when it hit the usage limit; check whether th
 2. **Cognate release** of #93, #94 and the ledgerEntry PR: show the exact scope and version, as the owner rule requires before a Cognate release. Then bump the Workbench Cognate pins, which are 0.11.0 today, and remove the contention retries and `test.failing` markers the bump makes unnecessary.
 
 ### F. Workbench: SEA and RealityTrace suites on CI
+
+> **Done and lead-reviewed 2026-11-29; NOT yet moved to the integration branch.** Head `b59e547db65638a877c06ed2dd3397309a4f357d` on `ci/required-sea-realitytrace` (two commits on 3a29ddc, pushed).
+> - Green run 46263940925 at that SHA: every job passed; the three suites show pass=3 skip=0.
+> - Red run 46264250494 (aba3563, only SWE_SEED_BIN dropped): J-SW02 failed with "would have skipped: SWE_SEED_BIN is not set", total pass=2 skip=0 status=1.
+> - It also fixed a product bug: `externalAuthorityFromEnv` built two SEA clients, so `startServer` refused every env-configured SEA governance. Lead checked the replaced client used the same socket and actor.
+> - **Next step:** fast-forward the integration branch: `git push origin b59e547db65638a877c06ed2dd3397309a4f357d:refs/heads/integration/cognitiveos-108` (fast-forward only, never force).
+> - Limits: Linux x86_64 only; SEA 0.5.0, RealityTrace 0.5.0 and DomainForge 0.22.0 pins must move when the SEA time swap and 0.23.0 ship; the cached SWE_SEED binary is keyed by script hash and not re-hashed on a cache hit.
+> - The text below is the original brief, kept for reference.
 
 This subagent was also mid-task.
 
@@ -183,6 +203,7 @@ This subagent was also mid-task.
      - a group `sea-forge-clients`, with the operator added to it;
      - `/run/sea-forge` owned by `sea-forge:sea-forge-clients`, mode 2750.
    - The owner then sends `id -u sea-forge` to the agent.
+   - **Done 2026-11-29 (verified from the host at 12:34Z):** uid **993**, gid 982; group `sea-forge-clients` gid 981 contains the operator; `/run/sea-forge` is `sea-forge:sea-forge-clients` 2750; `/var/lib/sea-forge` is 0700. No `tmpfiles.d` entry yet, so `/run/sea-forge` must be recreated after each WSL restart.
    - The #117 relay then pins that uid. It checks `SO_PEERCRED` uid == service uid != own uid, and runs the server as that user with its signing keys under `/var/lib/sea-forge`.
    - Offer a `tmpfiles.d` entry for `/run/sea-forge`.
    - CI creates its own throwaway account with `sudo useradd`; only the real host needs the owner.
