@@ -164,7 +164,17 @@ This subagent was also mid-task.
 ### H. Merge to main and close
 
 1. Open the integration branches' PRs to main in Workbench, SEA and Cognate as applicable. Get hosted CI green and resolve CodeRabbit, then merge.
-2. **Branch protection (escalate):** adding `containment (linux)` and later `authority-settlement (linux)` to Workbench main's required checks is a protection-rule change. Ask the owner, with a recommendation.
+2. **Branch protection (owner APPROVED 2026-11-29):** add `containment (linux)` to Workbench main's required checks, and later `authority-settlement (linux)`. Do it right **after** the integration branch merges to main. Doing it earlier blocks every PR, because main has no such job yet.
+3. **#118's dedicated service account (owner step; instructions given 2026-11-29):**
+   - The owner was told to create:
+     - a system user `sea-forge` with home `/var/lib/sea-forge`, mode 0700, and no login;
+     - a group `sea-forge-clients`, with the operator added to it;
+     - `/run/sea-forge` owned by `sea-forge:sea-forge-clients`, mode 2750.
+   - The owner then sends `id -u sea-forge` to the agent.
+   - The #117 relay then pins that uid. It checks `SO_PEERCRED` uid == service uid != own uid, and runs the server as that user with its signing keys under `/var/lib/sea-forge`.
+   - Offer a `tmpfiles.d` entry for `/run/sea-forge`.
+   - CI creates its own throwaway account with `sudo useradd`; only the real host needs the owner.
+   - Don't create the account yourself.
 3. Post evidence comments on #108–#122. Update IMPLEMENTATION-HANDOFF and the status files in each repo.
 4. Run `just status-check` in sea-rs, from a clean worktree, because `.jolli` noise breaks it in a dirty tree.
 5. **Final report:** finish `REPORT.md` in simplified technical language. Cover what was built, what was proven and how, the residuals (DEBT-037, the M6 path-bound runtime roots, #115 if it isn't done, #118's service account), and every unmet or not-run gate, stated plainly.

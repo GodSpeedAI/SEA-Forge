@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 294
+**Status revision:** 295
 
-**Stage:** CognitiveOS #108 continuation plan recorded
+**Stage:** CognitiveOS #108 continuation plan: owner decisions recorded
 
-**Summary:** Recorded the CognitiveOS #108 and WP-23 continuation plan (.agents/plans/20261129_cognitiveos-108-continuation.md) and the updated evidence ledger, so another agent can finish the work: DomainForge 0.23.0 release, the SEA chrono-to-time swap that unblocks #128/#129/#130, the Cognate #94 aggregate, Workbench CI coverage for SEA and RealityTrace suites, the remaining #108 tickets and the final report.
+**Summary:** Recorded two owner decisions in the continuation plan: containment (linux) becomes a required Workbench main check once the integration branch lands, and the #118 dedicated SEA-Forge service account is provisioned by the owner (instructions given; the owner supplies the uid).
 
 **Verified:**
 
-- Plan cross-checked against the evidence ledger and live PR state on 2026-11-29: DomainForge #188/#189 and RealityTrace #22/#23 merged; Workbench integration at 3a29ddc green on hosted verify 46222686160.
+- Plan section 4H updated; evidence ledger appended.
 
 **Limits:**
 
