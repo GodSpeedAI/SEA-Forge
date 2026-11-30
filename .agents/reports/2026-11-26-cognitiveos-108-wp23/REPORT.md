@@ -29,3 +29,9 @@ The session hit its usage limit, so this work is unfinished. Every claim below h
 - **#114:** the bubblewrap port works, with every control observed from outside. Review fixes (mount pinning and others) were in progress.
 - **#112:** review fixes were in progress.
 - **Not started:** #115, #118–#121, and closing the issues.
+
+## 2026-11-30 continuation
+
+- DomainForge’s leap-second ordering fix merged in [#190](https://github.com/GodSpeedAI/DomainForge/pull/190). The 0.23.0 release PR now includes it. The release remains blocked because its version change alters the expected cross-binding digest.
+- The Workbench integration branch now includes the required SEA and RealityTrace CI job. It passed all three suites with zero skips. Omitting the proof binary made the required job fail. These runs cover the named suites. The full #108 investigation still needs its end-to-end proof.
+- SEA-Forge’s #118 account exists on the host with the expected UID, group and directory modes. The receipt relay and live end-to-end run remain pending.
