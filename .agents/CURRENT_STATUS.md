@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 289
+**Status revision:** 290
 
-**Stage:** Chrono migration step 1: golden timestamp tests extended
+**Stage:** Merge approval expiry instant comparisons
 
-**Summary:** Extend the timestamp golden tests to the PostgreSQL session expiry and the ACP approval stamps, pin stamp formats rather than comparison semantics, and record the leap-second rule the swap will implement.
+**Summary:** Integrate approval expiry instant comparisons alongside the timestamp golden tests.
 
 **Verified:**
 
@@ -13,6 +13,9 @@
 - The approval inbox golden no longer pins the text comparison (a bug, fixed in a separate PR): it pins that stored requested_at and expires_at are returned verbatim.
 - Leap-second rule for the swap: comparison-only sites accept :60 and fold it into the next second (pinned: the discrimination baseline completed_at); values that are stored or serialized reject :60 explicitly so their bytes never change silently (so the stored window_closes_at :60 rendering is deliberately no longer pinned).
 - authority 8, server 4 plus the postgres test and conformance_m16 (18 passed; its t16_8 case needs a built sea-forge CLI binary in the target dir and was not run here), ledger 4, core 1, trace 1; clippy -D warnings and fmt clean.
+- Red on main then green: the same instant in different spellings, fractions of different lengths straddling now, and unparsable stamps were mishandled by text comparison (core check_expiry 3 of 4 tests red, settlement declaration 3 of 3 red, inbox red) and now pass: core 4/4, settlement 3/3, server inbox 1/1.
+- Sites changed to instants with fail-closed handling: sea-forge-core approvals::check_expiry, sea-forge-server sfwp/approvals.rs expired flag, sea-forge-settlement declaration post-hoc criteria check, sea-forge-artifact-ip approval resolved_at versus expires_at (two sites), all through the new sea_forge_core::instant helpers.
+- Suites around them still pass: core 29+, settlement 20+11+3, artifact-ip 44, server approvals 7, case mutations 13, lib 187; clippy -D warnings and fmt clean.
 
 **Limits:**
 
@@ -42,8 +45,11 @@
 - FDE planning baseline is documents only (S1 not started); the hardening work changes product code
 - Open: 24.04 fixture defect (non-gating); admission control; F17 allow-control (upstream); Milestone C on-device
 - macOS ProcessGroup claim rests on a best-effort census; live egress allow-control policy shape: owner decisions pending on PR #71
+- Ordering of kernel-written stamps by text remains in capability memory merge, case-runner authority views, server view sorts and the assets latest-probe key: those stamps all come from one writer in one spelling (to_rfc3339 UTC), for which text order equals time order; they are not authorization decisions.
+- The artifact-ip approval sites have no dedicated red test because its transition harness cannot vary the stamps without a rewrite.
+- Comparison-only sites accept a leap second (:60) as chrono does today.
 
-**Next:** Merge the instant-comparison fix, then migrate to the time crate with these tests unedited.
+**Next:** Merge the URL fix, then migrate timestamps to time.
 
 **Evidence:**
 
@@ -51,3 +57,8 @@
 - crates/sea-forge-server/tests/conformance_m16.rs
 - crates/sea-forge-server/tests/timestamp_golden.rs
 - crates/sea-forge-authority/tests/timestamp_golden.rs
+- crates/sea-forge-core/src/instant.rs
+- crates/sea-forge-core/tests/approval_expiry_instants.rs
+- crates/sea-forge-settlement/tests/declaration_instants.rs
+- crates/sea-forge-server/tests/approval_expiry_instants.rs
+- Incoming merge parent 5af38f8b2146400c54bd1434b1eb0e4bce57966a preserves its original status history.
