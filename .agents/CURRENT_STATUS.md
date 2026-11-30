@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 290
+**Status revision:** 291
 
-**Stage:** Merge approval expiry instant comparisons
+**Stage:** Merge URL advisory fix
 
-**Summary:** Integrate approval expiry instant comparisons alongside the timestamp golden tests.
+**Summary:** Integrate the URL advisory fix with approval expiry comparisons and timestamp golden tests.
 
 **Verified:**
 
@@ -16,6 +16,9 @@
 - Red on main then green: the same instant in different spellings, fractions of different lengths straddling now, and unparsable stamps were mishandled by text comparison (core check_expiry 3 of 4 tests red, settlement declaration 3 of 3 red, inbox red) and now pass: core 4/4, settlement 3/3, server inbox 1/1.
 - Sites changed to instants with fail-closed handling: sea-forge-core approvals::check_expiry, sea-forge-server sfwp/approvals.rs expired flag, sea-forge-settlement declaration post-hoc criteria check, sea-forge-artifact-ip approval resolved_at versus expires_at (two sites), all through the new sea_forge_core::instant helpers.
 - Suites around them still pass: core 29+, settlement 20+11+3, artifact-ip 44, server approvals 7, case mutations 13, lib 187; clippy -D warnings and fmt clean.
+- Lockfile-only change (url 2.5.8 to 2.5.9, form_urlencoded 1.2.2 to 1.2.3); no manifest changed.
+- just deny now reports only RUSTSEC-2026-0543 (chrono unmaintained); advisories still fail until that policy decision, bans, licenses and sources are ok.
+- cargo check --workspace --all-targets --locked passes; sea-forge-agent tests 43+3 pass and sea-forge-realitytrace tests 1+4+6 pass.
 
 **Limits:**
 
@@ -48,8 +51,10 @@
 - Ordering of kernel-written stamps by text remains in capability memory merge, case-runner authority views, server view sorts and the assets latest-probe key: those stamps all come from one writer in one spelling (to_rfc3339 UTC), for which text order equals time order; they are not authorization decisions.
 - The artifact-ip approval sites have no dedicated red test because its transition harness cannot vary the stamps without a rewrite.
 - Comparison-only sites accept a leap second (:60) as chrono does today.
+- The chrono unmaintained advisory (RUSTSEC-2026-0543) remains and no deny.toml waiver was added; cargo-deny advisories and the Security workflow stay red until that policy decision.
+- Full CI has not run on this branch.
 
-**Next:** Merge the URL fix, then migrate timestamps to time.
+**Next:** Migrate timestamps to time after upstream dependencies are ready.
 
 **Evidence:**
 
@@ -62,3 +67,5 @@
 - crates/sea-forge-settlement/tests/declaration_instants.rs
 - crates/sea-forge-server/tests/approval_expiry_instants.rs
 - Incoming merge parent 5af38f8b2146400c54bd1434b1eb0e4bce57966a preserves its original status history.
+- Cargo.lock
+- Incoming merge parent bb1c9a32bcbbd9a1e37797f8deaa5af6361b4f7d preserves its original status history.
