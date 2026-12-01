@@ -1,27 +1,33 @@
 # Current status
 
-**Status revision:** 291
+**Status revision:** 299
 
-**Stage:** Merge URL advisory fix
+**Stage:** CognitiveOS 108 timestamp and signer migration in progress
 
-**Summary:** Integrate the URL advisory fix with approval expiry comparisons and timestamp golden tests.
+**Summary:** Prepare SEA timestamp and signing migration with the published DomainForge 0.23.0 and RealityTrace 0.5.0.
 
 **Verified:**
 
-- PostgreSQL session expiry: a new golden test against a real pg0 cluster (SEA_FORGE_SECURITY_PG_INSTALL=~/.pg0/installation/18.1.0, SEA_FORGE_REQUIRE_POSTGRES=1) passes: the session expires_at is whole seconds with a literal Z, PostgreSQL's rolvaliduntil renders back to the identical text, and renewal moves it in the same shape; it fails rather than skips when SEA_FORGE_REQUIRE_POSTGRES is set.
-- ACP permission approvals (delegation.rs): conformance_m16 now pins requested_at and expires_at as +00:00 automatic-fraction stamps whose difference is exactly the endpoint timeout (3 s), and the escalated-permission test passes.
-- The approval inbox golden no longer pins the text comparison (a bug, fixed in a separate PR): it pins that stored requested_at and expires_at are returned verbatim.
-- Leap-second rule for the swap: comparison-only sites accept :60 and fold it into the next second (pinned: the discrimination baseline completed_at); values that are stored or serialized reject :60 explicitly so their bytes never change silently (so the stored window_closes_at :60 rendering is deliberately no longer pinned).
-- authority 8, server 4 plus the postgres test and conformance_m16 (18 passed; its t16_8 case needs a built sea-forge CLI binary in the target dir and was not run here), ledger 4, core 1, trace 1; clippy -D warnings and fmt clean.
-- Red on main then green: the same instant in different spellings, fractions of different lengths straddling now, and unparsable stamps were mishandled by text comparison (core check_expiry 3 of 4 tests red, settlement declaration 3 of 3 red, inbox red) and now pass: core 4/4, settlement 3/3, server inbox 1/1.
-- Sites changed to instants with fail-closed handling: sea-forge-core approvals::check_expiry, sea-forge-server sfwp/approvals.rs expired flag, sea-forge-settlement declaration post-hoc criteria check, sea-forge-artifact-ip approval resolved_at versus expires_at (two sites), all through the new sea_forge_core::instant helpers.
-- Suites around them still pass: core 29+, settlement 20+11+3, artifact-ip 44, server approvals 7, case mutations 13, lib 187; clippy -D warnings and fmt clean.
-- Lockfile-only change (url 2.5.8 to 2.5.9, form_urlencoded 1.2.2 to 1.2.3); no manifest changed.
-- just deny now reports only RUSTSEC-2026-0543 (chrono unmaintained); advisories still fail until that policy decision, bans, licenses and sources are ok.
-- cargo check --workspace --all-targets --locked passes; sea-forge-agent tests 43+3 pass and sea-forge-realitytrace tests 1+4+6 pass.
+- Core tests passed offline, including timestamp golden and formatter contract tests.
+- Authority and server test targets passed offline cargo check against the prior upstream pins.
+- Authority timestamp golden tests passed 8 of 8.
+- The signer RFC 8032 vector passed on dalek 2 and 3; the complete ledger suite passed on dalek 3 with curve25519-dalek 5.1.0.
+- RealityTrace origin main was verified at 1151d0b3361a0c839f23b4e5da705d633c64ac40 via git ls-remote.
+- Combined lock resolves sxr-core 0.5.0 at verified RealityTrace revision 1151d0b3, ed25519-dalek 3.0.0 and curve25519-dalek 5.1.0; DomainForge remains 0.22.0.
+- Offline cargo check of sea-forge-realitytrace test targets passed with the interim dependencies; its evidence_recorded_contract tests passed 4 of 4.
+- The complete sec12_trace suite passed in a scoped unrestricted runner: 6 passed, 0 failed, 0 ignored; this is not evidence of cgroup delegation.
+- CEP-0008 leap-second projection regression failed before the change and passed after switching the stored timestamp to exact parsing; the full extension suite passed 18 unit and 26 CEP tests, including preservation of non-UTC spelling.
+- crates.io search confirmed domainforge-core 0.23.0; the exact registry pin and linked-version expectation were updated and Cargo resolution removed chrono from the lockfile.
+- On the final DomainForge 0.23.0 registry pin, compiler-upgrade tests passed 9/9 after updating the current producer-derived world reference, and prior-identity tests passed 4/4; historical 0.21.0 fixture remains unchanged.
+- cargo tree --locked --offline -i chrono found no matching package; fmt and status checks passed.
 
 **Limits:**
 
+- Final dependency graph, advisory, workspace, PostgreSQL and platform gates have not yet been run on the published DomainForge pin.
+- The final combined workspace, advisory and platform gates have not run.
+- The public Rust signing and verifying key types change identity; callers using dalek 2 must migrate.
+- The #129 conformance_m16 test requires a time-compatible import and clock calls; assertions remain unchanged.
+- Comparison-only leap seconds fold to 59.999999999; timestamps parsed for serialization reject leap seconds.
 - Still not pinned through a public seam: case_dispatch.rs sandbox-episode approval requested_at/expires_at (no existing test drives the flow over the wire; the delegation.rs ACP path is pinned instead), the approval-window parse at postgres.rs:403 (covered only by the existing broker suite, which needs workload isolation that this host cannot provide), authority lib.rs approval-grant expiry parsing, and the case-runner, CLI, thoth, settlement, sandbox and cell stamps.
 - Now-derived stamps can only be pinned by shape and arithmetic, not by fixed instants; fixed instants are pinned only where the instant is an input (obligation claims and runs).
 - cargo test --workspace and just ci not run (host memory)
@@ -51,10 +57,10 @@
 - Ordering of kernel-written stamps by text remains in capability memory merge, case-runner authority views, server view sorts and the assets latest-probe key: those stamps all come from one writer in one spelling (to_rfc3339 UTC), for which text order equals time order; they are not authorization decisions.
 - The artifact-ip approval sites have no dedicated red test because its transition harness cannot vary the stamps without a rewrite.
 - Comparison-only sites accept a leap second (:60) as chrono does today.
-- The chrono unmaintained advisory (RUSTSEC-2026-0543) remains and no deny.toml waiver was added; cargo-deny advisories and the Security workflow stay red until that policy decision.
 - Full CI has not run on this branch.
 
-**Next:** Migrate timestamps to time after upstream dependencies are ready.
+
+**Next:** Run final advisory, full workspace, PostgreSQL, proof, platform and CI gates; the initial no-async-kernel attempts stalled and require a successful rerun.
 
 **Evidence:**
 
@@ -69,3 +75,8 @@
 - Incoming merge parent 5af38f8b2146400c54bd1434b1eb0e4bce57966a preserves its original status history.
 - Cargo.lock
 - Incoming merge parent bb1c9a32bcbbd9a1e37797f8deaa5af6361b4f7d preserves its original status history.
+- crates/sea-forge-core/tests/timefmt_contract.rs
+- crates/sea-forge-ledger/tests/signing_vector.rs
+- docs/decisions/ADR-015-ledger-signing-key-version.md
+- Signer commit 4460b23f
+- crates/sea-forge-extension/tests/cep0008.rs

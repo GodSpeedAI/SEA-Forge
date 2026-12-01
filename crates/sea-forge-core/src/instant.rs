@@ -4,13 +4,11 @@
 //! text order is not time order across spellings. Every decision that turns on "is this stamp at or before
 //! that one" goes through here. A stamp that does not parse proves nothing, so each helper names which way it
 //! fails; for expiry and ordering of authority the answer is always closed (expired, refused).
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 /// The instant a stamp names, or `None` when it is not RFC 3339.
-pub fn parse(stamp: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(stamp)
-        .ok()
-        .map(|t| t.with_timezone(&Utc))
+pub fn parse(stamp: &str) -> Option<OffsetDateTime> {
+    crate::timefmt::parse_rfc3339(stamp).ok()
 }
 
 /// Whether a window ending at `expires_at` has closed as of `now`: `expires_at <= now`.

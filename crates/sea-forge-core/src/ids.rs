@@ -1,4 +1,3 @@
-use chrono::Utc;
 use getrandom::fill;
 
 use crate::errors::ForgeError;
@@ -40,9 +39,15 @@ pub fn random_id(prefix: &str) -> Result<String, ForgeError> {
     Ok(format!("{prefix}_{}", random_hex()?))
 }
 fn timestamped(prefix: &str) -> Result<String, ForgeError> {
+    let now = crate::timefmt::now();
     Ok(format!(
-        "{prefix}_{}_{}",
-        Utc::now().format("%Y%m%dT%H%M%SZ"),
+        "{prefix}_{:04}{:02}{:02}T{:02}{:02}{:02}Z_{}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
         random_hex()?
     ))
 }
@@ -61,7 +66,16 @@ pub fn valid_run_id(value: &str) -> bool {
         && bytes[21..]
             .iter()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        && chrono::NaiveDateTime::parse_from_str(&value[4..20], "%Y%m%dT%H%M%SZ").is_ok()
+        && crate::timefmt::parse_rfc3339(&format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &value[4..8],
+            &value[8..10],
+            &value[10..12],
+            &value[13..15],
+            &value[15..17],
+            &value[17..19]
+        ))
+        .is_ok()
 }
 
 #[cfg(test)]

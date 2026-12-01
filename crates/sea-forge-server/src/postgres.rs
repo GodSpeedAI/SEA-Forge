@@ -103,7 +103,7 @@ pub struct DatabaseSession {
     pub role: String,
     password: String,
     pub expires_at: String,
-    expires: chrono::DateTime<chrono::Utc>,
+    expires: time::OffsetDateTime,
     pub decision_id: String,
     socket_dir: PathBuf,
     port: u16,
@@ -147,22 +147,21 @@ impl DatabaseSession {
 /// seconds, rounded down, because `VALID UNTIL` is written at second
 /// precision: access never outlives the computed deadline.
 pub fn session_deadline(
-    now: chrono::DateTime<chrono::Utc>,
+    now: time::OffsetDateTime,
     ttl_secs: u64,
-    approval_window: Option<chrono::DateTime<chrono::Utc>>,
-) -> Result<chrono::DateTime<chrono::Utc>, PostgresError> {
-    use chrono::{DurationRound, TimeDelta};
+    approval_window: Option<time::OffsetDateTime>,
+) -> Result<time::OffsetDateTime, PostgresError> {
     if ttl_secs == 0 || ttl_secs > i64::MAX as u64 / 1000 {
         return Err(err("session TTL out of range"));
     }
     if approval_window.is_some_and(|window| window <= now) {
         return Err(err("approval window has closed"));
     }
-    let ttl = now + chrono::Duration::seconds(ttl_secs as i64);
+    let ttl = now + time::Duration::seconds(ttl_secs as i64);
     let deadline = approval_window.map_or(ttl, |window| ttl.min(window));
-    deadline
-        .duration_trunc(TimeDelta::seconds(1))
-        .map_err(|e| err(format!("deadline: {e}")))
+    Ok(deadline
+        .replace_nanosecond(0)
+        .map_err(|e| err(format!("deadline: {e}")))?)
 }
 
 pub struct PostgresBroker {
@@ -303,7 +302,11 @@ impl PostgresBroker {
         }
         let grant = engine.grant(&decision, &committed, &action, None)?;
         grant.authorize(&action, run_id, "database-session", workspace)?;
-        let expires = session_deadline(chrono::Utc::now(), self.config.session_ttl_secs, None)?;
+        let expires = session_deadline(
+            sea_forge_core::timefmt::now(),
+            self.config.session_ttl_secs,
+            None,
+        )?;
         let session = self.mint(scope, group, workload_uid, expires, &decision.decision_id)?;
         ledger.commit_typed(
             "database_session_issued",
@@ -331,12 +334,12 @@ impl PostgresBroker {
         scope: &str,
         group: &str,
         workload_uid: u32,
-        expires: chrono::DateTime<chrono::Utc>,
+        expires: time::OffsetDateTime,
         decision_id: &str,
     ) -> Result<DatabaseSession, PostgresError> {
         let role = format!("sfw_{workload_uid}_{}", random_hex(6)?);
         let password = random_hex(32)?;
-        let expires_at = expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let expires_at = sea_forge_core::timefmt::to_rfc3339_secs_z(expires);
         // Identifiers are validated; the password and timestamp are hex/RFC3339.
         self.admin_sql(&format!(
             "CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION \
@@ -400,11 +403,11 @@ impl PostgresBroker {
             ledger,
         )?;
         grant.authorize(&action, &decision.run_id, &decision.plan_item_id, workspace)?;
-        let window = chrono::DateTime::parse_from_rfc3339(&approval.expires_at)
+        let window = sea_forge_core::timefmt::parse_rfc3339_exact(&approval.expires_at)
             .map_err(|_| err("approval expiry is not RFC 3339"))?
-            .with_timezone(&chrono::Utc);
+            .to_offset(time::UtcOffset::UTC);
         let expires = session_deadline(
-            chrono::Utc::now(),
+            sea_forge_core::timefmt::now(),
             self.config.session_ttl_secs,
             Some(window),
         )?;
@@ -469,8 +472,12 @@ impl PostgresBroker {
         engine
             .grant(&decision, &committed, &action, None)?
             .authorize(&action, run_id, "database-session", workspace)?;
-        let expires = session_deadline(chrono::Utc::now(), self.config.session_ttl_secs, None)?;
-        let expires_at = expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let expires = session_deadline(
+            sea_forge_core::timefmt::now(),
+            self.config.session_ttl_secs,
+            None,
+        )?;
+        let expires_at = sea_forge_core::timefmt::to_rfc3339_secs_z(expires);
         self.admin_sql(&format!("ALTER ROLE {role} VALID UNTIL '{expires_at}'"))?;
         session.expires = expires;
         session.expires_at = expires_at.clone();
@@ -494,14 +501,15 @@ impl PostgresBroker {
         ledger_stream: String,
         run_id: String,
     ) -> ExpiryReaper {
-        let (tx, rx) = std::sync::mpsc::channel::<chrono::DateTime<chrono::Utc>>();
+        let (tx, rx) = std::sync::mpsc::channel::<time::OffsetDateTime>();
         let broker = PostgresBroker {
             config: self.config.clone(),
         };
         let role = session.role.clone();
         let mut deadline = session.expires;
         let thread = std::thread::spawn(move || loop {
-            let wait = (deadline - chrono::Utc::now()).to_std().unwrap_or_default();
+            let wait = std::time::Duration::try_from(deadline - sea_forge_core::timefmt::now())
+                .unwrap_or_default();
             match rx.recv_timeout(wait) {
                 Ok(next) => deadline = next,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -666,7 +674,7 @@ pub const SUPERVISE_INTERVAL: std::time::Duration = std::time::Duration::from_se
 
 /// Revokes its session at expiry unless dropped first.
 pub struct ExpiryReaper {
-    extend: Option<std::sync::mpsc::Sender<chrono::DateTime<chrono::Utc>>>,
+    extend: Option<std::sync::mpsc::Sender<time::OffsetDateTime>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -698,12 +706,12 @@ impl Drop for ExpiryReaper {
 #[cfg(test)]
 mod tests {
     use super::session_deadline;
-    use chrono::{DateTime, Duration, Utc};
+    use time::Duration;
 
-    fn t(secs: i64) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-10-17T12:00:00Z")
+    fn t(secs: i64) -> time::OffsetDateTime {
+        sea_forge_core::timefmt::parse_rfc3339("2026-10-17T12:00:00Z")
             .unwrap()
-            .with_timezone(&Utc)
+            .to_offset(time::UtcOffset::UTC)
             + Duration::seconds(secs)
     }
 

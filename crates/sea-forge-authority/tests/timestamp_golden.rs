@@ -27,12 +27,12 @@ const SRC: &str = "@namespace \"t\"\nentity \"Tank\" { key id: uuid }\n";
 const LEDGER: &str = "rt-ledger-1";
 const POLICY: &str = "version: \"0.1\"\nrules:\n  - name: a\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_action\n  - name: e\n    verdict: allow\n    actor_role: service\n    operation_kind: evidence_mutation\n  - name: s\n    verdict: allow\n    actor_role: service\n    operation_kind: settlement_declaration\n  - name: c\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_capability\n    requires_approval: true\n  - name: ap\n    verdict: allow\n    actor_role: operator\n    operation_kind: approval_resolution\n";
 
-/// The one place a chrono type is named: how long an approval stays open.
-fn service_ttl(secs: i64) -> chrono::Duration {
-    chrono::Duration::seconds(secs)
+/// The authority TTL type used to set how long an approval stays open.
+fn service_ttl(secs: i64) -> time::Duration {
+    time::Duration::seconds(secs)
 }
 
-// --- a tiny civil-time toolkit on std, so the tests need no time crate at all -----------------------
+// --- a tiny civil-time oracle on std, independent of the production time library -------------------
 
 /// Days from 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

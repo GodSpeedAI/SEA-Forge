@@ -1,4 +1,3 @@
-use chrono::Utc;
 use sea_forge_core::{errors::ForgeError, ids, types::*};
 use sea_forge_ledger::{LedgerEntry, LedgerStream};
 use serde_json::{json, Value};
@@ -169,7 +168,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
         let mut case = case;
         case.state = CaseState::Completed;
         case.closed_at
-            .get_or_insert_with(|| Utc::now().to_rfc3339());
+            .get_or_insert_with(|| sea_forge_core::timefmt::now_rfc3339());
         write_json(&case_dir.join("case.json"), &case)?;
         println!("declaration_id={}", completed.declaration.declaration_id);
         println!(
@@ -189,7 +188,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
         case.state = CaseState::Terminated;
         case.close_reason = Some("artifact_transition_terminal".into());
         case.closed_at
-            .get_or_insert_with(|| Utc::now().to_rfc3339());
+            .get_or_insert_with(|| sea_forge_core::timefmt::now_rfc3339());
         write_json(&case_dir.join("case.json"), &case)?;
         return Ok(ResumeOutcome {
             case_id: options.case_id,
@@ -288,7 +287,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
         let mut case = case;
         case.state = CaseState::Terminated;
         case.close_reason = Some("authority_escalate_expired".into());
-        case.closed_at = Some(Utc::now().to_rfc3339());
+        case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
         write_json(&case_dir.join("case.json"), &case)?;
         let stream =
             LedgerStream::open(&root, format!("case-{}", options.case_id), &options.entity)?;
@@ -615,7 +614,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
                 }
                 sea_forge_planner::case_engine::CaseAction::CompleteCase => {
                     case.state = CaseState::Completed;
-                    case.closed_at = Some(Utc::now().to_rfc3339());
+                    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
                     append_event(
                         &case_events,
                         &stream,
@@ -634,7 +633,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
                 sea_forge_planner::case_engine::CaseAction::TerminateCase { blocking_item } => {
                     case.state = CaseState::Terminated;
                     case.close_reason = Some(format!("required_item_failed:{blocking_item}"));
-                    case.closed_at = Some(Utc::now().to_rfc3339());
+                    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
                     append_event(
                         &case_events,
                         &stream,
@@ -726,10 +725,11 @@ fn resume_artifact_transition(
         )?;
         let request: ApprovalRequest = serde_json::from_value(request_entry.payload.clone())?;
         approval_binds_pending(&request, &pending)?;
-        let expires_at = chrono::DateTime::parse_from_rfc3339(&request.expires_at)
+        let expires_at = sea_forge_core::timefmt::parse_rfc3339(&request.expires_at)
             .map_err(|_| ForgeError::Input("approval expiry is invalid".into()))?
-            .with_timezone(&Utc);
-        if request.status != ApprovalStatus::Pending || Utc::now() < expires_at {
+            .to_offset(time::UtcOffset::UTC);
+        if request.status != ApprovalStatus::Pending || sea_forge_core::timefmt::now() < expires_at
+        {
             return Ok(ResumeOutcome {
                 case_id: options.case_id,
                 state: "awaiting_approval",
@@ -739,7 +739,7 @@ fn resume_artifact_transition(
         let expired = ApprovalRequest {
             status: ApprovalStatus::Expired,
             resolved_by: None,
-            resolved_at: Some(Utc::now().to_rfc3339()),
+            resolved_at: Some(sea_forge_core::timefmt::now_rfc3339()),
             note: Some("ttl_expired".into()),
             ..request
         };
@@ -771,21 +771,22 @@ fn resume_artifact_transition(
     // Resume validates exact approval binding for ALL statuses before
     // terminalizing: a detached rejected/expired resolution from another
     // transition cannot affect this pending one.
-    let approval_expires = chrono::DateTime::parse_from_rfc3339(&approval.expires_at)
+    let approval_expires = sea_forge_core::timefmt::parse_rfc3339(&approval.expires_at)
         .map_err(|_| ForgeError::Input("approval expiry is invalid".into()))?
-        .with_timezone(&Utc);
+        .to_offset(time::UtcOffset::UTC);
     let approval_resolved_after_expiry = approval
         .resolved_at
         .as_deref()
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .map(|resolved| resolved.with_timezone(&Utc) > approval_expires)
+        .and_then(|value| sea_forge_core::timefmt::parse_rfc3339(value).ok())
+        .map(|resolved| resolved.to_offset(time::UtcOffset::UTC) > approval_expires)
         .unwrap_or(false);
     approval_binds_pending(&approval, &pending)?;
     // An approval resolved Approved before expires_at remains valid after wall
     // clock TTL; expiry only applies to unresolved pending or resolved_at
     // after expiry. Rejected/expired resolutions are terminal regardless.
     let terminal_for_expiry = approval.status == ApprovalStatus::Expired
-        || (approval.status != ApprovalStatus::Approved && Utc::now() > approval_expires)
+        || (approval.status != ApprovalStatus::Approved
+            && sea_forge_core::timefmt::now() > approval_expires)
         || approval_resolved_after_expiry;
     if approval.status == ApprovalStatus::Rejected || terminal_for_expiry {
         let (status, reason, close_reason) = if approval.status == ApprovalStatus::Rejected {
@@ -813,12 +814,12 @@ fn resume_artifact_transition(
                 reason,
                 transition_token_ref: None,
                 declaration_ref: None,
-                terminal_at: Utc::now().to_rfc3339(),
+                terminal_at: sea_forge_core::timefmt::now_rfc3339(),
             },
         )?;
         case.state = CaseState::Terminated;
         case.close_reason = Some(close_reason.into());
-        case.closed_at = Some(Utc::now().to_rfc3339());
+        case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
         write_json(&case_dir.join("case.json"), &case)?;
         return Ok(ResumeOutcome {
             case_id: options.case_id,
@@ -1064,12 +1065,12 @@ fn resume_artifact_transition(
                 reason: sea_forge_artifact_ip::ArtifactTransitionTerminalReason::SettlementRejected,
                 transition_token_ref: None,
                 declaration_ref: None,
-                terminal_at: Utc::now().to_rfc3339(),
+                terminal_at: sea_forge_core::timefmt::now_rfc3339(),
             },
         )?;
         case.state = CaseState::Terminated;
         case.close_reason = Some("artifact_transition_settlement_rejected".into());
-        case.closed_at = Some(Utc::now().to_rfc3339());
+        case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
         write_json(&case_dir.join("case.json"), &case)?;
         return Ok(ResumeOutcome {
             case_id: options.case_id,
@@ -1139,7 +1140,7 @@ fn resume_artifact_transition(
             declared_request_sha256: &declared,
         },
         &ingress,
-        chrono::Duration::hours(24),
+        time::Duration::hours(24),
     )
     .map_err(|error| ForgeError::Input(format!("settlement declaration refused: {error}")))?;
     // The claimed attempt, if the gate handed one out. Only a claimed attempt is recorded as completed or released.
@@ -1257,12 +1258,12 @@ fn resume_artifact_transition(
             reason: sea_forge_artifact_ip::ArtifactTransitionTerminalReason::TransitionCommitted,
             transition_token_ref: Some(resumed.token.transition_token_id.clone()),
             declaration_ref: Some(resumed.declaration.declaration_id.clone()),
-            terminal_at: Utc::now().to_rfc3339(),
+            terminal_at: sea_forge_core::timefmt::now_rfc3339(),
         },
     )?;
     case.state = CaseState::Completed;
     case.run_ids = vec![pending.run_id];
-    case.closed_at = Some(Utc::now().to_rfc3339());
+    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
     write_json(&case_dir.join("case.json"), &case)?;
     println!("declaration_id={}", resumed.declaration.declaration_id);
     println!("transition_token_id={}", resumed.token.transition_token_id);

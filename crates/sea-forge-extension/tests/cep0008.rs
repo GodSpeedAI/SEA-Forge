@@ -282,6 +282,24 @@ fn cep0008_invalid_rfc3339_timestamp_fails_closed() {
     assert_eq!(err.class(), "schema_error");
 }
 
+#[test]
+fn cep0008_preserves_valid_settlement_timestamp_spelling() {
+    let env = test_envelope();
+    let mut input = test_input(&env);
+    input.settlement_timestamp = "2026-07-16T17:30:00.120+05:30";
+    let output = project_to_cep0008_flat_v1(&input).unwrap();
+    assert_eq!(output.occurred_at, "2026-07-16T17:30:00.120+05:30");
+}
+
+#[test]
+fn cep0008_leap_second_is_rejected_before_serialization() {
+    let env = test_envelope();
+    let mut input = test_input(&env);
+    input.settlement_timestamp = "2016-12-31T23:59:60Z";
+    let err = project_to_cep0008_flat_v1(&input).unwrap_err();
+    assert_eq!(err.class(), "schema_error");
+}
+
 /// Test 9: The source SemanticEnvelope is unchanged after projection.
 #[test]
 fn cep0008_source_envelope_unchanged() {

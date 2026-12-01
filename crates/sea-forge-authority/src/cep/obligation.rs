@@ -30,9 +30,9 @@ use super::{
     CepAuthorityService, SettlementIngress, SettlementOutcome, SettlementTransport,
     VerifiedSettlementIngress, PROFILE_VERSION, SETTLE_SUFFIX_FINAL,
 };
-use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use time::Duration;
 
 /// One row of an evidence source's own ledger, read back after that ledger's chain verified.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,13 +60,13 @@ pub struct Obligation {
     pub threshold_id: String,
     pub threshold_ledger: String,
     pub threshold_position: u64,
-    pub closes_at: DateTime<Utc>,
+    pub closes_at: time::OffsetDateTime,
     pub close_grace_s: i64,
     pub verifier_argv_digest: String,
 }
 
 impl Obligation {
-    fn latest_closure(&self) -> DateTime<Utc> {
+    fn latest_closure(&self) -> time::OffsetDateTime {
         self.closes_at + Duration::seconds(self.close_grace_s)
     }
 }
@@ -101,9 +101,12 @@ pub fn obligation_of(
             "modality {modality} is not supported by the configured verifiers; only obligation settles"
         )));
     }
-    let closes_at = DateTime::parse_from_rfc3339(claim_text(claims, "window_closes_at")?)
-        .map_err(|e| CepAuthorityError::Evidence(format!("window_closes_at is not RFC 3339: {e}")))?
-        .with_timezone(&Utc);
+    let closes_at =
+        sea_forge_core::timefmt::parse_rfc3339_exact(claim_text(claims, "window_closes_at")?)
+            .map_err(|e| {
+                CepAuthorityError::Evidence(format!("window_closes_at is not RFC 3339: {e}"))
+            })?
+            .to_offset(time::UtcOffset::UTC);
     let close_grace_s = match claims.get("close_grace_s") {
         None => DEFAULT_CLOSE_GRACE_S,
         Some(v) => v
@@ -132,10 +135,10 @@ pub fn argv_digest(argv: &[Value]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
 }
 
-fn parse_time(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
+fn parse_time(text: &str) -> Option<time::OffsetDateTime> {
+    sea_forge_core::timefmt::parse_rfc3339(text)
         .ok()
-        .map(|t| t.with_timezone(&Utc))
+        .map(|t| t.to_offset(time::UtcOffset::UTC))
 }
 
 /// The observation row RealityTrace recorded for `observation_id`.
@@ -158,7 +161,7 @@ fn inline(row: &SourceRow) -> Option<&Value> {
 fn execution_floor(
     entries: &[sea_forge_ledger::LedgerEntry],
     operation_id: &str,
-) -> Option<DateTime<Utc>> {
+) -> Option<time::OffsetDateTime> {
     entries
         .iter()
         .filter(|e| {
@@ -174,7 +177,7 @@ fn execution_floor(
 fn check_discrimination(
     row: &SourceRow,
     obligation: &Obligation,
-    execution_floor: Option<DateTime<Utc>>,
+    execution_floor: Option<time::OffsetDateTime>,
 ) -> Result<(), CepAuthorityError> {
     let refuse = |why: &str| {
         Err(CepAuthorityError::Evidence(format!(
@@ -232,7 +235,7 @@ pub struct Frame<'a> {
     pub obligation: &'a Obligation,
     pub b: u64,
     pub c: u64,
-    pub execution_floor: DateTime<Utc>,
+    pub execution_floor: time::OffsetDateTime,
 }
 
 /// `None` when the run is not admissible (outside (B, C], or started before execution); otherwise its result.
@@ -352,7 +355,7 @@ impl CepAuthorityService<'_> {
         }) {
             return Ok(closure_ack(done, &obligation, true));
         }
-        if Utc::now() < obligation.closes_at {
+        if sea_forge_core::timefmt::now() < obligation.closes_at {
             return Err(CepAuthorityError::Evidence(
                 "the window is still open; a closure is recorded once it closes".into(),
             ));
@@ -392,7 +395,7 @@ impl CepAuthorityService<'_> {
             "c": c,
             "discrimination_observation_id": discrimination_observation_id,
             "verification_observation_ids": verification_observation_ids,
-            "window_closes_at": obligation.closes_at.to_rfc3339(),
+            "window_closes_at": sea_forge_core::timefmt::to_rfc3339(obligation.closes_at),
             "recorded_by": caller.actor_id,
         });
         let subjects = vec!["cognate".to_string(), operation_id.to_string()];
@@ -431,7 +434,7 @@ impl CepAuthorityService<'_> {
                 replayed: true,
             });
         }
-        let now = Utc::now();
+        let now = sea_forge_core::timefmt::now();
         if now < obligation.closes_at {
             return Err(CepAuthorityError::SettlementPending(
                 "the window is still open; settlement is pending".into(),
@@ -486,9 +489,9 @@ impl CepAuthorityService<'_> {
         let mut basis = json!({
             "expectation_digest": obligation.expectation_digest,
             "threshold": {"id": obligation.threshold_id, "ledger_id": obligation.threshold_ledger, "position": obligation.threshold_position},
-            "window_closes_at": obligation.closes_at.to_rfc3339(),
+            "window_closes_at": sea_forge_core::timefmt::to_rfc3339(obligation.closes_at),
             "close_grace_s": obligation.close_grace_s,
-            "execution_floor": execution_floor.to_rfc3339(),
+            "execution_floor": sea_forge_core::timefmt::to_rfc3339(execution_floor),
         });
         let (epistemic, status, admissible, reason) = match closure {
             Some(c)
@@ -544,7 +547,7 @@ impl CepAuthorityService<'_> {
             ),
         };
 
-        let at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let at = sea_forge_core::timefmt::to_rfc3339_secs_z(now);
         let envelope = json!({
             "envelope_id": format!("env-settlement_packet-{operation_id}-obligation"),
             "cep_version": "1.0.0",

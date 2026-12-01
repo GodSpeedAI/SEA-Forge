@@ -9,6 +9,7 @@ pub mod ids;
 pub mod instant;
 pub mod path;
 pub mod pipe_name;
+pub mod timefmt;
 pub mod types;
 pub mod workload_image;
 pub mod yaml;
