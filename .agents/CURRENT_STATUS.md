@@ -1,25 +1,26 @@
 # Current status
 
-**Status revision:** 300
+**Status revision:** 301
 
-**Stage:** CognitiveOS #108 recovery and release gates
+**Stage:** CognitiveOS #108 patched dependencies and Cognate verification
 
-**Summary:** RealityTrace #25 merged with all hosted package targets green. SEA timestamp goldens pass against the current dependencies. DomainForge and SEA need the newly patched signing dependency, and Cognate’s PostgreSQL model found a recovery race.
+**Summary:** DomainForge merged the signing security update, and Cognate’s exact hosted PostgreSQL run passed. The DomainForge release, final SEA migration gates, Cognate review, and joined runtime proof are open.
 
 **Verified:**
 
-- DomainForge #190 merged as 0a868b23d636b9f432e36938488a7891e4c84343. The refreshed 0.23.0 expectations on #185 head 4e800fdd passed checked cross-binding jobs in run 46460321400.
-- RealityTrace #25 merged as 1151d0b3361a0c839f23b4e5da705d633c64ac40, verified as origin/main. The exact PR head passed 14 hosted checks, with a neutral CodeRabbit result and zero unresolved threads. The macOS retry completed successfully.
-- SEA isolated merge head cd402af2 includes #129, #130 and #128 in order. The local migration passed core tests and all 8 authority timestamp goldens. Authority and server test targets compiled with the older upstream pins.
-- Workbench integration reached b59e547. Hosted run 46263940925 had 3 passes and 0 skips for authority-settlement. The missing-binary control 46264250494 failed with 2 passes and 0 skips.
-- The #118 service account is uid 993 with the expected host ownership and directory modes. The separate receipt-only relay remains an unverified draft.
-- Horizon integration 14be523 passed all 8 workshop case handoff tests against an in-memory workshop. SEA #122 closed as not planned following the agreed scope decision. Removal commit 52ee3fd is on Workbench integration.
+- DomainForge #192 merged as 750ce0255419a1a978a150094b2e441286aedc0d. Its exact PR head 5436e9b passed 47 checks including Security Audit, and had no unresolved review threads.
+- DomainForge Release Please regenerated the 0.23.0 changelog on 755febc with both the leap-second and signing fixes. The regenerated branch required reapplying five previously verified expectations because the version is part of the digest.
+- SEA ledger signing patch 4460b23 preserved RFC 8032 public-key and signature bytes on both old and patched dalek versions. All 71 ledger tests passed with the patched signing dependency.
+- SEA pinned RealityTrace main at 1151d0b as sxr-core 0.5.0 in the isolated migration. Adapter test targets compiled, and all four evidence record contract tests passed against that pin.
+- Cognate #94 at 2fbbf6a passed hosted run 46576403775 including the PostgreSQL suite. No review threads remain open. The new local PostgreSQL cases exercised concurrent restart and erasure against the same durable job.
+- Workbench integration at b59e547 has green required authority and containment CI. The authority job ran three suites with zero skips, and the missing-binary control failed.
 
 **Limits:**
 
-- DomainForge #185 failed hosted audit on RUSTSEC-2026-0620. The patched release is not published. SEA also directly depends on the affected version and is testing the approved dalek major upgrade.
-- SEA needs the upstream pins, fresh lockfile, advisory checks, workspace tests and PostgreSQL golden gate before #127 and the convergence branches can advance. Two compile-only lines changed in the authority golden test. Expected bytes, assertions and fixture files are preserved.
-- Cognate #94 head 4d7e5e0 failed its PostgreSQL model when concurrent recovery and erasure tried to mark the same job complete. A local regression is red before the fix and green on both stores. Hosted CI and independent review remain pending.
-- Workbench #115 durable budget and preconnected socket work is underway. Workbench main protection follows the integration merge. No same-ref end-to-end #108 proof is verified.
+- DomainForge 0.23.0 needs a fresh green release head and registry confirmation before SEA can use it.
+- SEA needs the registry pin, final advisory and workspace gates, and real PostgreSQL goldens. The local RealityTrace SEC12 process aborted inside wait-timeout on the runner’s permission error and requires qualified rerun evidence.
+- The approved SEA dalek major upgrade changes the Rust identity of the two re-exported key types. Two type and constructor expressions in the timestamp golden had to change for the time migration. Its expected bytes, assertions and fixture files are preserved.
+- Cognate’s first independent review of 2fbbf6a exited at the usage limit and produced no findings report. A fresh independent run and the exact local full model and suite are still in progress.
+- The dedicated receipt listener, metered Workbench egress and same-ref #108 investigation proof remain open.
 
-**Next:** Clear the DomainForge advisory and publish 0.23.0, verify the Cognate fix and review, finish the approved SEA signing upgrade and migration gates, then continue the real receipt and metered egress proof.
+**Next:** Verify and publish DomainForge 0.23.0, then run the final SEA migration gates. Finish the Cognate model and review, and complete the receipt and egress proof.
