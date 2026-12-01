@@ -32,6 +32,12 @@ The session hit its usage limit, so this work is unfinished. Every claim below h
 
 ## 2026-11-30 continuation
 
-- DomainForge’s leap-second ordering fix merged in [#190](https://github.com/GodSpeedAI/DomainForge/pull/190). The 0.23.0 release PR now includes it. The release remains blocked because its version change alters the expected cross-binding digest.
+- DomainForge’s leap-second ordering fix merged in [#190](https://github.com/GodSpeedAI/DomainForge/pull/190). The 0.23.0 release PR now includes it. The refreshed goldens passed hosted cross-binding checks. A new Curve25519 advisory now blocks the release.
 - The Workbench integration branch now includes the required SEA and RealityTrace CI job. It passed all three suites with zero skips. Omitting the proof binary made the required job fail. These runs cover the named suites. The full #108 investigation still needs its end-to-end proof.
 - SEA-Forge’s #118 account exists on the host with the expected UID, group and directory modes. The receipt relay and live end-to-end run remain pending.
+
+- RealityTrace’s advisory and SQLite fixes merged. The hosted workspace, clean-install and package jobs passed, including a successful macOS retry. SEA can use the verified main commit `1151d0b3361a0c839f23b4e5da705d633c64ac40`. [RealityTrace #25](https://github.com/GodSpeedAI/RealityTrace/pull/25)
+- The local SEA timestamp migration passed the core suite and all 8 authority timestamp goldens with the older upstream dependencies. The final pins, fresh advisory check, workspace gates and real PostgreSQL run still need verification.
+- Cognate’s hosted PostgreSQL model found a race between erasure and runtime recovery. A focused regression reproduced it locally and passed after the change on both SQLite and PostgreSQL. Hosted verification and an independent review remain open. [Cognate #94](https://github.com/GodSpeedAI/Cognate/pull/94)
+- Horizon passed 8 workshop handoff tests with an in-memory workshop. Gauntlet #122 was closed as not planned under the agreed scope guard. The removal is on Workbench integration. [Issue #119](https://github.com/GodSpeedAI/SEA-Forge/issues/119) · [Issue #122](https://github.com/GodSpeedAI/SEA-Forge/issues/122)
+- Workbench #115 is implementing durable cumulative egress accounting for each admitted operation and its descendants. The remaining #108 proof must observe the same committed allow, enforced Linux profile, metered traffic, independent corroboration and authentic receipt across the integrated repositories.
