@@ -168,7 +168,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
         let mut case = case;
         case.state = CaseState::Completed;
         case.closed_at
-            .get_or_insert_with(|| sea_forge_core::timefmt::now_rfc3339());
+            .get_or_insert_with(sea_forge_core::timefmt::now_rfc3339);
         write_json(&case_dir.join("case.json"), &case)?;
         println!("declaration_id={}", completed.declaration.declaration_id);
         println!(
@@ -188,7 +188,7 @@ pub fn resume(options: ResumeOptions) -> Result<ResumeOutcome, ForgeError> {
         case.state = CaseState::Terminated;
         case.close_reason = Some("artifact_transition_terminal".into());
         case.closed_at
-            .get_or_insert_with(|| sea_forge_core::timefmt::now_rfc3339());
+            .get_or_insert_with(sea_forge_core::timefmt::now_rfc3339);
         write_json(&case_dir.join("case.json"), &case)?;
         return Ok(ResumeOutcome {
             case_id: options.case_id,

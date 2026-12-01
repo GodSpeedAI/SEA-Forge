@@ -159,9 +159,9 @@ pub fn session_deadline(
     }
     let ttl = now + time::Duration::seconds(ttl_secs as i64);
     let deadline = approval_window.map_or(ttl, |window| ttl.min(window));
-    Ok(deadline
+    deadline
         .replace_nanosecond(0)
-        .map_err(|e| err(format!("deadline: {e}")))?)
+        .map_err(|e| err(format!("deadline: {e}")))
 }
 
 pub struct PostgresBroker {

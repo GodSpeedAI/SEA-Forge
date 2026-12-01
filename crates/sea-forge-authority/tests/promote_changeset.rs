@@ -208,7 +208,7 @@ fn resolve(
         ),
         status,
         resolved_by: resolved_by.map(str::to_owned),
-        resolved_at: resolved.then(|| sea_forge_core::timefmt::now_rfc3339()),
+        resolved_at: resolved.then(sea_forge_core::timefmt::now_rfc3339),
         note: None,
     };
     let committed = ledger

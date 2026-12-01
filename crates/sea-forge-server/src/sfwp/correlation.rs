@@ -313,7 +313,7 @@ impl RequestCorrelationStore {
         let submitted_at = prior
             .as_ref()
             .map(|record| record.submitted_at.clone())
-            .unwrap_or_else(|| sea_forge_core::timefmt::now_rfc3339());
+            .unwrap_or_else(sea_forge_core::timefmt::now_rfc3339);
         let (payload_hash, locator) = match &prior {
             Some(record) => (record.payload_hash.clone(), record.locator.clone()),
             None => (None, None),

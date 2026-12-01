@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 299
+**Status revision:** 300
 
 **Stage:** CognitiveOS 108 timestamp and signer migration in progress
 
@@ -20,9 +20,12 @@
 - crates.io search confirmed domainforge-core 0.23.0; the exact registry pin and linked-version expectation were updated and Cargo resolution removed chrono from the lockfile.
 - On the final DomainForge 0.23.0 registry pin, compiler-upgrade tests passed 9/9 after updating the current producer-derived world reference, and prior-identity tests passed 4/4; historical 0.21.0 fixture remains unchanged.
 - cargo tree --locked --offline -i chrono found no matching package; fmt and status checks passed.
+- Fresh cargo deny advisories passed, no-async-kernel passed for host and Windows graphs, and the PostgreSQL timestamp golden passed against a real local cluster with qualification required.
+- Clippy with -D warnings passed after removing needless question-mark and redundant closure warnings.
 
 **Limits:**
 
+- Full workspace test ran to completion with one failing CLI lifecycle test: on this host the cgroup-unavailable warning precedes the expected JSON diagnostic on stderr.
 - Final dependency graph, advisory, workspace, PostgreSQL and platform gates have not yet been run on the published DomainForge pin.
 - The final combined workspace, advisory and platform gates have not run.
 - The public Rust signing and verifying key types change identity; callers using dalek 2 must migrate.
@@ -60,7 +63,7 @@
 - Full CI has not run on this branch.
 
 
-**Next:** Run final advisory, full workspace, PostgreSQL, proof, platform and CI gates; the initial no-async-kernel attempts stalled and require a successful rerun.
+**Next:** Verify the full workspace test in an appropriate delegated-cgroup environment or resolve the mixed stderr behavior, then run remaining CI, proof and platform gates.
 
 **Evidence:**
 
