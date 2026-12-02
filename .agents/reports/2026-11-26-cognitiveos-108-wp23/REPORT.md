@@ -59,3 +59,11 @@ The session hit its usage limit, so this work is unfinished. Every claim below h
 - DomainForge’s GitHub, Rust and Python distributions are available. The npm release requires an identity that can create the platform packages under the organization scope. [Deploy workflow](https://github.com/GodSpeedAI/DomainForge/actions/runs/46683537128)
 - Workbench moved metered egress to an attached host socketpair before launch. Its pinned local containment gate and focused close checks passed. The receipt caller passed synthetic tests and still needs the distinct-UID live proof and typed outbox delivery. [Workbench PR #46](https://github.com/GodSpeedAI/Cognate-Workbench/pull/46)
 - Cognate’s earlier corrected candidate passed the large models and the one-process suite with fixture skips. Lead review uncovered a separate nested admission defect, and its new regression passed after correcting the runtime-owned history marker. The exact full checks remain open.
+
+## Exact integration candidates, December 2
+
+SEA’s timestamp correction is published for exact CI. Its focused tests prove that an invalid authoritative timestamp cannot silently move the settlement floor, and that the legacy duration format rejects out-of-range values. The corrected gate has to finish before integration. [SEA #133](https://github.com/GodSpeedAI/SEA-Forge/pull/133)
+
+Cognate’s exact hosted checks passed. Independent review found that acceptance and cancellation can still disagree and that recovery can depend on erased content. The release waits on one committed owner for those decisions. The typed ledger and outbox changes are separate PRs. [Cognate #94](https://github.com/GodSpeedAI/Cognate/pull/94) · [Cognate #96](https://github.com/GodSpeedAI/Cognate/pull/96) · [Cognate #97](https://github.com/GodSpeedAI/Cognate/pull/97)
+
+Workbench’s authority and containment jobs passed. The metering review found gaps in the inherited budget and in how early egress closes at teardown. A distinct-UID receipt transport fixture is ready to test when the binary pair is pinned. The joined proof still needs a live final receipt and independent RealityTrace corroboration. [Workbench #46](https://github.com/GodSpeedAI/Cognate-Workbench/pull/46)

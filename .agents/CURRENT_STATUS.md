@@ -1,27 +1,27 @@
 # Current status
 
-**Status revision:** 303
+**Status revision:** 304
 
-**Stage:** CognitiveOS #108 exact hosted gates and release blockers
+**Stage:** CognitiveOS #108 corrected SEA migration and integration review
 
-**Summary:** SEA #133 passed its hosted gate and is addressing static review findings. Workbench #115 entered hosted CI. DomainForge’s npm package is waiting on scope authorization.
+**Summary:** The SEA review correction is in hosted CI. Cognate and Workbench are addressing exact-head review findings while the receipt SDK changes run in separate PRs.
 
 **Verified:**
 
-- SEA #133 exact head cc156ecd passed 21 hosted checks including the required gate, Ubuntu workspace, macOS, Windows and both socket gates. The hosted job passed the exact CLI lifecycle test that failed locally when a cgroup warning preceded JSON.
-- SEA lint and P1–P4b passed on cc156ecd. The fresh advisory check, kernel dependency graphs, required pg0 golden and DomainForge compatibility tests passed on the parent migration commit.
-- Redacted scans of exact SEA main and exact migration reachable history each found zero new or existing findings. The earlier local all-ref scan in a multi-branch clone remains distinct evidence.
-- DomainForge 0.23.0 is confirmed on crates.io, GitHub and PyPI. The PyPI retry supplied the Mac ARM CPython 3.11 wheel, and the GitHub release has eight native packages plus checksums.
-- Workbench #46 exact head 72b3c79 is a draft for metered egress. The required pinned bubblewrap gate passed 39 tests with zero skips before narrow descriptor-close hardening. After it, 13 affected tests, one attachment-cancellation control and typecheck passed.
-- Cognate candidate 6b228db passed 2,000 SQLite and 50 PostgreSQL model cases with seed 20261128. Its full run recorded 455 passes, 17 fixture skips, and zero failures. A new normal recursive test reproduced a missing modern-history marker and passed after correcting it.
-- Workbench receipt adapter f0641bc passed typecheck, six focused fixture tests and one scoped Unix-socket provenance test. A durable per-operation CAS pins the settlement transport before the first send.
+- DomainForge 0.23.0 is available on GitHub, crates.io and PyPI, including the retried macOS ARM wheel. RealityTrace advisory fixes merged at 1151d0b3361a0c839f23b4e5da705d633c64ac40.
+- SEA #133 correction 36d7e979 demonstrated three regressions red before the fix. Afterward, 3 time-format checks, 2 authority floor tests, 21 public obligation checks, 8 golden checks, the negative ULID rounding test and the existing-key signing vector passed. Scoped clippy, fmt and status passed.
+- Cognate #94 exact 615c1a6 passed hosted verify, security, package and CodeQL. All 68 prior inline threads are resolved. Earlier 6b228db local evidence remains 2,000 SQLite and 50 PostgreSQL cases, plus 455 runtime passes, 17 fixture skips and zero failures.
+- Cognate #96 typed ledger entry passed its four hosted workflows at ff0d839. The separate final receipt outbox draft #97 retains settled and rejected receipts after SQLite reopen in focused tests.
+- Workbench #46 metered egress exact 72b3c79 passed hosted verify and clean-install, including containment and authority-settlement. Workbench required authority fixture CI was previously fast-forwarded at b59e547.
+- Workbench receipt fixture 38562b2 passes shell syntax, ShellCheck and typecheck. Its missing-input control fails as required. The candidate uses the real server and relay once the same reviewed binary pair is pinned.
 
 **Limits:**
 
-- SEA’s first static report produced zero high, three medium and three low findings. The prescribed leap-second fold is intentional. Execution-floor storage and legacy duration serialization corrections are prepared for red-first testing. The next immutable head needs fresh gates.
-- DomainForge npm publishing failed with E404 when creating a scoped platform package. The main npm publish step was skipped. The repository Actions NPM_TOKEN requires appropriate scope access before retry.
-- Cognate’s prior broad checks belong to 6b228db. The marker fix and exposure of final receipt provenance still require exact verification, hosted review and release gates.
-- Workbench requires the exact hosted containment run, a distinct-UID SEA receipt, independent RealityTrace corroboration and receipt delivery through the joined outbox. The local Workbench proof used a SEA stand-in and fake model.
-- Local available memory fell below the plan’s heavy-process threshold. New long gates are held until the host can run them safely.
+- SEA correction has fresh exact hosted checks and a delta review pending. Earlier full-workspace and proof results apply to earlier migration heads. A historical signed checkpoint fixture remains unverified.
+- Cognate exact static review reports 0 critical, 8 high and 2 medium findings. Confirmed directions concern one terminal decision owner, ordering against child stop, and erasure-safe classification. Released-format applicability and remaining findings are under review. No merge or release authorized by this verification state.
+- Cognate #97 exact typecheck failed because a test expectation widened the verified projection literal. Fix and rerun hosted verify before including it in the planned 0.12.0 SDK release.
+- Workbench static review reports 0 critical, 3 high, 9 medium and 3 low. A distinct committed ledger identifier, a shared root allowance and synchronous proxy revocation are open. The reviewed local receipt fixture covers transport and actor admission only.
+- DomainForge native npm packages and the main npm package are pending scope write authorization. The NPM_TOKEN Actions metadata has not changed since 2026-11-15. Keep the token outside work records.
+- Joined proof still requires real SEA authorization, bounded descendant spend, independent RealityTrace corroboration, and a final receipt in the outbox at the same integrated refs.
 
-**Next:** Reverify SEA and Cognate at corrected heads, continue Workbench receipt and egress integration, and retry the existing npm tag after the release identity is updated.
+**Next:** Finish the exact SEA gate and merge order. Resolve Cognate terminal ownership and receipt typing, then release and pin the SDK. Complete Workbench egress and the same-reference integrated proof.
