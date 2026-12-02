@@ -1,17 +1,41 @@
 # Current status
 
-**Status revision:** 287
+**Status revision:** 301
 
-**Stage:** WP-58 SEA-Forge consolidation: EGM README links to the generated directory
+**Stage:** CognitiveOS 108 timestamp and signer migration in progress
 
-**Summary:** The EGM README bootstrap no longer adds workbench/packages/contracts/generated/README.md: the contracts gate regenerates that directory from the schemas and fails on any difference, so a hand-written file there is deleted by the generator and trips the drift check. The contracts and scripts READMEs describe the directory instead of linking to a README inside it. Documentation only otherwise.
+**Summary:** Harden stored execution floors, chrono-compatible duration bounds and pre-epoch ULID rounding in the timestamp migration.
 
 **Verified:**
 
-- workbench-contracts-gate failed in CI with the README present (generated TS/AJV contracts drifted); the file is removed and its links repaired
+- Core tests passed offline, including timestamp golden and formatter contract tests.
+- Authority and server test targets passed offline cargo check against the prior upstream pins.
+- Authority timestamp golden tests passed 8 of 8.
+- The signer RFC 8032 vector passed on dalek 2 and 3; the complete ledger suite passed on dalek 3 with curve25519-dalek 5.1.0.
+- RealityTrace origin main was verified at 1151d0b3361a0c839f23b4e5da705d633c64ac40 via git ls-remote.
+- Combined lock resolves sxr-core 0.5.0 at verified RealityTrace revision 1151d0b3, ed25519-dalek 3.0.0 and curve25519-dalek 5.1.0; DomainForge remains 0.22.0.
+- Offline cargo check of sea-forge-realitytrace test targets passed with the interim dependencies; its evidence_recorded_contract tests passed 4 of 4.
+- The complete sec12_trace suite passed in a scoped unrestricted runner: 6 passed, 0 failed, 0 ignored; this is not evidence of cgroup delegation.
+- CEP-0008 leap-second projection regression failed before the change and passed after switching the stored timestamp to exact parsing; the full extension suite passed 18 unit and 26 CEP tests, including preservation of non-UTC spelling.
+- crates.io search confirmed domainforge-core 0.23.0; the exact registry pin and linked-version expectation were updated and Cargo resolution removed chrono from the lockfile.
+- On the final DomainForge 0.23.0 registry pin, compiler-upgrade tests passed 9/9 after updating the current producer-derived world reference, and prior-identity tests passed 4/4; historical 0.21.0 fixture remains unchanged.
+- cargo tree --locked --offline -i chrono found no matching package; fmt and status checks passed.
+- Fresh cargo deny advisories passed, no-async-kernel passed for host and Windows graphs, and the PostgreSQL timestamp golden passed against a real local cluster with qualification required.
+- Clippy with -D warnings passed after removing needless question-mark and redundant closure warnings.
+- Focused regression tests demonstrated the execution-floor, duration-bound and negative-millisecond defects before fixes; focused greens include timefmt 3, execution floor 2, CEP obligation 21, authority timestamp golden 8, ULID 1 and signing vector 1.
+- Scoped clippy -D warnings passed for core, authority and ledger library and test targets.
 
 **Limits:**
 
+- Pre-migration signed checkpoint fixture remains unverified; signer vector covers the existing raw key file and signature bytes but not historical checkpoint replay.
+- Full workspace test ran to completion with one failing CLI lifecycle test: on this host the cgroup-unavailable warning precedes the expected JSON diagnostic on stderr.
+- Final dependency graph, advisory, workspace, PostgreSQL and platform gates have not yet been run on the published DomainForge pin.
+- The final combined workspace, advisory and platform gates have not run.
+- The public Rust signing and verifying key types change identity; callers using dalek 2 must migrate.
+- The #129 conformance_m16 test requires a time-compatible import and clock calls; assertions remain unchanged.
+- Comparison-only leap seconds fold to 59.999999999; timestamps parsed for serialization reject leap seconds.
+- Still not pinned through a public seam: case_dispatch.rs sandbox-episode approval requested_at/expires_at (no existing test drives the flow over the wire; the delegation.rs ACP path is pinned instead), the approval-window parse at postgres.rs:403 (covered only by the existing broker suite, which needs workload isolation that this host cannot provide), authority lib.rs approval-grant expiry parsing, and the case-runner, CLI, thoth, settlement, sandbox and cell stamps.
+- Now-derived stamps can only be pinned by shape and arithmetic, not by fixed instants; fixed instants are pinned only where the instant is an input (obligation claims and runs).
 - cargo test --workspace and just ci not run (host memory)
 - Cognate/Horizon live suites not re-run
 - 0.21.0 prior-identity fixtures kept deliberately: they model the older producer
@@ -36,14 +60,29 @@
 - FDE planning baseline is documents only (S1 not started); the hardening work changes product code
 - Open: 24.04 fixture defect (non-gating); admission control; F17 allow-control (upstream); Milestone C on-device
 - macOS ProcessGroup claim rests on a best-effort census; live egress allow-control policy shape: owner decisions pending on PR #71
+- Ordering of kernel-written stamps by text remains in capability memory merge, case-runner authority views, server view sorts and the assets latest-probe key: those stamps all come from one writer in one spelling (to_rfc3339 UTC), for which text order equals time order; they are not authorization decisions.
+- The artifact-ip approval sites have no dedicated red test because its transition harness cannot vary the stamps without a rewrite.
+- Comparison-only sites accept a leap second (:60) as chrono does today.
+- Full CI has not run on this branch.
 
-**Next:** Merge after CI, then release 0.5.0 once the arm64 packages are confirmed.
+
+**Next:** Review this hardening diff and rerun hosted and remaining full migration gates on the new head.
 
 **Evidence:**
 
-- .agents/reports/fde-convergence-2026-11-12/STATUS.md
-- .agents/reports/fde-convergence-2026-11-12/H-egm-review-record.md
-- .agents/reports/fde-convergence-2026-11-12/F-implementation-plan.md
-- .agents/plans/2026-10-28-consolidated-final-report.md
-- .agents/plans/2026-10-27-arm64-jetson-packaging.md
-- .agents/plans/2026-10-26-capability-harvest.md
+- crates/sea-forge-server/tests/timestamp_golden_postgres.rs
+- crates/sea-forge-server/tests/conformance_m16.rs
+- crates/sea-forge-server/tests/timestamp_golden.rs
+- crates/sea-forge-authority/tests/timestamp_golden.rs
+- crates/sea-forge-core/src/instant.rs
+- crates/sea-forge-core/tests/approval_expiry_instants.rs
+- crates/sea-forge-settlement/tests/declaration_instants.rs
+- crates/sea-forge-server/tests/approval_expiry_instants.rs
+- Incoming merge parent 5af38f8b2146400c54bd1434b1eb0e4bce57966a preserves its original status history.
+- Cargo.lock
+- Incoming merge parent bb1c9a32bcbbd9a1e37797f8deaa5af6361b4f7d preserves its original status history.
+- crates/sea-forge-core/tests/timefmt_contract.rs
+- crates/sea-forge-ledger/tests/signing_vector.rs
+- docs/decisions/ADR-015-ledger-signing-key-version.md
+- Signer commit 4460b23f
+- crates/sea-forge-extension/tests/cep0008.rs

@@ -212,7 +212,7 @@ fn governance_context(root: &Path, request: &ApprovalRequest) -> Option<Approval
 fn shape(root: &Path, request: ApprovalRequest, now: &str) -> CaseTaskApproval {
     let governance = governance_context(root, &request);
     CaseTaskApproval {
-        expired: request.expires_at.as_str() <= now,
+        expired: sea_forge_core::instant::is_expired(&request.expires_at, now),
         approval_id: request.approval_id,
         case_id: request.case_id,
         run_id: request.run_id,
@@ -229,7 +229,7 @@ fn shape(root: &Path, request: ApprovalRequest, now: &str) -> CaseTaskApproval {
 
 /// List approvals still awaiting a decision, optionally scoped to one case.
 pub fn list(root: &Path, case_id: Option<&str>) -> ApprovalListResult {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = sea_forge_core::timefmt::now_rfc3339();
 
     let pending = match sea_forge_core::approvals::pending(root) {
         Ok(pending) => pending,

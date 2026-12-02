@@ -23,7 +23,6 @@ pub mod advance;
 pub mod authority_views;
 pub mod mediation;
 
-use chrono::Utc;
 use sea_forge_core::{
     errors::ForgeError,
     ids,
@@ -107,7 +106,7 @@ pub fn append_case_event_with(
         plan_item_id: item_id.map(str::to_owned),
         kind,
         actor_id: actor.into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: sea_forge_core::timefmt::now_rfc3339(),
         payload,
         cell_id: None,
     };
@@ -250,7 +249,7 @@ pub fn terminate_with(
     )?;
     case.state = CaseState::Terminated;
     case.close_reason = Some(format!("operator_terminated:{reason}"));
-    case.closed_at = Some(Utc::now().to_rfc3339());
+    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
     write_json(&case_path, &case)?;
     Ok(0)
 }
@@ -453,7 +452,7 @@ pub fn complete_human_task_with(
         plan_item_id: Some(item_id.into()),
         kind: TraceKind::HumanTaskCompleted,
         actor_id: actor.into(),
-        timestamp: Utc::now().to_rfc3339(),
+        timestamp: sea_forge_core::timefmt::now_rfc3339(),
         payload: json!({"note": note}),
         cell_id: None,
     });
@@ -476,7 +475,7 @@ pub fn complete_human_task_with(
                     plan_item_id: Some(id.clone()),
                     kind: TraceKind::MilestoneAchieved,
                     actor_id: actor.into(),
-                    timestamp: Utc::now().to_rfc3339(),
+                    timestamp: sea_forge_core::timefmt::now_rfc3339(),
                     payload: json!({}),
                     cell_id: None,
                 });
@@ -492,7 +491,7 @@ pub fn complete_human_task_with(
                     notify,
                 )?;
                 case.state = CaseState::Completed;
-                case.closed_at = Some(Utc::now().to_rfc3339());
+                case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
                 save_case(root, case_id, &case)?;
                 return Ok(0);
             }
@@ -657,11 +656,11 @@ pub fn resolve_approval(
         &stream, root, policy, actor, case_id, &latest, &decision, &criteria, approved,
     )?;
     // Check TTL expiry before resolving.
-    let now = Utc::now();
-    let expires_at = chrono::DateTime::parse_from_rfc3339(&latest.expires_at)
+    let now = sea_forge_core::timefmt::now();
+    let expires_at = sea_forge_core::timefmt::parse_rfc3339(&latest.expires_at)
         .map_err(|_| ForgeError::Input("approval expiry is invalid".into()))?
-        .with_timezone(&Utc);
-    let now_rfc3339 = now.to_rfc3339();
+        .to_offset(time::UtcOffset::UTC);
+    let now_rfc3339 = sea_forge_core::timefmt::to_rfc3339(now);
     if expires_at <= now {
         let expired = ApprovalRequest {
             status: ApprovalStatus::Expired,

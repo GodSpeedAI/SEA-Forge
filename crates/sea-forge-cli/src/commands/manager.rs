@@ -1,4 +1,3 @@
-use chrono::Utc;
 use sea_forge_core::{
     errors::ForgeError,
     ids,
@@ -197,7 +196,7 @@ pub fn iterate(opts: ManagerIterateOptions) -> Result<u8, ForgeError> {
         action: ManagerAction::Noop,
         proposed_item_ref: None,
         granted: None,
-        recorded_at: Utc::now().to_rfc3339(),
+        recorded_at: sea_forge_core::timefmt::now_rfc3339(),
     };
 
     match judgment {
@@ -257,7 +256,7 @@ fn escalate(
         .iter()
         .filter(|e| e.record_kind == "approval_request")
         .count();
-    let now = Utc::now().to_rfc3339();
+    let now = sea_forge_core::timefmt::now_rfc3339();
     let approval = ApprovalRequest {
         version: RECORD_VERSION.into(),
         approval_id: ids::seq_id("apr", 4, n_existing_approvals + 1),

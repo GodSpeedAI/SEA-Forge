@@ -393,9 +393,9 @@ fn approval(
     criteria: &sea_forge_core::types::SettlementCriteriaRecord,
     id: &str,
     resolver: &str,
-    window: chrono::Duration,
+    window: time::Duration,
 ) -> sea_forge_core::types::ApprovalRequest {
-    let now = chrono::Utc::now();
+    let now = sea_forge_core::timefmt::now();
     sea_forge_core::types::ApprovalRequest {
         version: "0.2".into(),
         approval_id: id.into(),
@@ -407,11 +407,11 @@ fn approval(
         criteria_sha256: Some(criteria.criteria_sha256.clone()),
         criteria_record_hash: Some(criteria.criteria_record_hash.clone()),
         job_contract_ref: None,
-        requested_at: now.to_rfc3339(),
-        expires_at: (now + window).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        requested_at: sea_forge_core::timefmt::to_rfc3339(now),
+        expires_at: sea_forge_core::timefmt::to_rfc3339_secs_z(now + window),
         status: sea_forge_core::types::ApprovalStatus::Approved,
         resolved_by: Some(resolver.into()),
-        resolved_at: Some(now.to_rfc3339()),
+        resolved_at: Some(sea_forge_core::timefmt::to_rfc3339(now)),
         note: None,
     }
 }
@@ -498,7 +498,7 @@ fn jit_elevation_needs_independent_one_use_approval_and_ends_at_the_resource() {
             uid,
         )
     };
-    let window = chrono::Duration::seconds(4);
+    let window = time::Duration::seconds(4);
     let refused = |result: Result<_, Box<dyn std::error::Error>>| match result {
         Ok(_) => panic!("elevation unexpectedly issued"),
         Err(error) => error.to_string(),

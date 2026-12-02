@@ -43,9 +43,9 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde", "large-dates"] }
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "serde", "rand_core"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "serde", "rand_core"] }
 getrandom = "0.4"
 hex = "0.4"
 rand = "0.10"
