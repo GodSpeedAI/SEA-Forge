@@ -52,3 +52,10 @@ The session hit its usage limit, so this work is unfinished. Every claim below h
 - SEA passed its qualified SEC12 rerun and the 44-test extension suite. The new regression confirms that the stored CEP-0008 timestamp rejects leap seconds while preserving the spelling of valid values.
 - Cognate’s independent review identified release and replay defects. The previous head stays open and the incomplete 2,000-case run carries no pass claim. A corrected head needs the model and hosted gates.
 - Workbench proved one cumulative budget across two real Linux child processes through the normal server entry point with a fake model endpoint. The standalone SEA receipt relay passed both UID rejection controls. A real dedicated-UID success, joined RealityTrace corroboration and the final receipt in the outbox remain open.
+
+## 2026-12-02 continuation
+
+- SEA #133 passed the hosted workspace and platform gates. The static reviewer found two correctness issues that need changes before merge. The prescribed leap-second fold stays in place. [SEA PR #133](https://github.com/GodSpeedAI/SEA-Forge/pull/133)
+- DomainForge’s GitHub, Rust and Python distributions are available. The npm release requires an identity that can create the platform packages under the organization scope. [Deploy workflow](https://github.com/GodSpeedAI/DomainForge/actions/runs/46683537128)
+- Workbench moved metered egress to an attached host socketpair before launch. Its pinned local containment gate and focused close checks passed. The receipt caller passed synthetic tests and still needs the distinct-UID live proof and typed outbox delivery. [Workbench PR #46](https://github.com/GodSpeedAI/Cognate-Workbench/pull/46)
+- Cognate’s earlier corrected candidate passed the large models and the one-process suite with fixture skips. Lead review uncovered a separate nested admission defect, and its new regression passed after correcting the runtime-owned history marker. The exact full checks remain open.

@@ -1,24 +1,27 @@
 # Current status
 
-**Status revision:** 302
+**Status revision:** 303
 
-**Stage:** CognitiveOS #108 release and invariant review
+**Stage:** CognitiveOS #108 exact hosted gates and release blockers
 
-**Summary:** DomainForge 0.23.0 is on crates.io and has an exact GitHub release. SEA’s final dependency pin is underway. The Cognate review and the first normal Workbench egress proof identified the remaining release and runtime gates.
+**Summary:** SEA #133 passed its hosted gate and is addressing static review findings. Workbench #115 entered hosted CI. DomainForge’s npm package is waiting on scope authorization.
 
 **Verified:**
 
-- DomainForge #185 merged as 5e77c683e044e659dd1baa9280b0eb7ae057e9f8. Exact PR head 69e63ca passed CI after an unassigned macOS build was retried. The v0.23.0 tag and published GitHub release target the merge, and cargo search returns 0.23.0.
-- With RealityTrace main 1151d0b pinned, the SEA adapter passed four evidence contract tests and a qualified six-test SEC12 rerun. SEA’s stored CEP-0008 timestamp regression failed before the parser change and passed afterward. The full extension suite passed 44 tests.
-- Cognate #94 on 2fbbf6a passed hosted verification including PostgreSQL. An independent static review completed with 0 critical, 3 high and 1 medium finding. Lead recon verified the atomic child start, the legacy release gap, the failure replay mismatch, and the inherited erasure propagation gap.
-- Workbench normal rlm.invoke passed through the configured server and real bubblewrap 0.13.1. Two concurrent child processes used one admitted operation and one reservation. One fake localhost model dispatch succeeded and the other was refused at the cap. Exactly one egress ledger record was observed.
-- The SEA receipt relay passed two local CLI tests for mismatched server UID and a configured UID equal to the caller. The wrong peer received zero request bytes and returned no receipt.
+- SEA #133 exact head cc156ecd passed 21 hosted checks including the required gate, Ubuntu workspace, macOS, Windows and both socket gates. The hosted job passed the exact CLI lifecycle test that failed locally when a cgroup warning preceded JSON.
+- SEA lint and P1–P4b passed on cc156ecd. The fresh advisory check, kernel dependency graphs, required pg0 golden and DomainForge compatibility tests passed on the parent migration commit.
+- Redacted scans of exact SEA main and exact migration reachable history each found zero new or existing findings. The earlier local all-ref scan in a multi-branch clone remains distinct evidence.
+- DomainForge 0.23.0 is confirmed on crates.io, GitHub and PyPI. The PyPI retry supplied the Mac ARM CPython 3.11 wheel, and the GitHub release has eight native packages plus checksums.
+- Workbench #46 exact head 72b3c79 is a draft for metered egress. The required pinned bubblewrap gate passed 39 tests with zero skips before narrow descriptor-close hardening. After it, 13 affected tests, one attachment-cancellation control and typecheck passed.
+- Cognate candidate 6b228db passed 2,000 SQLite and 50 PostgreSQL model cases with seed 20261128. Its full run recorded 455 passes, 17 fixture skips, and zero failures. A new normal recursive test reproduced a missing modern-history marker and passed after correcting it.
+- Workbench receipt adapter f0641bc passed typecheck, six focused fixture tests and one scoped Unix-socket provenance test. A durable per-operation CAS pins the settlement transport before the first send.
 
 **Limits:**
 
-- DomainForge npm publishing is pending the tagged Deploy workflow. SEA still needs exact-pin dependency, workspace, PostgreSQL and hosted gates before the migration can merge.
-- Cognate #94 remains open for invariant fixes. The local 2,000-run baseline was stopped when the review identified changes that require a new head. No baseline model count is claimed. The full-packet reviewer first stopped at quota and later flagged its scope. The narrower static review produced the stated findings.
-- Workbench’s normal egress proof used a SEA stand-in, a local fake model, and cached bubblewrap 0.13.1. The required pinned 0.12.0 hosted run, the dedicated SEA peer, independent RealityTrace corroboration and authentic final receipt in the outbox remain open.
-- The Workbench receipt caller and Cognate ledger-entry field are isolated changes. The receipt caller still needs verification and an outbox representation for the constrained final projection.
+- SEA’s first static report produced zero high, three medium and three low findings. The prescribed leap-second fold is intentional. Execution-floor storage and legacy duration serialization corrections are prepared for red-first testing. The next immutable head needs fresh gates.
+- DomainForge npm publishing failed with E404 when creating a scoped platform package. The main npm publish step was skipped. The repository Actions NPM_TOKEN requires appropriate scope access before retry.
+- Cognate’s prior broad checks belong to 6b228db. The marker fix and exposure of final receipt provenance still require exact verification, hosted review and release gates.
+- Workbench requires the exact hosted containment run, a distinct-UID SEA receipt, independent RealityTrace corroboration and receipt delivery through the joined outbox. The local Workbench proof used a SEA stand-in and fake model.
+- Local available memory fell below the plan’s heavy-process threshold. New long gates are held until the host can run them safely.
 
-**Next:** Verify the final SEA migration and hosted gate, correct and reverify Cognate’s state machine, and finish the dedicated receipt and joined runtime proof.
+**Next:** Reverify SEA and Cognate at corrected heads, continue Workbench receipt and egress integration, and retry the existing npm tag after the release identity is updated.
