@@ -6,7 +6,6 @@
 
 use crate::agent_probe::{commit_view, resolve_policy_path, CredentialResolver};
 use crate::ServerConfig;
-use chrono::Utc;
 use sea_forge_agent::{
     deny_once, run_delegation, AcpPermissionMediator, AcpSession, AcpSpawn, AnthropicProvider,
     DelegationConfig, OpenAiCompatibleProvider, PermissionDecision, ProviderKind,
@@ -266,7 +265,7 @@ pub async fn execute_with_permission_broker(
         summary: format!("Delegate to agent endpoint {endpoint_id}"),
         actor_id: request.entity.into(),
         process_id: request.process.into(),
-        created_at: Utc::now().to_rfc3339(),
+        created_at: sea_forge_core::timefmt::now_rfc3339(),
     };
     let intent_ref = commit_view(
         &ledger,
@@ -424,7 +423,7 @@ pub async fn execute_with_permission_broker(
     // T18): `check_integrity` requires `criteria_declared_at <=
     // execution_started_at`, and `criteria.declared_at` was set above,
     // strictly before this point.
-    let execution_started_at = Utc::now().to_rfc3339();
+    let execution_started_at = sea_forge_core::timefmt::now_rfc3339();
     let mut continuation_key: Option<String> = None;
     let mut harvested_refs: Vec<String> = Vec::new();
     let outcome: sea_forge_agent::DelegationOutcome = if snapshot.kind == ProviderKind::Acp {
@@ -807,7 +806,7 @@ pub async fn execute_with_permission_broker(
         status: status.clone(),
         basis: basis.clone(),
         review_required: false,
-        settled_at: Utc::now().to_rfc3339(),
+        settled_at: sea_forge_core::timefmt::now_rfc3339(),
         criteria_ref: None,
     };
     commit_view(
@@ -982,7 +981,7 @@ async fn submit_swe_seed_declaration(
             declared_request_sha256: &declared,
         },
         &ingress,
-        chrono::Duration::hours(24),
+        time::Duration::hours(24),
     )
     .map_err(|error| ForgeError::Input(format!("settlement declaration refused: {error}")))?;
     // The claimed attempt, if the gate handed one out. Its outcome is recorded once the declaration is appended.
@@ -1307,7 +1306,7 @@ fn finish_rejected(
         status: SettlementStatus::Rejected,
         basis: vec![error_class.clone()],
         review_required: false,
-        settled_at: Utc::now().to_rfc3339(),
+        settled_at: sea_forge_core::timefmt::now_rfc3339(),
         criteria_ref: None,
     };
     commit_view(
@@ -2342,7 +2341,7 @@ impl AcpPermissionMediator for AcpAuthorityMediator {
                         .count(),
                     Err(_) => return deny_once(&request),
                 };
-                let requested_at = Utc::now();
+                let requested_at = sea_forge_core::timefmt::now();
                 let request_record = ApprovalRequest {
                     version: RECORD_VERSION.into(),
                     approval_id: ids::seq_id("apr", 4, count + 1),
@@ -2354,10 +2353,10 @@ impl AcpPermissionMediator for AcpAuthorityMediator {
                     criteria_sha256: Some(self.criteria.criteria_sha256.clone()),
                     criteria_record_hash: Some(self.criteria.criteria_record_hash.clone()),
                     job_contract_ref: None,
-                    requested_at: requested_at.to_rfc3339(),
-                    expires_at: (requested_at
-                        + chrono::Duration::seconds(self.timeout_secs as i64))
-                    .to_rfc3339(),
+                    requested_at: sea_forge_core::timefmt::to_rfc3339(requested_at),
+                    expires_at: sea_forge_core::timefmt::to_rfc3339(
+                        requested_at + time::Duration::seconds(self.timeout_secs as i64),
+                    ),
                     status: ApprovalStatus::Pending,
                     resolved_by: None,
                     resolved_at: None,
@@ -2404,7 +2403,7 @@ impl AcpPermissionMediator for AcpAuthorityMediator {
                 } else {
                     "deny_unmapped".into()
                 },
-                decided_at: Utc::now().to_rfc3339(),
+                decided_at: sea_forge_core::timefmt::now_rfc3339(),
                 raw_sha256,
             };
             if commit_view(
@@ -2688,7 +2687,7 @@ mod started_command_failure_tests {
             bundle: &bundle,
             worlds: &worlds,
             root: root.path(),
-            approval_ttl: chrono::Duration::hours(24),
+            approval_ttl: time::Duration::hours(24),
             criteria: sea_forge_authority::cep::SettlementCriteria::default(),
         }
         .resolve_approval(

@@ -10,7 +10,6 @@
 //! via `spawn_blocking`. Kernel logic stays synchronous; Tokio lives only
 //! here.
 
-use chrono::Utc;
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::{
     errors::ForgeError,
@@ -723,7 +722,7 @@ fn recover_cancelled_delegations(config: &ServerConfig) -> Result<(), ForgeError
                 status: SettlementStatus::Rejected,
                 basis: vec!["cancelled".into()],
                 review_required: false,
-                settled_at: Utc::now().to_rfc3339(),
+                settled_at: sea_forge_core::timefmt::now_rfc3339(),
                 criteria_ref: None,
             };
             agent_probe::commit_view(
@@ -838,7 +837,7 @@ fn recover_cancelled_delegations(config: &ServerConfig) -> Result<(), ForgeError
                 status: SettlementStatus::Rejected,
                 basis: vec!["acp_disconnect".into()],
                 review_required: false,
-                settled_at: Utc::now().to_rfc3339(),
+                settled_at: sea_forge_core::timefmt::now_rfc3339(),
                 criteria_ref: None,
             };
             agent_probe::commit_view(
@@ -2101,9 +2100,9 @@ async fn dispatch_admitted(
     state: Arc<ServerState>,
     raw_line: String,
     verified_actor: Option<crate::identity::ResolvedActor>,
-    authentication_expiry: Option<chrono::DateTime<chrono::Utc>>,
+    authentication_expiry: Option<time::OffsetDateTime>,
 ) -> serde_json::Value {
-    if authentication_expiry.is_some_and(|expiry| chrono::Utc::now() >= expiry) {
+    if authentication_expiry.is_some_and(|expiry| sea_forge_core::timefmt::now() >= expiry) {
         return crate::identity::IdentityRefusal::AuthenticationRefused {
             reason: "private connection expired while awaiting admission".into(),
         }
@@ -4404,7 +4403,7 @@ fn record_cancellation(
         plan_item_id: "agent_task",
         requester: entity.into(),
         authority_decision_ref: authority_ref.entry_ulid().into(),
-        requested_at: Utc::now().to_rfc3339(),
+        requested_at: sea_forge_core::timefmt::now_rfc3339(),
         ordinal: 1,
     };
     agent_probe::commit_view(
