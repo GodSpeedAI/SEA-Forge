@@ -1,0 +1,113 @@
+name: Agent Machine native network qualification
+on:
+  push:
+    branches: [feat/agent-machine-image]
+    paths:
+      - '.github/workflows/agent-machine-network.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cgnat:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check handoff
+        run: sh scripts/check-agent-context.sh
+      - name: Fetch pinned native runner and install fixture dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y dnsmasq-base
+          mkdir -p "$RUNNER_TEMP/native-network"
+          cd "$RUNNER_TEMP/native-network"
+          base=https://github.com/NJannasch/unkernel-rs/releases/download/v0.8.0
+          asset=unkernel-rs-v0.8.0-aarch64-unknown-linux-gnu.tar.gz
+          curl -fsSL --retry 3 "$base/$asset" -o "$asset"
+          curl -fsSL --retry 3 "$base/SHA256SUMS.txt" -o checksums
+          awk -v name="$asset" '{f=$2; sub(/^\*/, "", f); sub(/^\.\//, "", f); if(f==name) print $1 "  " name}' checksums > selected
+          test "$(wc -l < selected)" -eq 1
+          sha256sum --strict --check selected
+          tar -xzf "$asset"
+          runner=$(find "$PWD" -type f -name unkernel-rs -print -quit)
+          test -x "$runner"
+          printf '%s\n' "$runner" > runner-path
+          "$runner" fetch
+          "$runner" exec --sandbox --require-sandbox --timeout-ms 20000 -- sh -c 'command -v wget'
+      - name: Prove CGNAT default deny and explicitly scoped TCP access
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/native-network"
+          runner=$(cat runner-path)
+          dns_changed=0
+          dns_pid=""
+          first_pid=""
+          second_pid=""
+          cleanup() {
+            if [ "$dns_changed" = 1 ]; then
+              sudo rm -f /etc/resolv.conf
+              sudo mv resolv.conf.original /etc/resolv.conf
+            fi
+            [ -z "$dns_pid" ] || sudo kill "$dns_pid" 2>/dev/null || true
+            [ -z "$first_pid" ] || kill "$first_pid" 2>/dev/null || true
+            [ -z "$second_pid" ] || kill "$second_pid" 2>/dev/null || true
+            sudo ip addr del 100.64.77.1/32 dev lo 2>/dev/null || true
+            sudo ip addr del 100.64.77.2/32 dev lo 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          sudo ip addr add 100.64.77.1/32 dev lo
+          sudo ip addr add 100.64.77.2/32 dev lo
+          mkdir -p approved blocked
+          printf 'approved-fixture\n' > approved/index.html
+          printf 'blocked-fixture\n' > blocked/index.html
+          python3 -m http.server 18080 --bind 100.64.77.1 --directory approved > approved.log 2>&1 &
+          first_pid=$!
+          python3 -m http.server 18080 --bind 100.64.77.2 --directory blocked > blocked.log 2>&1 &
+          second_pid=$!
+          for i in $(seq 1 20); do
+            if curl --noproxy '*' -fsS http://100.64.77.1:18080/ | grep -qx approved-fixture &&
+               curl --noproxy '*' -fsS http://100.64.77.2:18080/ | grep -qx blocked-fixture; then
+              break
+            fi
+            sleep 1
+          done
+          curl --noproxy '*' -fsS http://100.64.77.1:18080/ | grep -qx approved-fixture
+          curl --noproxy '*' -fsS http://100.64.77.2:18080/ | grep -qx blocked-fixture
+          sudo dnsmasq --conf-file=/dev/null --no-resolv --no-hosts --bind-interfaces \
+            --listen-address=127.0.0.55 --address=/approved.agent-machine.test/100.64.77.1 \
+            --address=/blocked.agent-machine.test/100.64.77.2 \
+            --pid-file="$PWD/dnsmasq.pid"
+          dns_pid=$(cat dnsmasq.pid)
+          sudo mv /etc/resolv.conf resolv.conf.original
+          dns_changed=1
+          printf 'nameserver 127.0.0.55\n' | sudo tee /etc/resolv.conf >/dev/null
+          "$runner" exec --sandbox --require-sandbox --net --timeout-ms 30000 -- sh -ec '
+            command -v wget
+            if wget -T 5 -qO- http://100.64.77.1:18080/; then exit 1; fi
+            if wget -T 5 -qO- http://approved.agent-machine.test:18080/; then exit 1; fi
+            echo CGNAT_DEFAULT_DENY
+          ' | tee default-deny.log
+          grep -qx CGNAT_DEFAULT_DENY default-deny.log
+          "$runner" exec --sandbox --require-sandbox --net --allow-lan \
+            --allow-host approved.agent-machine.test --timeout-ms 30000 -- sh -ec '
+            test "$(wget -T 5 -qO- http://approved.agent-machine.test:18080/)" = approved-fixture
+            if wget -T 5 -qO- http://blocked.agent-machine.test:18080/; then exit 1; fi
+            if wget -T 5 -qO- http://100.64.77.2:18080/; then exit 1; fi
+            echo SCOPED_CGNAT_TCP_PASS
+          ' | tee scoped-access.log
+          grep -qx SCOPED_CGNAT_TCP_PASS scoped-access.log
+          echo 'Synthetic CGNAT transport passed; this is not a live Tailscale, identity, port-level, or authority proof.'
+      - name: Upload fixture diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-network-qualification
+          path: ${{ runner.temp }}/native-network/*.log
+          if-no-files-found: ignore
+          retention-days: 14

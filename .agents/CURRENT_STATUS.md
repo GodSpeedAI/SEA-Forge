@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 289
+**Status revision:** 290
 
-**Stage:** Agent Machine packaging: deterministic deployment lifecycle
+**Stage:** Agent Machine: native network qualification
 
-**Summary:** Extend Agent Machine packaging with a bounded provisioning timeout, verified-image instance creation, idempotent offline guest bootstrap, host Tailscale enrollment, diagnostic readiness separation, and same-instance cold disk checkpoints. Native guest federation remains blocked pending a governed transport.
+**Summary:** Add isolated native CGNAT transport qualification using pinned unkernel-rs, two synthetic endpoints and positive/negative TCP controls. Keep production launcher offline pending proof.
 
 **Verified:**
 
@@ -13,6 +13,8 @@
 - Run 46789653141: pinned artifact downloads, SWE_SEED ARM64 compilation, initial guest boot and disk resize passed; provisioning timed out at 30000 ms.
 - Inspected unkernel-rs v0.8.0 src/main.rs and src/net.rs: explicit command timeout and CGNAT blocking; no embedded Tailscale mode established.
 - Added host lifecycle regression tests and retained fresh offline smoke gate; new CI not yet observed.
+- Run 46805873623 passed deployment checks, installed guest dependencies and GodSpeed Python packages, then native provisioning process aborted with exit 134 before offline smoke.
+- Native net.rs confirms CGNAT block, explicit allow_lan bypass, and DNS-resolved IP allowlist.
 
 **Limits:**
 
@@ -44,8 +46,9 @@
 - Host Tailscale enrollment is not guest networking, cell authentication or remote capability readiness. Connected profiles refuse normal launch pending the governed bridge.
 - Guest bootstrap establishes only a local descriptor and tool inventory; product-specific configuration, actual authority, Jetson model binding, browser runtime and live federation remain unqualified.
 - Launcher requires a private Linux host directory, Python 3.11+ and native required sandbox support. No cross-platform or Jetson proof.
+- Synthetic CGNAT test does not establish real Tailscale routing, per-port filtering, guest identity or authority. Native runtime abort root cause is undetermined.
 
-**Next:** Inspect branch CI; correct actual image installation failures. Then qualify a governed guest transport against the frozen security contract and prove a positive and denied remote Cognate invocation across two independently initialized deployments.
+**Next:** Inspect independent network qualification CI. Fix native provisioning abort separately; only enable a connected profile after transport and authority controls are qualified.
 
 **Evidence:**
 
@@ -61,3 +64,5 @@
 - packaging/agent-machine/guest-bootstrap.py
 - packaging/agent-machine/test_deploy.py
 - https://github.com/GodSpeedAI/SEA-Forge/actions/runs/46789653141
+- .github/workflows/agent-machine-network.yml
+- https://github.com/GodSpeedAI/SEA-Forge/actions/runs/46805873623
