@@ -161,14 +161,22 @@ fn inline(row: &SourceRow) -> Option<&Value> {
 fn execution_floor(
     entries: &[sea_forge_ledger::LedgerEntry],
     operation_id: &str,
-) -> Option<time::OffsetDateTime> {
+) -> Result<Option<time::OffsetDateTime>, CepAuthorityError> {
     entries
         .iter()
         .filter(|e| {
             e.record_kind == "evidence_packet" && e.subject_refs.iter().any(|s| s == operation_id)
         })
-        .filter_map(|e| parse_time(&e.committed_at))
-        .min()
+        .try_fold(None::<time::OffsetDateTime>, |floor, entry| {
+            let stamp = sea_forge_core::timefmt::parse_rfc3339_exact(&entry.committed_at).map_err(
+                |_| {
+                    CepAuthorityError::Evidence(format!(
+                        "execution evidence for {operation_id} has an invalid committed_at"
+                    ))
+                },
+            )?;
+            Ok(Some(floor.map_or(stamp, |prior| prior.min(stamp))))
+        })
 }
 
 /// The discrimination run (B) must be a completed, uncrashed run of exactly the pinned verifier argv, after the
@@ -386,7 +394,7 @@ impl CepAuthorityService<'_> {
         check_discrimination(
             discrimination,
             &obligation,
-            execution_floor(&entries, operation_id),
+            execution_floor(&entries, operation_id)?,
         )?;
         let record = json!({
             "operation_id": operation_id,
@@ -480,7 +488,7 @@ impl CepAuthorityService<'_> {
                 obligation.threshold_id, obligation.threshold_ledger, obligation.threshold_position
             )));
         }
-        let execution_floor = execution_floor(&entries, operation_id).ok_or_else(|| {
+        let execution_floor = execution_floor(&entries, operation_id)?.ok_or_else(|| {
             CepAuthorityError::Evidence(format!(
                 "no execution evidence was submitted for {operation_id}"
             ))
@@ -647,5 +655,44 @@ fn closure_ack(
         on_time: parse_time(&entry.committed_at).is_some_and(|t| t <= obligation.latest_closure()),
         replayed,
         entry_ulid: entry.entry_ulid.clone(),
+    }
+}
+
+#[cfg(test)]
+mod execution_floor_tests {
+    use super::*;
+
+    fn entry(timestamp: &str, operation: &str) -> sea_forge_ledger::LedgerEntry {
+        serde_json::from_value(json!({
+            "version": "0.1", "ledger_id": "test", "entry_ulid": "entry",
+            "record_ulid": "record", "append_ordinal": 1, "record_kind": "evidence_packet",
+            "subject_refs": [operation], "canonicalization": "test", "hash_algorithm": "test",
+            "payload_hash": "hash", "payload": {}, "previous_entry_hash": null,
+            "entry_hash": "hash", "mmr_leaf_index": 0, "committed_at": timestamp,
+            "writer_identity_ref": "writer", "authority_refs": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn execution_floor_selects_earliest_matching_timestamp() {
+        let rows = vec![
+            entry("2024-01-02T04:04:05+01:00", "op"),
+            entry("2024-01-02T03:04:06Z", "op"),
+            entry("invalid", "other"),
+        ];
+        assert_eq!(
+            execution_floor(&rows, "op").unwrap(),
+            parse_time("2024-01-02T03:04:05Z")
+        );
+    }
+
+    #[test]
+    fn execution_floor_rejects_invalid_matching_evidence_instead_of_shifting() {
+        let valid = entry("2017-01-01T00:00:00Z", "op");
+        for invalid in ["2016-12-31T23:59:60Z", "invalid"] {
+            let rows = vec![valid.clone(), entry(invalid, "op")];
+            assert!(execution_floor(&rows, "op").is_err());
+        }
     }
 }

@@ -604,19 +604,24 @@ pub mod serde_ts_option {
 /// chrono serialized a `TimeDelta` as the tuple `(secs, nanos)` with the
 /// seconds rounded toward negative infinity and `0 <= nanos < 1e9`.
 pub mod serde_duration {
-    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{
+        de::Error as _, ser::Error as _, Deserialize, Deserializer, Serialize, Serializer,
+    };
 
     /// chrono's `TimeDelta` holds at most `i64::MAX` milliseconds either way.
     const LIMIT_NANOS: i128 = (i64::MAX as i128) * 1_000_000;
 
-    pub(super) fn to_parts(d: time::Duration) -> (i64, i32) {
+    pub(super) fn to_parts(d: time::Duration) -> Option<(i64, i32)> {
+        if !(-LIMIT_NANOS..=LIMIT_NANOS).contains(&d.whole_nanoseconds()) {
+            return None;
+        }
         let mut secs = d.whole_seconds();
         let mut nanos = d.subsec_nanoseconds();
         if nanos < 0 {
             secs -= 1;
             nanos += 1_000_000_000;
         }
-        (secs, nanos)
+        Some((secs, nanos))
     }
 
     pub(super) fn from_parts(secs: i64, nanos: i32) -> Option<time::Duration> {
@@ -629,7 +634,9 @@ pub mod serde_duration {
     }
 
     pub fn serialize<S: Serializer>(d: &time::Duration, s: S) -> Result<S::Ok, S::Error> {
-        to_parts(*d).serialize(s)
+        to_parts(*d)
+            .ok_or_else(|| S::Error::custom("TimeDelta out of bounds"))?
+            .serialize(s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<time::Duration, D::Error> {
@@ -641,10 +648,17 @@ pub mod serde_duration {
 /// [`serde_duration`] for `Option<time::Duration>`.
 pub mod serde_duration_option {
     use super::*;
-    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{
+        de::Error as _, ser::Error as _, Deserialize, Deserializer, Serialize, Serializer,
+    };
 
     pub fn serialize<S: Serializer>(d: &Option<time::Duration>, s: S) -> Result<S::Ok, S::Error> {
-        d.map(serde_duration::to_parts).serialize(s)
+        d.map(|value| {
+            serde_duration::to_parts(value)
+                .ok_or_else(|| S::Error::custom("TimeDelta out of bounds"))
+        })
+        .transpose()?
+        .serialize(s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(

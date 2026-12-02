@@ -1,4 +1,6 @@
-use sea_forge_ledger::signing::{load_verifying_key, sign_bytes, verify_signature, SigningKey};
+use sea_forge_ledger::signing::{
+    load_or_create_signing_key, load_verifying_key, sign_bytes, verify_signature, SigningKey,
+};
 
 #[test]
 fn rfc8032_empty_message_key_and_signature_are_stable() {
@@ -16,6 +18,9 @@ fn rfc8032_empty_message_key_and_signature_are_stable() {
     assert_eq!(sign_bytes(&key, b""), signature);
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("vector.key"), seed).unwrap();
+    let loaded_signer = load_or_create_signing_key(dir.path(), "vector").unwrap();
+    assert_eq!(std::fs::read(dir.path().join("vector.key")).unwrap(), seed);
+    assert_eq!(sign_bytes(&loaded_signer, b""), signature);
     let loaded = load_verifying_key(dir.path(), "vector").unwrap();
     verify_signature(&loaded, b"", signature).unwrap();
     assert!(verify_signature(&loaded, b"different", signature).is_err());

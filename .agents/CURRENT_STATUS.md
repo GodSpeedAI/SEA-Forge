@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 300
+**Status revision:** 301
 
 **Stage:** CognitiveOS 108 timestamp and signer migration in progress
 
-**Summary:** Prepare SEA timestamp and signing migration with the published DomainForge 0.23.0 and RealityTrace 0.5.0.
+**Summary:** Harden stored execution floors, chrono-compatible duration bounds and pre-epoch ULID rounding in the timestamp migration.
 
 **Verified:**
 
@@ -22,9 +22,12 @@
 - cargo tree --locked --offline -i chrono found no matching package; fmt and status checks passed.
 - Fresh cargo deny advisories passed, no-async-kernel passed for host and Windows graphs, and the PostgreSQL timestamp golden passed against a real local cluster with qualification required.
 - Clippy with -D warnings passed after removing needless question-mark and redundant closure warnings.
+- Focused regression tests demonstrated the execution-floor, duration-bound and negative-millisecond defects before fixes; focused greens include timefmt 3, execution floor 2, CEP obligation 21, authority timestamp golden 8, ULID 1 and signing vector 1.
+- Scoped clippy -D warnings passed for core, authority and ledger library and test targets.
 
 **Limits:**
 
+- Pre-migration signed checkpoint fixture remains unverified; signer vector covers the existing raw key file and signature bytes but not historical checkpoint replay.
 - Full workspace test ran to completion with one failing CLI lifecycle test: on this host the cgroup-unavailable warning precedes the expected JSON diagnostic on stderr.
 - Final dependency graph, advisory, workspace, PostgreSQL and platform gates have not yet been run on the published DomainForge pin.
 - The final combined workspace, advisory and platform gates have not run.
@@ -63,7 +66,7 @@
 - Full CI has not run on this branch.
 
 
-**Next:** Verify the full workspace test in an appropriate delegated-cgroup environment or resolve the mixed stderr behavior, then run remaining CI, proof and platform gates.
+**Next:** Review this hardening diff and rerun hosted and remaining full migration gates on the new head.
 
 **Evidence:**
 
