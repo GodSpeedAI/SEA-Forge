@@ -20,6 +20,8 @@ jobs:
         run: |
           bash -n packaging/agent-machine/build.sh packaging/agent-machine/provision.sh
           sh -n packaging/agent-machine/smoke.sh
+          python3 -m unittest discover -s packaging/agent-machine -p test_deploy.py -v
+          python3 -m py_compile packaging/agent-machine/agent-machine.py packaging/agent-machine/guest-bootstrap.py
           sh scripts/check-agent-context.sh
       - name: Install host build tools
         run: |

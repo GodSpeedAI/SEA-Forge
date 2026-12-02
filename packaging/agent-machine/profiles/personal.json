@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "role": "personal",
+  "network": "host-tailscale"
+}

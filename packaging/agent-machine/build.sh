@@ -39,7 +39,7 @@ git clone --no-checkout https://github.com/GodSpeedAI/swe_seed.git "$tmp/swe"
 git -C "$tmp/swe" checkout --detach 737f0b344591cd13a4f9008e652b02285223e0d9
 cargo build --manifest-path "$tmp/swe/Cargo.toml" --locked --release -p swe-seed
 install -m 0755 "$tmp/swe/target/release/swe-seed" "$inputs/swe-seed"
-cp "$src/provision.sh" "$src/smoke.sh" "$inputs/"
+cp "$src/provision.sh" "$src/smoke.sh" "$src/guest-bootstrap.py" "$inputs/"
 cp "$src/releases.tsv" "$out/"
 disk="$out/agent-machine.ext4"
 # Use the upstream persistent-disk template; grow it offline for the stack.
@@ -52,16 +52,17 @@ resize2fs "$disk"
 
 # Only the temporary build inputs are mounted, read-only. No runner home,
 # credentials, repository checkout, or host service is exposed.
-"$runner" exec --distro debian --mem 2048 --sandbox --net --disk "$disk" \
+"$runner" exec --distro debian --mem 2048 --sandbox --net --timeout-ms 1800000 --vm-timeout-ms 1860000 --disk "$disk" \
   --mount "$inputs:/build-input:ro" -u root -- bash /build-input/provision.sh \
   2>&1 | tee "$out/provision.log"
 
 # Fresh boot, no network, no host mount. Prove installation is in the image.
-"$runner" exec --distro debian --mem 2048 --sandbox --disk "$disk" \
+"$runner" exec --distro debian --mem 2048 --sandbox --timeout-ms 120000 --disk "$disk" \
   -- sh /opt/godspeed/smoke.sh 2>&1 | tee "$out/smoke.log"
 rc=0
 e2fsck -pf "$disk" || rc=$?
 test "$rc" -le 1
 gzip -1 "$disk"
-cp "$src/README.md" "$out/README.md"
+cp "$src/README.md" "$src/agent-machine.py" "$out/"
+cp -r "$src/profiles" "$out/profiles"
 (cd "$out"; sha256sum agent-machine.ext4.gz > SHA256SUMS)

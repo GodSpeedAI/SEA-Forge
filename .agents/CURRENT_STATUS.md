@@ -1,15 +1,18 @@
 # Current status
 
-**Status revision:** 288
+**Status revision:** 289
 
-**Stage:** Agent Machine packaging: branch-scoped image build
+**Stage:** Agent Machine packaging: deterministic deployment lifecycle
 
-**Summary:** Add a branch-scoped CI build to assemble a Debian ARM64 Agent Machine using pinned unkernel-rs and GodSpeed packages. The trusted SEA-Forge daemon stays on the host; image build and smoke are pending CI evidence.
+**Summary:** Extend Agent Machine packaging with a bounded provisioning timeout, verified-image instance creation, idempotent offline guest bootstrap, host Tailscale enrollment, diagnostic readiness separation, and same-instance cold disk checkpoints. Native guest federation remains blocked pending a governed transport.
 
 **Verified:**
 
 - workbench-contracts-gate failed in CI with the README present (generated TS/AJV contracts drifted); the file is removed and its links repaired
 - Release tags and ARM64 asset names inspected through GitHub; no guest execution performed in the authoring environment.
+- Run 46789653141: pinned artifact downloads, SWE_SEED ARM64 compilation, initial guest boot and disk resize passed; provisioning timed out at 30000 ms.
+- Inspected unkernel-rs v0.8.0 src/main.rs and src/net.rs: explicit command timeout and CGNAT blocking; no embedded Tailscale mode established.
+- Added host lifecycle regression tests and retained fresh offline smoke gate; new CI not yet observed.
 
 **Limits:**
 
@@ -38,8 +41,11 @@
 - Open: 24.04 fixture defect (non-gating); admission control; F17 allow-control (upstream); Milestone C on-device
 - macOS ProcessGroup claim rests on a best-effort census; live egress allow-control policy shape: owner decisions pending on PR #71
 - Agent Machine CI must run before an image or smoke success can be claimed. No host bridge or browser qualification. No production database or model credentials. Debian and transitive dependency resolution are not fully locked.
+- Host Tailscale enrollment is not guest networking, cell authentication or remote capability readiness. Connected profiles refuse normal launch pending the governed bridge.
+- Guest bootstrap establishes only a local descriptor and tool inventory; product-specific configuration, actual authority, Jetson model binding, browser runtime and live federation remain unqualified.
+- Launcher requires a private Linux host directory, Python 3.11+ and native required sandbox support. No cross-platform or Jetson proof.
 
-**Next:** Inspect Agent Machine workflow run and correct actual installation failures. Publish the disk artifact only after the offline reboot smoke passes; retain prior main-branch handoff obligations.
+**Next:** Inspect branch CI; correct actual image installation failures. Then qualify a governed guest transport against the frozen security contract and prove a positive and denied remote Cognate invocation across two independently initialized deployments.
 
 **Evidence:**
 
@@ -51,3 +57,7 @@
 - .agents/plans/2026-10-26-capability-harvest.md
 - packaging/agent-machine/README.md
 - .github/workflows/agent-machine.yml
+- packaging/agent-machine/agent-machine.py
+- packaging/agent-machine/guest-bootstrap.py
+- packaging/agent-machine/test_deploy.py
+- https://github.com/GodSpeedAI/SEA-Forge/actions/runs/46789653141

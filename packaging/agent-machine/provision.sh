@@ -42,6 +42,7 @@ ln -sfn /opt/godspeed/python/bin/cep /usr/local/bin/cep
 ln -sfn /opt/godspeed/python/bin/godspeed-nav /usr/local/bin/godspeed-nav
 /opt/godspeed/python/bin/pip freeze > /opt/godspeed/python-installed.txt
 install -m 0755 /build-input/smoke.sh /opt/godspeed/smoke.sh
+install -m 0755 /build-input/guest-bootstrap.py /opt/godspeed/guest-bootstrap.py
 dpkg-query -W > /opt/godspeed/debian-installed.txt
 bun --version
 apt-get clean

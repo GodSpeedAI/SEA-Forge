@@ -3,6 +3,7 @@ set -eu
 test "$(uname -m)" = aarch64
 test "$(id -u)" != 0
 test ! -e /build-input
+test -x /opt/godspeed/guest-bootstrap.py
 for app in bun node python3 domainforge gauntlet realitytrace context-kernel swe-seed cognate neatcode cep godspeed-nav; do
   command -v "$app"
 done
