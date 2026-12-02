@@ -1,0 +1,46 @@
+name: Agent Machine image
+on:
+  push:
+    branches: [feat/agent-machine-image]
+    paths:
+      - 'packaging/agent-machine/**'
+      - '.github/workflows/agent-machine.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check provisioning scripts and handoff
+        run: |
+          bash -n packaging/agent-machine/build.sh packaging/agent-machine/provision.sh
+          sh -n packaging/agent-machine/smoke.sh
+          sh scripts/check-agent-context.sh
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs curl git gzip tar build-essential
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+      - name: Assemble and boot Agent Machine
+        run: bash packaging/agent-machine/build.sh "$RUNNER_TEMP/agent-machine"
+      - name: Upload boot-checked disk
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-machine-debian-arm64
+          path: ${{ runner.temp }}/agent-machine/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-machine-build-diagnostics
+          path: ${{ runner.temp }}/agent-machine/*.log
+          if-no-files-found: ignore

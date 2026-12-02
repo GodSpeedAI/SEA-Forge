@@ -1,14 +1,15 @@
 # Current status
 
-**Status revision:** 287
+**Status revision:** 288
 
-**Stage:** WP-58 SEA-Forge consolidation: EGM README links to the generated directory
+**Stage:** Agent Machine packaging: branch-scoped image build
 
-**Summary:** The EGM README bootstrap no longer adds workbench/packages/contracts/generated/README.md: the contracts gate regenerates that directory from the schemas and fails on any difference, so a hand-written file there is deleted by the generator and trips the drift check. The contracts and scripts READMEs describe the directory instead of linking to a README inside it. Documentation only otherwise.
+**Summary:** Add a branch-scoped CI build to assemble a Debian ARM64 Agent Machine using pinned unkernel-rs and GodSpeed packages. The trusted SEA-Forge daemon stays on the host; image build and smoke are pending CI evidence.
 
 **Verified:**
 
 - workbench-contracts-gate failed in CI with the README present (generated TS/AJV contracts drifted); the file is removed and its links repaired
+- Release tags and ARM64 asset names inspected through GitHub; no guest execution performed in the authoring environment.
 
 **Limits:**
 
@@ -36,8 +37,9 @@
 - FDE planning baseline is documents only (S1 not started); the hardening work changes product code
 - Open: 24.04 fixture defect (non-gating); admission control; F17 allow-control (upstream); Milestone C on-device
 - macOS ProcessGroup claim rests on a best-effort census; live egress allow-control policy shape: owner decisions pending on PR #71
+- Agent Machine CI must run before an image or smoke success can be claimed. No host bridge or browser qualification. No production database or model credentials. Debian and transitive dependency resolution are not fully locked.
 
-**Next:** Merge after CI, then release 0.5.0 once the arm64 packages are confirmed.
+**Next:** Inspect Agent Machine workflow run and correct actual installation failures. Publish the disk artifact only after the offline reboot smoke passes; retain prior main-branch handoff obligations.
 
 **Evidence:**
 
@@ -47,3 +49,5 @@
 - .agents/plans/2026-10-28-consolidated-final-report.md
 - .agents/plans/2026-10-27-arm64-jetson-packaging.md
 - .agents/plans/2026-10-26-capability-harvest.md
+- packaging/agent-machine/README.md
+- .github/workflows/agent-machine.yml

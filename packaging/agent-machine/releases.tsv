@@ -1,0 +1,7 @@
+# Repository<TAB>tag<TAB>asset<TAB>checksum file
+NJannasch/unkernel-rs	v0.8.0	unkernel-rs-v0.8.0-aarch64-unknown-linux-gnu.tar.gz	SHA256SUMS.txt
+oven-sh/bun	bun-v1.4.5	bun-linux-aarch64.zip	SHASUMS256.txt
+GodSpeedAI/DomainForge	v0.23.0	domainforge_0.23.0_arm64.deb	SHA256SUMS
+GodSpeedAI/Gauntlet	gauntlet-v0.1.3	gauntlet_0.1.3_arm64.deb	SHA256SUMS
+GodSpeedAI/RealityTrace	realitytrace-v0.5.0	realitytrace_0.5.0_arm64.deb	SHA256SUMS
+GodSpeedAI/Context-Kernel	v0.1.0	context-kernel_0.1.0_arm64.deb	SHA256SUMS
