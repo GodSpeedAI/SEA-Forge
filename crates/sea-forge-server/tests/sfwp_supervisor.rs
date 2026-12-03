@@ -358,6 +358,28 @@ async fn wait_for_case<F: FnMut(&[Value]) -> bool>(
     }
 }
 
+/// Poll until the case's `case.json` projection reports `want`, or the deadline passes.
+///
+/// `case.json` is a projection of the event log, and the projection write follows the terminal
+/// append, so a reader that has just seen `case_closed` can still catch the previous state. The
+/// agreement the guard requires is eventual, so this waits for it instead of sampling once — the
+/// assertion is unchanged, only the moment it is read.
+async fn wait_for_case_state(root: &Path, case_id: &str, want: &str, timeout: Duration) -> String {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let state = case_state(root, case_id);
+        if state == want {
+            return state;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case.json stayed {state}, expected {want}; events: {:?}",
+            kinds_of(&case_events(root, case_id))
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // (b) Default config: no supervisor activity, ever
 // ---------------------------------------------------------------------------
@@ -453,7 +475,10 @@ async fn supervisor_enabled_auto_advances_ready_sandboxed_task_without_a_client(
             "case_closed",
         ]
     );
-    assert_eq!(case_state(root.path(), &case_id), "completed");
+    assert_eq!(
+        wait_for_case_state(root.path(), &case_id, "completed", Duration::from_secs(10)).await,
+        "completed"
+    );
 
     // The run's own trace: authority → workspace → command → artifacts.
     assert_eq!(
@@ -632,5 +657,8 @@ async fn supervisor_and_client_advance_serialize_on_the_same_case() {
         1,
         "exactly one settlement may be recorded: {kinds:?}"
     );
-    assert_eq!(case_state(root.path(), &case_id), "completed");
+    assert_eq!(
+        wait_for_case_state(root.path(), &case_id, "completed", Duration::from_secs(10)).await,
+        "completed"
+    );
 }
