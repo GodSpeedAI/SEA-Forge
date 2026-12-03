@@ -702,7 +702,9 @@ mod execution_floor_tests {
         serde_json::from_value(json!({
             "version": "0.1", "ledger_id": "test", "entry_ulid": "entry",
             "record_ulid": "record", "append_ordinal": 1, "record_kind": "evidence_packet",
-            "subject_refs": [operation], "canonicalization": "test", "hash_algorithm": "test",
+            // `operation_subject` reads the marker-then-operation form every CEP entry carries:
+            // a bare operation id is not a subject and must not be treated as one.
+            "subject_refs": ["cognate", operation], "canonicalization": "test", "hash_algorithm": "test",
             "payload_hash": "hash", "payload": {}, "previous_entry_hash": null,
             "entry_hash": "hash", "mmr_leaf_index": 0, "committed_at": timestamp,
             "writer_identity_ref": "writer", "authority_refs": []

@@ -1,23 +1,18 @@
 # Current status
 
-**Status revision:** 420
+**Status revision:** 421
 
-**Stage:** T2 (#138): Cell security profiles and hardened `server.sock` mediation
+**Stage:** T2 (#138): repaired the execution-floor unit fixtures for the cognate subject form
 
-**Summary:** Implemented the Hardened Gateway Cell and Rootless Single-User Dev Cell profiles in sea-forge-server, with rootless_dev receipt tagging, an explicit hardened-standing requirement, and a reload refusal that keeps a running Cell's profile fixed.
+**Summary:** Two sea-forge-authority unit tests built ledger fixtures with a bare operation id in subject_refs, which operation_subject does not accept, so execution_floor matched no entry and both tests asserted None instead of a timestamp. The fixtures now carry the marker-then-operation form every CEP entry uses; the assertions are unchanged.
 
 **Verified:**
 
-- `cargo fmt --all -- --check`: exit 0.
-- `cargo clippy -p sea-forge-server -p sea-forge-cli --all-targets --locked -- -D warnings`: exit 0.
-- `cargo test -p sea-forge-server --locked`: every suite passes, including `conformance_m16` (19 passed, 2 ignored) once the `sea-forge` CLI binary is built.
-- `crates/sea-forge-server/tests/cell_security_profiles.rs`: 3 passed, 0 failed over a real Unix socket — hardened `0o660` publish with zero world bits, excluded-UID refusals leaving no side effect, the Horizon `on_behalf_of` path, `rootless_dev` tagging, and the hardened-standing refusal.
-- Config unit tests: hardened default, `socket_gid`/gateway bindings keep hardened, `rootless_dev` opt-in refuses `socket_gid`, and `reload_changes_authority_profile` refuses a profile change.
+- `cargo test -p sea-forge-authority --lib execution_floor` — the two tests that failed on `test (ubuntu, server)`, `test (ubuntu, rest)` and `verify (macos, rest)`.
+- The production filter and `operation_subject` are unchanged: this is a fixture repair, not a weakening of the assertion.
 
 **Limits:**
 
-- Authority/settlement requests now accept a `require_hardened` flag; clients that do not set it keep their behaviour, so nothing is silently downgraded, but Horizon's gateway client does not pass it yet.
-- The `0o660` publish and the excluded-UID refusals are proven over a real socket as the invoking uid; a multi-UID run with a distinct Workbench uid was not performed on this host.
+- The full workspace suite was not re-run after the fixture change; the sharded CI runs on the pull request are the verifier.
 
 **Next:** T5 (#141) consolidates remote WebAuthn ingress in Horizon and has the gateway client pass `require_hardened` on authority and settlement calls.
-
