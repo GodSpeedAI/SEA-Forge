@@ -30,9 +30,9 @@ use super::{
     CepAuthorityService, SettlementIngress, SettlementOutcome, SettlementTransport,
     VerifiedSettlementIngress, PROFILE_VERSION, SETTLE_SUFFIX_FINAL,
 };
-use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use time::Duration;
 
 /// One row of an evidence source's own ledger, read back after that ledger's chain verified.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,13 +60,13 @@ pub struct Obligation {
     pub threshold_id: String,
     pub threshold_ledger: String,
     pub threshold_position: u64,
-    pub closes_at: DateTime<Utc>,
+    pub closes_at: time::OffsetDateTime,
     pub close_grace_s: i64,
     pub verifier_argv_digest: String,
 }
 
 impl Obligation {
-    fn latest_closure(&self) -> DateTime<Utc> {
+    fn latest_closure(&self) -> time::OffsetDateTime {
         self.closes_at + Duration::seconds(self.close_grace_s)
     }
 }
@@ -101,9 +101,12 @@ pub fn obligation_of(
             "modality {modality} is not supported by the configured verifiers; only obligation settles"
         )));
     }
-    let closes_at = DateTime::parse_from_rfc3339(claim_text(claims, "window_closes_at")?)
-        .map_err(|e| CepAuthorityError::Evidence(format!("window_closes_at is not RFC 3339: {e}")))?
-        .with_timezone(&Utc);
+    let closes_at =
+        sea_forge_core::timefmt::parse_rfc3339_exact(claim_text(claims, "window_closes_at")?)
+            .map_err(|e| {
+                CepAuthorityError::Evidence(format!("window_closes_at is not RFC 3339: {e}"))
+            })?
+            .to_offset(time::UtcOffset::UTC);
     let close_grace_s = match claims.get("close_grace_s") {
         None => DEFAULT_CLOSE_GRACE_S,
         Some(v) => v
@@ -132,10 +135,10 @@ pub fn argv_digest(argv: &[Value]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
 }
 
-fn parse_time(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
+fn parse_time(text: &str) -> Option<time::OffsetDateTime> {
+    sea_forge_core::timefmt::parse_rfc3339(text)
         .ok()
-        .map(|t| t.with_timezone(&Utc))
+        .map(|t| t.to_offset(time::UtcOffset::UTC))
 }
 
 /// The observation row RealityTrace recorded for `observation_id`.
@@ -158,14 +161,22 @@ fn inline(row: &SourceRow) -> Option<&Value> {
 fn execution_floor(
     entries: &[sea_forge_ledger::LedgerEntry],
     operation_id: &str,
-) -> Option<DateTime<Utc>> {
+) -> Result<Option<time::OffsetDateTime>, CepAuthorityError> {
     entries
         .iter()
         .filter(|e| {
             e.record_kind == "evidence_packet" && super::operation_subject(e) == Some(operation_id)
         })
-        .filter_map(|e| parse_time(&e.committed_at))
-        .min()
+        .try_fold(None::<time::OffsetDateTime>, |floor, entry| {
+            let stamp = sea_forge_core::timefmt::parse_rfc3339_exact(&entry.committed_at).map_err(
+                |_| {
+                    CepAuthorityError::Evidence(format!(
+                        "execution evidence for {operation_id} has an invalid committed_at"
+                    ))
+                },
+            )?;
+            Ok(Some(floor.map_or(stamp, |prior| prior.min(stamp))))
+        })
 }
 
 /// The discrimination run (B) must be a completed, uncrashed run of exactly the pinned verifier argv, after the
@@ -174,7 +185,7 @@ fn execution_floor(
 fn check_discrimination(
     row: &SourceRow,
     obligation: &Obligation,
-    execution_floor: Option<DateTime<Utc>>,
+    execution_floor: Option<time::OffsetDateTime>,
 ) -> Result<(), CepAuthorityError> {
     let refuse = |why: &str| {
         Err(CepAuthorityError::Evidence(format!(
@@ -232,7 +243,7 @@ pub struct Frame<'a> {
     pub obligation: &'a Obligation,
     pub b: u64,
     pub c: u64,
-    pub execution_floor: DateTime<Utc>,
+    pub execution_floor: time::OffsetDateTime,
 }
 
 /// `None` when the run is not admissible (outside (B, C], or started before execution); otherwise its result.
@@ -357,7 +368,7 @@ impl CepAuthorityService<'_> {
             self.authorize_settlement_replay(operation_id, caller)?;
             return Ok(closure_ack(done, &obligation, true));
         }
-        if Utc::now() < obligation.closes_at {
+        if sea_forge_core::timefmt::now() < obligation.closes_at {
             return Err(CepAuthorityError::Evidence(
                 "the window is still open; a closure is recorded once it closes".into(),
             ));
@@ -388,7 +399,7 @@ impl CepAuthorityService<'_> {
         check_discrimination(
             discrimination,
             &obligation,
-            execution_floor(&entries, operation_id),
+            execution_floor(&entries, operation_id)?,
         )?;
         let record = json!({
             "operation_id": operation_id,
@@ -397,7 +408,7 @@ impl CepAuthorityService<'_> {
             "c": c,
             "discrimination_observation_id": discrimination_observation_id,
             "verification_observation_ids": verification_observation_ids,
-            "window_closes_at": obligation.closes_at.to_rfc3339(),
+            "window_closes_at": sea_forge_core::timefmt::to_rfc3339(obligation.closes_at),
             "recorded_by": caller.actor_id,
         });
         let subjects = vec!["cognate".to_string(), operation_id.to_string()];
@@ -455,7 +466,7 @@ impl CepAuthorityService<'_> {
                 replayed: true,
             });
         }
-        let now = Utc::now();
+        let now = sea_forge_core::timefmt::now();
         if now < obligation.closes_at {
             return Err(CepAuthorityError::SettlementPending(
                 "the window is still open; settlement is pending".into(),
@@ -503,7 +514,7 @@ impl CepAuthorityService<'_> {
                 obligation.threshold_id, obligation.threshold_ledger, obligation.threshold_position
             )));
         }
-        let execution_floor = execution_floor(&entries, operation_id).ok_or_else(|| {
+        let execution_floor = execution_floor(&entries, operation_id)?.ok_or_else(|| {
             CepAuthorityError::Evidence(format!(
                 "no execution evidence was submitted for {operation_id}"
             ))
@@ -512,9 +523,9 @@ impl CepAuthorityService<'_> {
         let mut basis = json!({
             "expectation_digest": obligation.expectation_digest,
             "threshold": {"id": obligation.threshold_id, "ledger_id": obligation.threshold_ledger, "position": obligation.threshold_position},
-            "window_closes_at": obligation.closes_at.to_rfc3339(),
+            "window_closes_at": sea_forge_core::timefmt::to_rfc3339(obligation.closes_at),
             "close_grace_s": obligation.close_grace_s,
-            "execution_floor": execution_floor.to_rfc3339(),
+            "execution_floor": sea_forge_core::timefmt::to_rfc3339(execution_floor),
         });
         let (epistemic, status, admissible, reason) = match closure {
             Some(c)
@@ -570,7 +581,7 @@ impl CepAuthorityService<'_> {
             ),
         };
 
-        let at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let at = sea_forge_core::timefmt::to_rfc3339_secs_z(now);
         let envelope = json!({
             "envelope_id": format!("env-settlement_packet-{operation_id}-obligation"),
             "cep_version": "1.0.0",
@@ -680,5 +691,44 @@ fn closure_ack(
         on_time: parse_time(&entry.committed_at).is_some_and(|t| t <= obligation.latest_closure()),
         replayed,
         entry_ulid: entry.entry_ulid.clone(),
+    }
+}
+
+#[cfg(test)]
+mod execution_floor_tests {
+    use super::*;
+
+    fn entry(timestamp: &str, operation: &str) -> sea_forge_ledger::LedgerEntry {
+        serde_json::from_value(json!({
+            "version": "0.1", "ledger_id": "test", "entry_ulid": "entry",
+            "record_ulid": "record", "append_ordinal": 1, "record_kind": "evidence_packet",
+            "subject_refs": [operation], "canonicalization": "test", "hash_algorithm": "test",
+            "payload_hash": "hash", "payload": {}, "previous_entry_hash": null,
+            "entry_hash": "hash", "mmr_leaf_index": 0, "committed_at": timestamp,
+            "writer_identity_ref": "writer", "authority_refs": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn execution_floor_selects_earliest_matching_timestamp() {
+        let rows = vec![
+            entry("2024-01-02T04:04:05+01:00", "op"),
+            entry("2024-01-02T03:04:06Z", "op"),
+            entry("invalid", "other"),
+        ];
+        assert_eq!(
+            execution_floor(&rows, "op").unwrap(),
+            parse_time("2024-01-02T03:04:05Z")
+        );
+    }
+
+    #[test]
+    fn execution_floor_rejects_invalid_matching_evidence_instead_of_shifting() {
+        let valid = entry("2017-01-01T00:00:00Z", "op");
+        for invalid in ["2016-12-31T23:59:60Z", "invalid"] {
+            let rows = vec![valid.clone(), entry(invalid, "op")];
+            assert!(execution_floor(&rows, "op").is_err());
+        }
     }
 }

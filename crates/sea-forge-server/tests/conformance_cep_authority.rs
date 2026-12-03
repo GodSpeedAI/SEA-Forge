@@ -779,9 +779,9 @@ const PRIOR_PATH: &str = "identities/demo.domainforge-0.21.0.json";
 const OLD_REF: &str =
     "world:demo@sha256:c2d3978a06cad4f44b8f50ef4a9e570c4800f1ba6b7e4ac76a0128337e0f3439";
 const NEW_REF: &str =
-    "world:demo@sha256:469e93b20c5181b97f19e3e4ae1fa7b22a530bc33e10db7a2558f082d90c88c0";
+    "world:demo@sha256:e4df6ec8b46de82bc35a31110725295c2ef489acafafad6c384866597af2fb63";
 
-/// The cell with one current world (`SRC`, DomainForge 0.22.0) and `prior_doc` written as its prior identity.
+/// The cell with one current world (`SRC`, DomainForge 0.23.0) and `prior_doc` written as its prior identity.
 fn upgrade_fixture(prior_doc: &str) -> (tempfile::TempDir, ServerConfig) {
     let (root, mut config) = fixture(true, TRANSITION_POLICY);
     std::fs::create_dir_all(root.path().join("identities")).unwrap();
@@ -802,7 +802,7 @@ async fn a_prior_identity_boots_resolves_and_its_compiler_upgrade_is_allowed_and
     assert_eq!(
         world_ref(),
         NEW_REF,
-        "the current world is the 0.22.0 build"
+        "the current world is the 0.23.0 build"
     );
 
     // The prior ref resolves: it is the source of the transition.
@@ -1263,17 +1263,12 @@ fn rt_row(ordinal: u64, kind: &str, payload: Value) -> Value {
     json!({"ledger_id": RT_LEDGER, "append_ordinal": ordinal, "record_kind": kind, "payload": payload})
 }
 
-fn rt_observation(
-    ordinal: u64,
-    id: &str,
-    started: chrono::DateTime<chrono::Utc>,
-    exit: i64,
-) -> Value {
+fn rt_observation(ordinal: u64, id: &str, started: time::OffsetDateTime, exit: i64) -> Value {
     let content = json!({
         "verifier_id": "command@1",
         "invocation": {"argv": rt_argv(), "launcher": [], "timeout_s": 30},
-        "started_at": started.to_rfc3339(),
-        "completed_at": (started + chrono::Duration::milliseconds(10)).to_rfc3339(),
+        "started_at": sea_forge_core::timefmt::to_rfc3339(started),
+        "completed_at": sea_forge_core::timefmt::to_rfc3339(started + time::Duration::milliseconds(10)),
         "exit_code": exit,
         "crashed": false,
     });
@@ -1305,7 +1300,7 @@ async fn obligation_ready(
     }
     let mut c = Client::connect(&socket).await;
     let world = world_ref();
-    let closes_at = chrono::Utc::now() + chrono::Duration::milliseconds(2500);
+    let closes_at = sea_forge_core::timefmt::now() + time::Duration::milliseconds(2500);
     let mut envelope = request(&world, op, "action", "run.start");
     envelope["extensions"]["godspeed.authority_request"]["claims"] = json!({
         "modality": "obligation",
@@ -1313,7 +1308,7 @@ async fn obligation_ready(
         "threshold_id": "thr-1",
         "threshold_ledger": RT_LEDGER,
         "threshold_position": 3,
-        "window_closes_at": closes_at.to_rfc3339(),
+        "window_closes_at": sea_forge_core::timefmt::to_rfc3339(closes_at),
         "close_grace_s": 30,
         "verifier_argv_digest": sea_forge_authority::cep::argv_digest(&rt_argv()),
     });
@@ -1324,7 +1319,7 @@ async fn obligation_ready(
             "envelope": evidence_packet(&world, op, "supports"), "request_id": format!("ev-{op}")})))
         .await;
     assert_eq!(acked["ok"], true, "{acked}");
-    let floor = chrono::Utc::now() + chrono::Duration::milliseconds(50);
+    let floor = sea_forge_core::timefmt::now() + time::Duration::milliseconds(50);
     let mut rows = vec![
         rt_row(
             3,
@@ -1334,7 +1329,7 @@ async fn obligation_ready(
         rt_observation(
             5,
             "obs-d",
-            chrono::Utc::now() - chrono::Duration::seconds(5),
+            sea_forge_core::timefmt::now() - time::Duration::seconds(5),
             1,
         ),
     ];
@@ -1345,13 +1340,16 @@ async fn obligation_ready(
         rows.push(rt_observation(
             7 + i as u64,
             &ids[i],
-            floor + chrono::Duration::milliseconds(10),
+            floor + time::Duration::milliseconds(10),
             *exit,
         ));
     }
     let rows = json!(rows);
     std::fs::write(rt_dir.path().join("export.json"), rows.to_string()).unwrap();
-    let wait = (closes_at - chrono::Utc::now()).num_milliseconds().max(0) as u64 + 60;
+    let wait = (closes_at - sea_forge_core::timefmt::now())
+        .whole_milliseconds()
+        .max(0) as u64
+        + 60;
     tokio::time::sleep(Duration::from_millis(wait)).await;
     let closed = c
         .call(service_call(
@@ -1521,7 +1519,7 @@ async fn a_denied_caller_gets_the_gate_refusal_before_obligation_configuration_a
         "threshold_id": "thr-1",
         "threshold_ledger": RT_LEDGER,
         "threshold_position": 3,
-        "window_closes_at": (chrono::Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
+        "window_closes_at": sea_forge_core::timefmt::to_rfc3339(sea_forge_core::timefmt::now() + time::Duration::seconds(60)),
         "close_grace_s": 30,
         "verifier_argv_digest": sea_forge_authority::cep::argv_digest(&rt_argv()),
     });

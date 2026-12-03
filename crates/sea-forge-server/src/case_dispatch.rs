@@ -1,5 +1,4 @@
 use crate::{agent_probe, delegation, DispatchOutcome, ServerState, SubmitPayload};
-use chrono::Utc;
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_case_runner::{
     case_ops::{
@@ -104,7 +103,7 @@ pub(crate) async fn submit(
                 summary: format!("Execute plan {plan_ref}"),
                 actor_id: mint_entity,
                 process_id: mint_process,
-                created_at: Utc::now().to_rfc3339(),
+                created_at: sea_forge_core::timefmt::now_rfc3339(),
             };
             let case = Case {
                 version: RECORD_VERSION.into(),
@@ -120,7 +119,7 @@ pub(crate) async fn submit(
                     .map(|item| item.plan_item_id.clone())
                     .collect(),
                 close_reason: None,
-                created_at: Utc::now().to_rfc3339(),
+                created_at: sea_forge_core::timefmt::now_rfc3339(),
                 closed_at: None,
             };
             write_json(&case_dir.join("case.json"), &case)?;
@@ -231,7 +230,7 @@ pub(crate) async fn submit(
                 )?,
                 CaseAction::CompleteCase => {
                     case.state = CaseState::Completed;
-                    case.closed_at = Some(Utc::now().to_rfc3339());
+                    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
                     CaseRunner::append_event(
                         &case_events,
                         &stream,
@@ -264,7 +263,7 @@ pub(crate) async fn submit(
                     }
                     case.state = CaseState::Terminated;
                     case.close_reason = Some(format!("required_item_failed:{blocking_item}"));
-                    case.closed_at = Some(Utc::now().to_rfc3339());
+                    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
                     CaseRunner::append_event(
                         &case_events,
                         &stream,
@@ -447,7 +446,7 @@ pub(crate) async fn submit(
                                 status: SettlementStatus::Rejected,
                                 basis: vec!["episode_dispatch_error".into(), error.class().into()],
                                 review_required: false,
-                                settled_at: Utc::now().to_rfc3339(),
+                                settled_at: sea_forge_core::timefmt::now_rfc3339(),
                                 criteria_ref,
                             }
                         });
@@ -653,7 +652,7 @@ async fn execute_agent(
         // criteria mismatch).
         basis: outcome.basis,
         review_required: false,
-        settled_at: Utc::now().to_rfc3339(),
+        settled_at: sea_forge_core::timefmt::now_rfc3339(),
         criteria_ref: item.settlement_criteria_ref.clone(),
     })
 }
@@ -710,7 +709,7 @@ fn commit_item_criteria(
                 item.plan_item_id
             ),
         },
-        declared_at: Utc::now().to_rfc3339(),
+        declared_at: sea_forge_core::timefmt::now_rfc3339(),
         criteria_record_hash: String::new(),
     };
     record.criteria_record_hash = sea_forge_planner::compute_record_hash(&record)?;
@@ -845,7 +844,7 @@ pub(crate) fn execute_sandbox(
             &root.join("authority/active-policy.json"),
             &serde_json::to_vec_pretty(&bundle)?,
         )?;
-        let requested_at = Utc::now();
+        let requested_at = sea_forge_core::timefmt::now();
         let approval = ApprovalRequest {
             version: RECORD_VERSION.into(),
             approval_id: ids::seq_id("apr", 4, sequence),
@@ -857,8 +856,10 @@ pub(crate) fn execute_sandbox(
             criteria_sha256: Some(criteria.criteria_sha256.clone()),
             criteria_record_hash: Some(criteria.criteria_record_hash.clone()),
             job_contract_ref: None,
-            requested_at: requested_at.to_rfc3339(),
-            expires_at: (requested_at + chrono::Duration::seconds(timeout as i64)).to_rfc3339(),
+            requested_at: sea_forge_core::timefmt::to_rfc3339(requested_at),
+            expires_at: sea_forge_core::timefmt::to_rfc3339(
+                requested_at + time::Duration::seconds(timeout as i64),
+            ),
             status: ApprovalStatus::Pending,
             resolved_by: None,
             resolved_at: None,

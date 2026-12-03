@@ -30,7 +30,7 @@ pub fn transition_command(
     )?;
     let mut input = proposal
         .clone()
-        .into_transition_input(actor.into(), chrono::Utc::now().to_rfc3339());
+        .into_transition_input(actor.into(), sea_forge_core::timefmt::now_rfc3339());
     if input.transition_kind != kind {
         return Err(ForgeError::Input(
             "artifact_transition_error: command and transition kind differ".into(),
@@ -143,7 +143,7 @@ pub fn transition_command(
                         proposal: pending_proposal,
                         proposal_snapshot_hash: String::new(),
                         profile_hash: String::new(),
-                        created_at: chrono::Utc::now().to_rfc3339(),
+                        created_at: sea_forge_core::timefmt::now_rfc3339(),
                     };
                     seal_pending_transition(&mut pending)?;
                     commit_pending_transition(&pending_root, &pending_actor, &pending)?;

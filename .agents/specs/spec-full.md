@@ -287,6 +287,7 @@ flowchart LR
 
 - A reviewed ULID implementation or a small audited internal implementation — v0.2 persisted records use monotonic, CSPRNG-backed ULIDs. Failure to obtain secure randomness is a typed integrity failure; time order never substitutes for a stream append ordinal.
 - Ed25519 signing implementation and protected signer interface — signs stream and global checkpoints. Private keys MUST remain outside `.sea-forge/`, workspace artifacts, trace payloads, and ordinary process environments. Failure to sign a required checkpoint halts the affected ledger before side effects.
+  The Rust ledger API exposes `ed25519-dalek` 3 signing and verifying key types (ADR-015); callers using version 2 types must migrate. This type change MUST preserve existing 32-byte private key files and the `ed25519:` base64 signature representation.
 - Independent witness/anchor adapter transport — obtains signed receipts over global checkpoint hashes. A production policy declares `min_witnesses >= 1`; no receipt means `integrity_pending` or `ledger_integrity_error`, never a stronger assurance label.
 - `domainforge-core` — first-party semantic library, with default features off
   and an exact reviewed version recorded in `Cargo.lock` (initial conformance

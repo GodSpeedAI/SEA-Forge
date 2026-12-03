@@ -16,7 +16,6 @@
 pub mod projections;
 pub mod store;
 
-use chrono::{DateTime, Utc};
 use sea_forge_core::errors::ForgeError;
 use sea_forge_core::ids;
 use sea_forge_domainforge::{load_validate, DomainModel, DomainModelRef, SeaSourceSet, SourceFile};
@@ -252,8 +251,8 @@ fn deterministic_generated_at() -> String {
         .ok()
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(RELEASE_EPOCH_SECONDS);
-    DateTime::<Utc>::from_timestamp(epoch, 0)
-        .map(|t| t.to_rfc3339())
+    sea_forge_core::timefmt::from_unix_timestamp(epoch)
+        .map(sea_forge_core::timefmt::to_rfc3339)
         .unwrap_or_else(|| format!("unix:{epoch}"))
 }
 

@@ -52,7 +52,7 @@ fn bundle(yaml: &str) -> AuthorityPolicyBundle {
 fn with<T>(
     cell: &Cell,
     policy: &str,
-    ttl: chrono::Duration,
+    ttl: time::Duration,
     f: impl FnOnce(&CepAuthorityService<'_>) -> T,
 ) -> T {
     let bundle = bundle(policy);
@@ -68,8 +68,8 @@ fn with<T>(
     f(&service)
 }
 
-fn day() -> chrono::Duration {
-    chrono::Duration::hours(24)
+fn day() -> time::Duration {
+    time::Duration::hours(24)
 }
 
 fn service_actor() -> Actor {
