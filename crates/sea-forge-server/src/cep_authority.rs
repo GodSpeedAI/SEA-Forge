@@ -17,6 +17,34 @@ fn refusal(class: &str, message: impl std::fmt::Display) -> Value {
     json!({"error": message.to_string(), "error_class": class, "no_side_effect": true})
 }
 
+/// Wire identifier for the active Cell's security profile (`hardened` or `rootless_dev`).
+pub(crate) fn profile_tag(config: &ServerConfig) -> &'static str {
+    config.effective_authority_profile().as_str()
+}
+
+/// Refuse operations requiring hardened/team standing when running under `rootless_dev`.
+pub(crate) fn require_hardened_profile(config: &ServerConfig) -> Option<Value> {
+    let profile = config.effective_authority_profile();
+    if profile.is_hardened() {
+        None
+    } else {
+        Some(json!({
+            "error": "operation requires hardened authority_profile standing; current cell profile is rootless_dev",
+            "error_class": "authority_profile_refused",
+            "reason_code": "authority_profile_refused",
+            "authority_profile": profile.as_str(),
+            "no_side_effect": true,
+        }))
+    }
+}
+
+fn tag_profile(mut value: Value, config: &ServerConfig) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("authority_profile".into(), json!(profile_tag(config)));
+    }
+    value
+}
+
 /// Most distinct world sets kept; a world is immutable by digest, so entries never go stale.
 const CACHE_LIMIT: usize = 8;
 
@@ -285,7 +313,7 @@ pub fn promote(
             envelope: envelope.clone(),
         };
         match service.promote(&request, caller, baseline) {
-            Ok(pin) => json!({"ok": true, "pin": pin}),
+            Ok(pin) => json!({"ok": true, "authority_profile": profile_tag(config), "pin": pin}),
             Err(r) => pin_refusal(&r),
         }
     })
@@ -307,7 +335,7 @@ pub fn repin(
             envelope: envelope.clone(),
         };
         match service.repin(&request, caller, baseline) {
-            Ok(pin) => json!({"ok": true, "pin": pin}),
+            Ok(pin) => json!({"ok": true, "authority_profile": profile_tag(config), "pin": pin}),
             Err(r) => pin_refusal(&r),
         }
     })
@@ -320,6 +348,7 @@ pub fn pin(config: &ServerConfig, root: &Path) -> Value {
             (Ok(state), Ok(attempts)) => {
                 let mut v = state.to_json();
                 v["ok"] = json!(true);
+                v["authority_profile"] = json!(profile_tag(config));
                 v["attempts"] = json!(attempts);
                 v
             }
@@ -355,7 +384,7 @@ pub fn resolve(
 ) -> Value {
     with_service(config, root, |service| {
         match service.resolve_approval(approval_id, approve, resolver) {
-            Ok(done) => done,
+            Ok(done) => tag_profile(done, config),
             Err(e) => refusal(e.class(), e),
         }
     })
@@ -386,6 +415,7 @@ pub fn respond(config: &ServerConfig, root: &Path, envelope: &Value, caller: &Ac
         match service.decide(envelope, caller) {
             Ok(out) => json!({
                 "ok": true,
+                "authority_profile": profile_tag(config),
                 "envelope": out.envelope,
                 "decision_id": out.decision.decision_id,
                 "ledger_entry": out.committed.entry_ulid(),
@@ -419,6 +449,7 @@ pub fn submit_evidence(
         match service.submit_evidence_with(packet, caller, &corroboration) {
             Ok(ack) => json!({
                 "ok": true,
+                "authority_profile": profile_tag(config),
                 "operation_id": ack.operation_id,
                 "envelope_id": ack.envelope_id,
                 "items": ack.items,
@@ -457,9 +488,14 @@ pub(crate) fn receipt_refusal(error_class: &str, message: &str, appended: bool) 
     })
 }
 
-/// The wire form of a verified receipt: exactly the allowlisted keys.
-fn receipt_json(r: &sea_forge_authority::cep::SettlementReceipt) -> Value {
-    json!({
+/// The wire form of a verified receipt: the exact 12-key allowlist for hardened cells,
+/// and explicitly tagged with `authority_profile: "rootless_dev"` on rootless dev cells
+/// so `rootless_dev` receipts are distinguishable and refused where hardened standing is required.
+fn receipt_json_for(
+    config: &ServerConfig,
+    r: &sea_forge_authority::cep::SettlementReceipt,
+) -> Value {
+    let mut receipt = json!({
         "representation": "verified_projection",
         "operation_id": r.operation_id,
         "subject_refs": r.subject_refs,
@@ -472,7 +508,13 @@ fn receipt_json(r: &sea_forge_authority::cep::SettlementReceipt) -> Value {
         "ledger_entry": r.ledger_entry,
         "payload_hash": r.payload_hash,
         "envelope_id": r.envelope_id,
-    })
+    });
+    if !config.effective_authority_profile().is_hardened() {
+        if let Some(obj) = receipt.as_object_mut() {
+            obj.insert("authority_profile".into(), json!(profile_tag(config)));
+        }
+    }
+    receipt
 }
 
 /// The first-call minimal settlement receipt (`authority_settle_receipt` verb).
@@ -510,7 +552,7 @@ pub fn settle_receipt(
             Err(e) => Err(e),
         };
         match outcome {
-            Ok(receipt) => json!({"ok": true, "receipt": receipt_json(&receipt)}),
+            Ok(receipt) => json!({"ok": true, "receipt": receipt_json_for(config, &receipt)}),
             Err(e) => {
                 let (class, message) = receipt_error(&e);
                 receipt_refusal(class, message, false)
@@ -582,6 +624,7 @@ pub fn settle(config: &ServerConfig, root: &Path, operation_id: &str, caller: &A
         match outcome {
             Ok(done) => json!({
                 "ok": true,
+                "authority_profile": profile_tag(config),
                 "operation_id": operation_id,
                 "status": done.status,
                 "final": done.final_status,
@@ -661,6 +704,7 @@ pub fn closure(
         ) {
             Ok(ack) => json!({
                 "ok": true,
+                "authority_profile": profile_tag(config),
                 "operation_id": operation_id,
                 "b": ack.b,
                 "c": ack.c,

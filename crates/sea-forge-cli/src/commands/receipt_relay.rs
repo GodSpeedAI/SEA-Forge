@@ -128,6 +128,9 @@ fn valid_projection(response: &serde_json::Value, operation_id: &str) -> bool {
         "payload_hash",
         "envelope_id",
     ];
+    if receipt.get("authority_profile").and_then(Value::as_str) == Some("rootless_dev") {
+        return false;
+    }
     if receipt.len() != KEYS.len() || !KEYS.iter().all(|key| receipt.contains_key(*key)) {
         return false;
     }
@@ -203,6 +206,9 @@ mod tests {
         let mut extra = valid.clone();
         extra["receipt"]["evidence"] = json!("secret");
         assert!(!valid_projection(&extra, "op"));
+        let mut rootless = valid.clone();
+        rootless["receipt"]["authority_profile"] = json!("rootless_dev");
+        assert!(!valid_projection(&rootless, "op"));
         let mut missing = valid.clone();
         missing["receipt"]
             .as_object_mut()
