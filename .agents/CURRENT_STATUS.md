@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 421
+**Status revision:** 422
 
-**Stage:** T2 (#138): repaired the execution-floor unit fixtures for the cognate subject form
+**Stage:** T2 (#138): the hardened-profile fixture names the gateway principal the platform uses
 
-**Summary:** Two sea-forge-authority unit tests built ledger fixtures with a bare operation id in subject_refs, which operation_subject does not accept, so execution_floor matched no entry and both tests asserted None instead of a timestamp. The fixtures now carry the marker-then-operation form every CEP entry uses; the assertions are unchanged.
+**Summary:** The authority_profile test bound the gateway with uid, which is the Unix spelling; on Windows the binding field is sid, so verify (windows) refused the fixture as an unknown field. The fixture is now written per platform and the assertion is unchanged.
 
 **Verified:**
 
-- `cargo test -p sea-forge-authority --lib execution_floor` — the two tests that failed on `test (ubuntu, server)`, `test (ubuntu, rest)` and `verify (macos, rest)`.
-- The production filter and `operation_subject` are unchanged: this is a fixture repair, not a weakening of the assertion.
+- `cargo test -p sea-forge-server --lib authority_profile_tests`: 3 passed, 0 failed (Unix spelling).
+- The Windows spelling uses `sid` in both `identity.bindings` and `gateway`, which is the shape the Windows verifier parses.
 
 **Limits:**
 
-- The full workspace suite was not re-run after the fixture change; the sharded CI runs on the pull request are the verifier.
+- The Windows run itself is verified by CI (`verify (windows)`); this host cannot execute it.
 
 **Next:** T5 (#141) consolidates remote WebAuthn ingress in Horizon and has the gateway client pass `require_hardened` on authority and settlement calls.

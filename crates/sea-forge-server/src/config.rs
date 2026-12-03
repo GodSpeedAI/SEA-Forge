@@ -780,10 +780,13 @@ mod authority_profile_tests {
             AuthorityProfile::Hardened
         );
 
-        let gw_cfg = load_yaml(
-            "identity:\n  bindings:\n    - uid: 1001\n      actor_id: cognate-service\n      roles: [\"service\"]\ngateway:\n  uid: 1001\n  actor: cognate-service\n  delegable_actors: []\n",
-        )
-        .unwrap();
+        // Gateway bindings name an OS principal: `uid` on Unix, `sid` on Windows. Either way an
+        // explicitly bound gateway keeps the Cell hardened.
+        #[cfg(unix)]
+        let gateway_yaml = "identity:\n  bindings:\n    - uid: 1001\n      actor_id: cognate-service\n      roles: [\"service\"]\ngateway:\n  uid: 1001\n  actor: cognate-service\n  delegable_actors: []\n";
+        #[cfg(windows)]
+        let gateway_yaml = "identity:\n  bindings:\n    - sid: S-1-5-21-1001\n      actor_id: cognate-service\n      roles: [\"service\"]\ngateway:\n  sid: S-1-5-21-1001\n  actor: cognate-service\n  delegable_actors: []\n";
+        let gw_cfg = load_yaml(gateway_yaml).unwrap();
         assert_eq!(
             gw_cfg.effective_authority_profile(),
             AuthorityProfile::Hardened
