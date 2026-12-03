@@ -248,9 +248,38 @@ impl Default for CepAuthorityConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorityProfile {
+    #[default]
+    Hardened,
+    RootlessDev,
+}
+
+impl AuthorityProfile {
+    /// Stable wire/receipt identifier for the Cell's authority profile.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hardened => "hardened",
+            Self::RootlessDev => "rootless_dev",
+        }
+    }
+
+    /// True when the Cell operates under hardened multi-UID standing.
+    pub const fn is_hardened(self) -> bool {
+        matches!(self, Self::Hardened)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
+    /// Explicit Cell security profile (`hardened` or opt-in `rootless_dev`).
+    ///
+    /// Absent defaults to `hardened` (especially when `socket_gid` or gateway
+    /// bindings are active) so a Cell never silently downgrades to `rootless_dev`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_profile: Option<AuthorityProfile>,
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent_runs: usize,
     #[serde(default = "default_socket_path")]
@@ -388,6 +417,7 @@ pub fn resolve_socket_override() -> Option<PathBuf> {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            authority_profile: None,
             max_concurrent_runs: default_max_concurrent(),
             socket_path: default_socket_path(),
             socket_gid: None,
@@ -461,6 +491,11 @@ impl ServerConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         validate_socket_gid(self.socket_gid)?;
+        if self.authority_profile == Some(AuthorityProfile::RootlessDev)
+            && self.socket_gid.is_some()
+        {
+            return Err("authority_profile rootless_dev cannot be combined with socket_gid".into());
+        }
         self.validate_cep_worlds()?;
         if let Some(rt) = &self.cep_authority.realitytrace {
             for (name, path) in [
@@ -603,6 +638,11 @@ impl ServerConfig {
             .map_err(|message| format!("invalid agent configuration: {message}"))
     }
 
+    /// Resolve the effective security profile (`hardened` unless `rootless_dev` is explicitly opted in).
+    pub fn effective_authority_profile(&self) -> AuthorityProfile {
+        self.authority_profile.unwrap_or(AuthorityProfile::Hardened)
+    }
+
     /// The one socket path this configuration names.
     ///
     /// A relative `socket_path` composes under `root`, so relocating the root
@@ -661,6 +701,15 @@ pub fn reload_changes_socket_gid(active: &ServerConfig, next: &ServerConfig) -> 
     active.socket_gid != next.socket_gid
 }
 
+/// Error class for a reload refused because it would change `authority_profile`.
+pub const AUTHORITY_PROFILE_RELOAD_REQUIRES_RESTART: &str =
+    "authority_profile_reload_requires_restart";
+
+/// Whether reloading from `active` to `next` changes the effective `authority_profile`.
+pub fn reload_changes_authority_profile(active: &ServerConfig, next: &ServerConfig) -> bool {
+    active.effective_authority_profile() != next.effective_authority_profile()
+}
+
 /// `socket_gid` is the group the socket is published to. Root is refused, and so is
 /// `u32::MAX`: `chown` reads that value as "leave the group unchanged", so a
 /// configured `4294967295` would silently publish the socket with no group.
@@ -702,6 +751,91 @@ mod socket_gid_tests {
             ..ServerConfig::default()
         };
         assert!(reload_changes_socket_gid(&granted, &moved));
+    }
+}
+
+#[cfg(test)]
+mod authority_profile_tests {
+    use super::*;
+
+    fn load_yaml(yaml: &str) -> Result<ServerConfig, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        ServerConfig::load(&path)
+    }
+
+    #[test]
+    fn defaults_to_hardened_and_keeps_hardened_when_socket_gid_or_gateway_active() {
+        let default_cfg = ServerConfig::default();
+        assert_eq!(default_cfg.authority_profile, None);
+        assert_eq!(
+            default_cfg.effective_authority_profile(),
+            AuthorityProfile::Hardened
+        );
+
+        let gid_cfg = load_yaml("socket_gid: 983\n").unwrap();
+        assert_eq!(
+            gid_cfg.effective_authority_profile(),
+            AuthorityProfile::Hardened
+        );
+
+        let gw_cfg = load_yaml(
+            "identity:\n  bindings:\n    - uid: 1001\n      actor_id: cognate-service\n      roles: [\"service\"]\ngateway:\n  uid: 1001\n  actor: cognate-service\n  delegable_actors: []\n",
+        )
+        .unwrap();
+        assert_eq!(
+            gw_cfg.effective_authority_profile(),
+            AuthorityProfile::Hardened
+        );
+    }
+
+    #[test]
+    fn explicit_rootless_dev_is_opt_in_and_rejects_socket_gid() {
+        let rootless = load_yaml("authority_profile: rootless_dev\n").unwrap();
+        assert_eq!(
+            rootless.authority_profile,
+            Some(AuthorityProfile::RootlessDev)
+        );
+        assert_eq!(
+            rootless.effective_authority_profile(),
+            AuthorityProfile::RootlessDev
+        );
+
+        let hardened = load_yaml("authority_profile: hardened\nsocket_gid: 983\n").unwrap();
+        assert_eq!(
+            hardened.effective_authority_profile(),
+            AuthorityProfile::Hardened
+        );
+
+        let conflict = load_yaml("authority_profile: rootless_dev\nsocket_gid: 983\n").unwrap_err();
+        assert!(
+            conflict.contains("rootless_dev") && conflict.contains("socket_gid"),
+            "{conflict}"
+        );
+    }
+
+    #[test]
+    fn reload_refuses_changing_effective_authority_profile() {
+        let active = ServerConfig::default();
+        let explicit_hardened = ServerConfig {
+            authority_profile: Some(AuthorityProfile::Hardened),
+            ..ServerConfig::default()
+        };
+        assert!(!reload_changes_authority_profile(
+            &active,
+            &explicit_hardened
+        ));
+
+        let rootless = ServerConfig {
+            authority_profile: Some(AuthorityProfile::RootlessDev),
+            ..ServerConfig::default()
+        };
+        assert!(reload_changes_authority_profile(&active, &rootless));
+        assert!(reload_changes_authority_profile(
+            &rootless,
+            &explicit_hardened
+        ));
     }
 }
 

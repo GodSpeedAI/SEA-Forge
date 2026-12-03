@@ -180,7 +180,7 @@ mod transcript_seal;
 pub mod workload_connection;
 mod world_pin;
 
-pub use config::{resolve_cell_root, resolve_socket_override, ServerConfig};
+pub use config::{resolve_cell_root, resolve_socket_override, AuthorityProfile, ServerConfig};
 
 /// A running case submitted to the server.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -506,6 +506,16 @@ impl ServerState {
                 error_class: Some(crate::config::SOCKET_GID_RELOAD_REQUIRES_RESTART),
                 message: "server.yaml changes socket_gid, which is applied when the socket is \
                           published; restart the server to apply it. The previous configuration \
+                          stays active."
+                    .to_string(),
+            });
+        }
+
+        if crate::config::reload_changes_authority_profile(&self.config(), &next) {
+            return Err(ReloadError {
+                error_class: Some(crate::config::AUTHORITY_PROFILE_RELOAD_REQUIRES_RESTART),
+                message: "server.yaml changes authority_profile, which is fixed for the cell's \
+                          lifetime; restart the server to apply it. The previous configuration \
                           stays active."
                     .to_string(),
             });
@@ -911,6 +921,8 @@ pub enum Request {
         envelope: serde_json::Value,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Resolve a Cognate escalation (migration Stage 7). `resolution` is `approved` or `rejected`;
     /// policy decides whether the verified actor may. `request_id` makes the resolution replayable.
@@ -919,6 +931,8 @@ pub enum Request {
         resolution: String,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Every Cognate escalation that can be approved and where it stands. Read-only.
     AuthorityApprovals,
@@ -934,6 +948,8 @@ pub enum Request {
         envelope: serde_json::Value,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Re-pin the cell to a world it was pinned to before, through the same gated transition (WP-18).
     AuthorityRepin {
@@ -942,6 +958,8 @@ pub enum Request {
         envelope: serde_json::Value,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// The current pin, its history and the retained refused attempts. Read-only (WP-18).
     AuthorityPin,
@@ -951,18 +969,24 @@ pub enum Request {
         envelope: serde_json::Value,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Settle an operation from the evidence committed for it, against the criteria bound at decision time.
     AuthoritySettle {
         operation_id: String,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Settle through the same authority and return only a committed receipt projection.
     AuthoritySettleReceipt {
         operation_id: String,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Record the closure of an obligation's window: SEA-Forge reads RealityTrace's ledger head (C) itself
     /// and stamps the closure with its own clock (Horizon HORIZON-001 1.1.0, REQ-NAV-012).
@@ -973,6 +997,8 @@ pub enum Request {
         verification_observation_ids: Vec<String>,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     AgentList,
     AgentProbe {
@@ -3223,26 +3249,34 @@ pub async fn handle_request_as(
         Request::AuthorityRequest {
             envelope,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.request");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::respond(&config, &root, &envelope, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "authority evaluation task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::respond(&config, &root, &envelope, &caller)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "authority evaluation task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 // Never the local-default operator: an authority decision is only issued to a verified peer.
                 None => serde_json::json!({
@@ -3257,27 +3291,35 @@ pub async fn handle_request_as(
             approval_id,
             resolution,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.approval");
             let response = match (verified, resolution.as_str()) {
                 (Some(actor), "approved" | "rejected") => {
-                    let resolver = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    let approve = resolution == "approved";
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::resolve(&config, &root, &approval_id, approve, &resolver)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "approval task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let resolver = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        let approve = resolution == "approved";
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::resolve(&config, &root, &approval_id, approve, &resolver)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "approval task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 (None, _) => serde_json::json!({
                     "error": "authority_approval requires a verified socket identity",
@@ -3300,26 +3342,34 @@ pub async fn handle_request_as(
         Request::AuthorityEvidence {
             envelope,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.evidence");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::submit_evidence(&config, &root, &envelope, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "evidence task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::submit_evidence(&config, &root, &envelope, &caller)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "evidence task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_evidence requires a verified socket identity",
@@ -3337,27 +3387,35 @@ pub async fn handle_request_as(
         Request::AuthoritySettle {
             operation_id,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.settle");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::settle(&config, &root, &operation_id, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "settlement task failed",
-                            "error_class": "cep_authority_internal",
-                            "no_side_effect": false,
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::settle(&config, &root, &operation_id, &caller)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "settlement task failed",
+                                "error_class": "cep_authority_internal",
+                                "no_side_effect": false,
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_settle requires a verified socket identity",
@@ -3370,28 +3428,36 @@ pub async fn handle_request_as(
         Request::AuthoritySettleReceipt {
             operation_id,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.settle_receipt");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::settle_receipt(&config, &root, &operation_id, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        // The task may have committed before it failed: never claim no effect.
-                        cep_authority::receipt_refusal(
-                            "cep_authority_internal",
-                            "the settlement receipt could not be issued",
-                            true,
-                        )
-                    })
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::settle_receipt(&config, &root, &operation_id, &caller)
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            // The task may have committed before it failed: never claim no effect.
+                            cep_authority::receipt_refusal(
+                                "cep_authority_internal",
+                                "the settlement receipt could not be issued",
+                                true,
+                            )
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_settle_receipt requires a verified socket identity",
@@ -3411,33 +3477,41 @@ pub async fn handle_request_as(
             discrimination_observation_id,
             verification_observation_ids,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.closure");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::closure(
-                            &config,
-                            &root,
-                            &operation_id,
-                            &discrimination_observation_id,
-                            &verification_observation_ids,
-                            &caller,
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "closure task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::closure(
+                                &config,
+                                &root,
+                                &operation_id,
+                                &discrimination_observation_id,
+                                &verification_observation_ids,
+                                &caller,
+                            )
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "closure task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_closure requires a verified socket identity",
@@ -3476,28 +3550,36 @@ pub async fn handle_request_as(
             matrix,
             envelope,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.promote");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::promote(
-                            &config, &root, &proposal, &matrix, &envelope, &caller,
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "promotion task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::promote(
+                                &config, &root, &proposal, &matrix, &envelope, &caller,
+                            )
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "promotion task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 // A promotion is attributed to a verified peer, never the local-default operator.
                 None => serde_json::json!({
@@ -3513,33 +3595,41 @@ pub async fn handle_request_as(
             reason,
             envelope,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.repin");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::repin(
-                            &config,
-                            &root,
-                            &to_world_ref,
-                            &reason,
-                            &envelope,
-                            &caller,
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "re-pin task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::repin(
+                                &config,
+                                &root,
+                                &to_world_ref,
+                                &reason,
+                                &envelope,
+                                &caller,
+                            )
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "re-pin task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_repin requires a verified socket identity",
