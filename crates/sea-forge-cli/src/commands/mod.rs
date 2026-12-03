@@ -13,6 +13,7 @@ pub mod memory;
 pub mod migrate;
 pub mod project;
 pub mod recall;
+pub mod receipt_relay;
 pub mod resume;
 pub mod run;
 pub mod runs;

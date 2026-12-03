@@ -1,32 +1,30 @@
 # Current status
 
-**Status revision:** 416
+**Status revision:** 417
 
-**Stage:** T1a (#136): merged origin/main (#133) into feat/t1a-sea-receipt-relay
+**Stage:** T1a (#136): `receipt-relay` CLI subcommand added
 
-**Summary:** Merged origin/main (9247a85b, #133 timestamp and signing migration) into feat/t1a-sea-receipt-relay while preserving #116 and #117, migrating remaining integration chrono sites to sea_forge_core::timefmt/time, and updating pin-project-lite 0.2.17 -> 0.2.19.
+**Summary:** Ported receipt-relay CLI subcommand onto feat/t1a-sea-receipt-relay via TDD with Linux SO_PEERCRED verification and allowlisted receipt-projection validation.
 
 **Verified:**
 
-- `cargo check --workspace --all-targets` passed after resolving `cep.rs`, `Cargo.lock`, and `CURRENT_STATUS` merge conflicts and migrating remaining `#116`/`#117`/FDE `chrono` calls to `timefmt`/`time`.
-- `just deny` and `just no-async-kernel` passed with `pin-project-lite` `0.2.19` and `chrono` removed from `Cargo.lock`.
-- `just fmt-check` and `just lint` (`clippy --workspace --all-targets --all-features --locked -- -D warnings`) passed.
-- Authority tests passed on migrated targets: `cep_authority` 33/33, `cep_execution_profile_approvals` 6/6, `world_pin` 21/21.
+- TDD red-before-green: `receipt_relay` tests failed before implementing the `receipt-relay` subcommand and passed after implementation.
+- `cargo test -p sea-forge-cli --test receipt_relay` passed 2/2 (`untrusted_peer_receives_no_request_and_no_receipt_is_printed`, `configured_own_uid_is_rejected`).
+- `cargo test -p sea-forge-cli receipt_relay` passed unit test `accepts_only_final_correlated_allowlisted_receipts`.
+- `cargo fmt -p sea-forge-cli -- --check` and `cargo clippy -p sea-forge-cli --all-targets --all-features --locked -- -D warnings` passed.
 
 **Limits:**
 
-- `receipt-relay` CLI implementation from T1a (#136) is not yet ported onto this branch.
-- Full workspace test suite, server tests, and hosted CI have not yet run on this merged tree.
-- Endpoint identity, power-loss durability of the claim ledger, non-Unix socket behavior, and cell-global request ids remain open from revision 415.
+- `origin/main` `#127` (`034b0d55`) not yet merged into this branch.
+- Full `sea-forge-cli` suite, workspace `just check`, `just deny`, `just no-async-kernel`, and hosted CI not yet run on this commit.
 
-**Next:** Port `receipt-relay` CLI onto `feat/t1a-sea-receipt-relay` via TDD and run all T1a verification gates.
+**Next:** Merge `origin/main` (`034b0d55`) and run all required T1a verification gates.
 
 **Evidence:**
 
-- Incoming merge parent `9247a85b104240f016c7101819cfc208f6205682` preserves its original status history.
+- `crates/sea-forge-cli/Cargo.toml`
+- `crates/sea-forge-cli/src/commands/mod.rs`
+- `crates/sea-forge-cli/src/commands/receipt_relay.rs`
+- `crates/sea-forge-cli/src/main.rs`
+- `crates/sea-forge-cli/tests/receipt_relay.rs`
 - `Cargo.lock`
-- `crates/sea-forge-authority/src/cep.rs`
-- `crates/sea-forge-authority/src/cep/world_pin.rs`
-- `crates/sea-forge-server/src/sfwp/case_records.rs`
-- `crates/sea-forge-server/src/sfwp/episode_gate.rs`
-- `crates/sea-forge-server/src/sfwp/run_records.rs`
