@@ -576,3 +576,41 @@ regexes = [
   '''^f9fe5818001d594fc221d3fd812527aaef49b7c4$''',
   '''^fd7eb39d9fbe72e1a4a32c6ba57bc4ef9509ba2b$''',
 ]
+
+# Git commit SHAs in the #108 / WP-23 evidence ledger (2026-11-26..2026-12-02), not
+# credentials: 40-hex commit SHAs match the sourcegraph-access-token rule when CI
+# performs a shallow checkout. Scoped by rule, path and exact value.
+[[allowlists]]
+description = "git commit SHAs in the #108 / WP-23 evidence ledger"
+condition = "AND"
+targetRules = ["sourcegraph-access-token"]
+paths = [
+  '''^\.agents/reports/2026-11-26-cognitiveos-108-wp23/evidence-ledger\.md$''',
+]
+regexes = [
+  '''^01bdd4b2236126a8f5b5caf29ac66bc05c3d7d1d$''',
+  '''^0a868b23d636b9f432e36938488a7891e4c84343$''',
+  '''^1151d0b3361a0c839f23b4e5da705d633c64ac40$''',
+  '''^14be52315b21a78896471052d4d7063b5e0612fa$''',
+  '''^2fbbf6a231ead6850f9c0a08417abc831fe4602c$''',
+  '''^31d95bec150a162ed7040869414865de423ab51d$''',
+  '''^36d7e97917991fc0f8d906eac5553c22c882eeef$''',
+  '''^38562b27468f287beeacf57e230ed77b3de3d94b$''',
+  '''^4460b23f65799a47d12c1dc3528404c1de0fd260$''',
+  '''^5436e9b6d460c5b5d6c5708de7ce0ad34980c9ad$''',
+  '''^5cc303f168a09a9fb3252cd7364be42a0658f892$''',
+  '''^5e77c683e044e659dd1baa9280b0eb7ae057e9f8$''',
+  '''^615c1a6b7eb830a6f9f3ead974c6aaa39afd0f0b$''',
+  '''^69e63ca8d5687eebea5b07f408d036617486069c$''',
+  '''^6b228db83bc4376900d1e1acc233eace7c2fc4b6$''',
+  '''^72b3c792722e4bd384c8635c3d36a6ec23401ca2$''',
+  '''^7486b1f9a795270dec3f90634bf633afbdb8dcde$''',
+  '''^750ce0255419a1a978a150094b2e441286aedc0d$''',
+  '''^755febcd18f4483f5101d2779ebec7e61a62b701$''',
+  '''^9247a85b104240f016c7101819cfc208f6205682$''',
+  '''^a7af1b2a3163308ddcfddba7e867418945038e4e$''',
+  '''^b59e547db65638a877c06ed2dd3397309a4f357d$''',
+  '''^cc156ecd2cf4732c412713b88d22c90591297ec0$''',
+  '''^ddfc5d16f0c614c88fb68dcfff0c8a9955e64429$''',
+  '''^f0641bc184dd2d68ee65bf3827737405eaf039e5$''',
+]

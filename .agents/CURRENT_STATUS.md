@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 306
+**Status revision:** 307
 
-**Stage:** PR #127 Cargo.lock yanked crate fix
+**Stage:** PR #127 shallow gitleaks allowlist for #108 evidence commit SHAs
 
-**Summary:** Updated yanked pin-project-lite (0.2.17 -> 0.2.19) in Cargo.lock on chore/commit-local-records so cargo deny advisories and PR #127 lint gates pass.
+**Summary:** Scoped .gitleaks.toml exact-value allowlist for 25 git commit SHAs in the #108/WP-23 evidence ledger so shallow CI gitleaks scans pass on PR #127.
 
 **Verified:**
 
@@ -13,6 +13,7 @@
 - Cognate #94 exact 615c1a6 passed hosted verify, security, package and CodeQL. Cognate typed ledger PR #96 and final receipt outbox PR #97 passed four hosted workflows apiece on ff0d839 and 7486b1f; 31d95be passed scoped terminal-ownership and reconciliation tests.
 - Workbench #46 metered egress exact 72b3c79 passed hosted verify and clean-install; receipt fixture 38562b2 passes shell syntax, ShellCheck and typecheck.
 - `cargo update -p pin-project-lite` updated `Cargo.lock` from `0.2.17` to `0.2.19`; local `cargo deny check` passed (`advisories ok, bans ok, licenses ok, sources ok`).
+- Added exact-value, rule-scoped, path-scoped `.gitleaks.toml` allowlist for the 25 git commit SHAs in `.agents/reports/2026-11-26-cognitiveos-108-wp23/evidence-ledger.md`.
 
 **Limits:**
 
@@ -23,4 +24,4 @@
 - DomainForge native npm packages and the main npm package are pending scope write authorization.
 - Joined proof still requires real SEA authorization, bounded descendant spend, independent RealityTrace corroboration, and a final receipt in the outbox at the same integrated refs.
 
-**Next:** Await hosted PR #127 lint/gate checks and merge #127 into main, then integrate origin/main into integration/cognitiveos-108.
+**Next:** Verify shallow gitleaks scan, push chore/commit-local-records, await green PR #127 gate and merge #127 into main.
