@@ -1,0 +1,44 @@
+# Goldfish report: egm-comprehension (UX and Developer Ergonomics, naive reader)
+
+Date: 2026-12-03. Mode: BRAINSTORM. Dispatched directly from the main context because this
+harness cannot nest subagents. Fresh context; persona
+`/home/sprime01/projects/elephant-goldfish-model/agents/comprehension.md`. Report text as
+returned, unchanged. The lead investigator's reconciliation is in `review-record.md`.
+
+---
+
+**What this proposes**
+
+The package proposes making GodSpeed "artifact-native" by consolidating what exists rather than building a new artifact platform. A Project file becomes the canonical working artifact; a revision is a content digest; an artifact is a stable handle (a file path or a registered id). Horizon gains person edits on panel `rows` with version preconditions, read access to registered Project roots, and a save-to-file operation; Workbench gains one file write; a mapper unifies the two surface grammars; OKF v0.3 frontmatter is adopted on exchange Markdown; a producer plus one server verb carry exact file revisions into SEA-Forge's existing IP pipeline. The work is packaged as nine adoptions (A1 to A9), seven contract changes (HC1 to HC7), four increments and ten owner decisions, with no new store, service or composition system.
+
+**How the existing system works, per these documents**
+
+Horizon lets an agent publish panels at operation class P1 from a closed, priced catalog; a panel draws only `text`, `rows` and `question`, and the person's operations are answer, pin, close and open, with no content edit. Workbench governs execution with a second, smaller surface grammar; its file browsing is read-only and operator-only. SEA-Forge's artifact pipeline has coded stages, content-bound identity, attestation and value-evidence rules, but nothing outside tests writes the records registration reads, and the server has no registration verb. The canon and SEA-Forge use different four-rung maturity ladders that both use "intellectual" for different rungs. Several premises the proposal depends on (SQLite cutover, replay, generated apps, the Project registry) have no code yet.
+
+**Findings**
+
+**1. Blocker: the refusal test contradicts the conflict rule.** Dimension: UX and developer ergonomics. Usability friction: invariant 6, section 3.6 and decision D8 say the person's revision wins and the agent merges; adoption A2's acceptance says a person's stale edit "is refused … and nothing is stored". Both cannot be implemented. As written, the desk user's typed content is discarded on a version race, and an implementer cannot know which rule to code. Ergonomic requirement: one normative rule; the refusal path must retain the person's edit and offer re-apply onto the current version; acceptance criteria rewritten to match D8 or D8 reversed.
+
+**2. Blocker: "artifact" names eleven things before it is defined.** Dimension: UX and developer ergonomics. Usability friction: the concept says "artifact-native" while section 2 enumerates eleven mechanisms called artifact (SDK blob, desk panel, surface frame, note, semantic surface, capability bundle, kernel payload, run evidence, registration, Project file, graft node). The chosen meaning appears only as a proposal in section 4. Ergonomic requirement: the concepts brief must state the one operative definition before any journey, and rename competing uses (for example "run-output blob").
+
+**3. Major: the P0 to P3 pricing ladder is defined outside the package's first file.** Dimension: UX and developer ergonomics. Usability friction: the synthesis's central vocabulary ("P1", "P2 or P3", "reserved") is glossed at first use only as "graduated burden"; definitions live in recon H1, the fourth file in the reading order; the collision with Workbench readiness tiers P02/P03/P05 and sea-rs proof numbering P1 to P4b is recorded only in a recon file. Ergonomic requirement: define P0 to P3 inline at first use and warn that "P2/P3" means different things across repositories.
+
+**4. Major: "Assignment" has three live meanings plus a correlation id.** Dimension: UX and developer ergonomics. Usability friction: Team Assignment, the SDK case Assignment and the Handoff entity all exist; Horizon's `assign:<case>:<step>` names only correlation. The disambiguation lives in recon; the synthesis writes bare `assignment_id` in the T6 assumption and invariant 10. A new reader cannot tell which Assignment an artifact record must carry. Ergonomic requirement: name the specific kind at each use.
+
+**5. Major: panel, surface and frame are colliding nouns.** Dimension: UX and developer ergonomics. Usability friction: desk panel (persisted, three shapes), `/surface` frames (not persisted), Horizon grammar surfaces (sixteen blocks) and Workbench Semantic Surface (seven blocks); six block names are shared with different shapes, so an agent that learned one grammar emits invalid output for the other and receives strict-mode rejections with no hint why. Ergonomic requirement: fix the nouns now, publish the shape-difference table in the concepts brief, and give colliding blocks distinct names during the mapper period.
+
+**6. Major: the person's edit path is thinner than the promised experience.** Dimension: UX and developer ergonomics. Usability friction: today the person can only answer, pin, close or open. The proposal adds add/remove/move/rewrite on one block type; the brief promises reorder "through direct manipulation", but no desk control (button, menu, drag) is specified, and everything else stays read-only with no visible sign of that to the person. Ergonomic requirement: specify the concrete interaction per operation and mark read-only content visibly.
+
+**7. Major: the agent's creation rule is one paragraph in two homes.** Dimension: UX and developer ergonomics. Usability friction: A1 places the rule in the catalogue endpoint "and in the agent guidance", with numeric thresholds (five-plus items publish, two-item answers do not, eight-panel ceiling) that are untested guesses; nothing tells the agent when to prefer a file over a panel, because D2 is open. Ergonomic requirement: one normative rule with a single home, cited wherever agent guidance is assembled, plus the file-versus-panel rule once D2 is decided.
+
+**8. Major: refusal messages have no contract.** Dimension: UX and developer ergonomics. Usability friction: A2 requires only "words that tell the person to look again"; A3 refuses stale digests silently; agent-side refusals return machine reasons (`unlisted_operation`, path escapes). No finding specifies the fields either user needs: expected versus found version, who changed it and when, whether the submitter's input survived, and the one action that recovers. Ergonomic requirement: a refusal contract per case, with tested wording.
+
+**9. Major: the seven journeys cannot be followed without project knowledge.** Dimension: UX and developer ergonomics. Usability friction: journey rows cite H9.4, HC7, T6, T10, #143, #146, "Decide cards", "null-origin frame", `proposeAction`, "the desk", "the cockpit". T10, Decide cards, Cell and cockpit are never defined in this package; a new reader cannot tell whether journey four is a plan or a dead end. Ergonomic requirement: gloss every identifier at first use or rewrite journeys as plain steps with links.
+
+**10. Nit: two maturity ladders interleave in prose.** Dimension: UX and developer ergonomics. Usability friction: the "intellectual" collision is stated, but pre-decision prose mixes Cognitive stage, canon rungs, "governed" and OKF `status`. Ergonomic requirement: one ladder with the other parenthesized; never bare "intellectual".
+
+**11. Nit: unexplained project shorthand and a three-for-four lifetime table.** Dimension: UX and developer ergonomics. Usability friction: "M8 conformance style", "SFWP catalog", pre-mint `ifl:hash:`, "Experts", "CaseContext", "WorldRef", "default Cell" appear without local definitions; the lifetime table maps the brief's four states onto three names and "durable" vanishes. Ergonomic requirement: a one-page glossary; reconcile the lifetime names.
+
+**Strongest counter-argument**
+
+The FeatureConcept claims the missing ingredient is "a human edit path with revision preconditions". Preconditions alone distrust the wrong party: on a version race the specified behavior discards the person's work while the agent is told to merge and retry, the opposite of the concept's premise that both parties work on the same object. A usable edit path needs a conflict affordance (retain, show, re-apply), which is new behavior the concept declares unnecessary. Evidence that would overturn this: instrument increment A in real sessions; if person-agent races prove rare and the refusal UI demonstrably preserves and re-applies person content with zero observed loss, preconditions suffice and the objection falls.
