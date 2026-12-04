@@ -16,8 +16,10 @@ use sea_forge_authority::AuthorityPolicyBundle;
 use sea_forge_capability::promotion::{
     build_capability_record, default_v02_policy, load_envelopes,
 };
+use sea_forge_core::contract::Scope;
 use sea_forge_core::errors::ForgeError;
 use sea_forge_core::ids::random_id;
+use sea_forge_core::improvement_scope::{scope_of_tags, visible_in};
 use sea_forge_core::types::CapabilityPromotionPolicy;
 use sea_forge_ledger::LedgerStream;
 use sea_forge_self_model::{
@@ -64,13 +66,15 @@ pub struct LedgerSnapshotView {
     composed: ComposedModel,
     cell: Option<CellRealization>,
     policy: CapabilityPromotionPolicy,
+    /// The scope the question is asked in: only this scope's records and `global` are visible.
+    scope: Scope,
 }
 
 impl LedgerSnapshotView {
     /// Open the view over `root`'s current, re-verified self-model snapshot.
     /// Fails if no snapshot has ever been built — there is no synthesized
-    /// fallback status.
-    pub fn open(root: &Path) -> Result<Self, ForgeError> {
+    /// fallback status. Records outside `scope` and `global` are invisible to the view.
+    pub fn open(root: &Path, scope: Scope) -> Result<Self, ForgeError> {
         store::validate(root)?;
         let snapshot = store::current_snapshot(root)?.ok_or_else(|| {
             ForgeError::SelfModel(
@@ -87,6 +91,7 @@ impl LedgerSnapshotView {
             composed,
             cell,
             policy: default_v02_policy(),
+            scope,
         })
     }
 }
@@ -111,7 +116,8 @@ impl SnapshotView for LedgerSnapshotView {
         // `capabilities.jsonl` yet).
         // F-12: the passed root is the state root; capabilities join directly.
         let envelopes_path = self.root.join("capabilities.jsonl");
-        let envelopes = if envelopes_path.exists() {
+        // Attempt envelopes carry no scope, so they read as `owner` (DR-5).
+        let envelopes = if envelopes_path.exists() && self.scope == Scope::Owner {
             load_envelopes(&envelopes_path).ok()?
         } else {
             vec![]
@@ -124,6 +130,11 @@ impl SnapshotView for LedgerSnapshotView {
         let declarations: Vec<_> = declarations
             .into_iter()
             .zip(verdicts)
+            // A declaration's scope is a tag on the record; an unreadable one is visible nowhere.
+            .filter(|(declaration, _)| {
+                scope_of_tags(&declaration.variation_tags)
+                    .is_ok_and(|record| visible_in(&record, &self.scope))
+            })
             .filter(|(_, verdict)| {
                 !matches!(
                     verdict,
@@ -298,11 +309,13 @@ fn reason_code_for(disposition: &Disposition) -> &'static str {
 /// The one mediated Thoth ask entrypoint. Validates inputs, opens the real
 /// snapshot view, derives the disclosure policy, resolves the answer, and
 /// commits the full question → disclosure-plan → decision → answer chain
-/// before returning (§10.3, T14A). CLI and server adapters (T14B) call this
+/// before returning (§10.3, T14A). The answer draws only on records in `scope`
+/// plus `global` (spec #158 section 9). CLI and server adapters (T14B) call this
 /// and do nothing else governance-related.
 pub fn ask(
     root: &Path,
     actor_id: &str,
+    scope: &Scope,
     kind: QuestionKind,
     subject: &str,
     purpose: &str,
@@ -329,7 +342,7 @@ pub fn ask(
         ));
     }
 
-    let view = LedgerSnapshotView::open(root)?;
+    let view = LedgerSnapshotView::open(root, scope.clone())?;
     let policy = load_surface_policy(root, actor_id)?;
 
     let question_id = random_id("thq")?;

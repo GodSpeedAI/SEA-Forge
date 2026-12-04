@@ -735,7 +735,7 @@ async fn ask_is_reachable_over_a_socket_with_an_identity_block() {
     let response = client
         .call(json!({"verb": "ask", "actor": actor(),
                      "kind": "ask_capability", "subject": "delegation",
-                     "purpose": "conformance"}))
+                     "purpose": "conformance", "scope": "owner"}))
         .await;
 
     let class = response["error_class"].as_str().unwrap_or_default();

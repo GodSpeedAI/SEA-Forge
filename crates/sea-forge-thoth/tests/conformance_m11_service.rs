@@ -10,6 +10,7 @@ use sea_forge_authority::cep::{
     SettlementTransport, VerifiedSettlementIngress,
 };
 use sea_forge_authority::{AuthorityPolicyBundle, PolicyAuthorityEngine};
+use sea_forge_core::contract::Scope;
 use sea_forge_core::types::{
     Actor, ActorRole, DeclarationIndependence, DeclarationReliability, DeclarationStatus, Declarer,
     SettlementDeclaration, SettlementStrength,
@@ -157,14 +158,25 @@ fn approved_claimed_external_settlement(
 /// an approved, claimed settlement for its own case and run. Without that binding it would be quarantined.
 /// The thresholds of `default_v02_policy` are exercised in `conformance_m4a.rs`.
 fn append_qualifying_declaration(root: &Path, capability_name: &str) {
-    let case_id = "case_test_01";
-    let run_id = "run_test_01";
+    append_scoped_declaration(root, capability_name, "01", None);
+}
+
+/// As `append_qualifying_declaration`, with a distinct case/run per `suffix` and an optional record scope.
+fn append_scoped_declaration(
+    root: &Path,
+    capability_name: &str,
+    suffix: &str,
+    scope: Option<&str>,
+) {
+    let case_id = format!("case_test_{suffix}");
+    let run_id = format!("run_test_{suffix}");
+    let (case_id, run_id) = (case_id.as_str(), run_id.as_str());
     let (pending_id, request_sha256) = approved_claimed_external_settlement(root, case_id, run_id);
     let dir = root.join("settlement");
     fs::create_dir_all(&dir).unwrap();
     let decl = SettlementDeclaration {
         version: "0.1".into(),
-        declaration_id: "decl_test_01".into(),
+        declaration_id: format!("decl_test_{suffix}"),
         settlement_ref: "set_test_01".into(),
         run_id: run_id.into(),
         case_id: case_id.into(),
@@ -201,7 +213,9 @@ fn append_qualifying_declaration(root: &Path, capability_name: &str) {
             weight: "1.000000".into(),
             basis: "test_fixture".into(),
         },
-        variation_tags: Default::default(),
+        variation_tags: scope
+            .map(|s| [("scope".to_string(), s.to_string())].into())
+            .unwrap_or_default(),
         disruption_tags: vec![],
         orchestration_burden: None,
         issued_at: "2026-07-23T00:00:00Z".into(),
@@ -296,6 +310,7 @@ fn t14a_demonstrated_capability_reported_with_real_evidence() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -326,6 +341,7 @@ fn t14a_attempted_only_capability_never_reports_demonstrated() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -361,6 +377,7 @@ fn t14a_unavailable_environment_probe_is_disclosed() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskEnvironmentStatus,
         "some_toolchain",
         "test",
@@ -383,6 +400,7 @@ fn t14a_absent_policy_denies() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -406,6 +424,7 @@ fn t14a_partial_grant_caps_to_declared_only() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -432,6 +451,7 @@ fn t14a_stale_required_refuses_before_any_query() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -456,6 +476,7 @@ fn t14a_replay_is_stable_and_ledgered() {
     let a1 = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -465,6 +486,7 @@ fn t14a_replay_is_stable_and_ledgered() {
     let a2 = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -507,6 +529,7 @@ fn t23_role_authored_grant_permits_a_bound_actor() {
     let ans = ask(
         &root,
         ACTOR,
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -537,6 +560,7 @@ fn t23_unbound_actor_cannot_use_another_principals_role_grant() {
     let ans = ask(
         &root,
         "someone_else",
+        &Scope::Owner,
         QuestionKind::AskCapability,
         &name,
         "test",
@@ -545,5 +569,70 @@ fn t23_unbound_actor_cannot_use_another_principals_role_grant() {
     .unwrap();
 
     assert_eq!(ans.disposition, Disposition::Denied);
+    fs::remove_dir_all(root).ok();
+}
+
+fn status_in(root: &Path, scope: &Scope, name: &str) -> ClaimStatus {
+    let ans = ask(
+        root,
+        ACTOR,
+        scope,
+        QuestionKind::AskCapability,
+        name,
+        "test",
+        None,
+    )
+    .unwrap();
+    ans.claims[0].status.clone()
+}
+
+#[test]
+fn scope_each_question_sees_only_its_own_scope_plus_global() {
+    let root = temp_root("scope_visibility");
+    init_self_model(&root, vec![]);
+    let name = real_capability_name();
+    write_policy(&root, FULL_GRANT);
+    let a = Scope::parse("client:a").unwrap();
+    let b = Scope::parse("client:b").unwrap();
+
+    // Residue in client A only.
+    append_scoped_declaration(&root, &name, "ca", Some("client:a"));
+    assert!(status_in(&root, &a, &name) >= ClaimStatus::Validated);
+    assert!(status_in(&root, &b, &name) < ClaimStatus::Validated);
+    assert!(status_in(&root, &Scope::Owner, &name) < ClaimStatus::Validated);
+    assert!(status_in(&root, &Scope::Global, &name) < ClaimStatus::Validated);
+    fs::remove_dir_all(root).ok();
+
+    // Residue in owner only; a record with no scope reads as owner.
+    let root = temp_root("scope_owner");
+    init_self_model(&root, vec![]);
+    write_policy(&root, FULL_GRANT);
+    append_scoped_declaration(&root, &name, "ow", None);
+    assert!(status_in(&root, &Scope::Owner, &name) >= ClaimStatus::Validated);
+    assert!(status_in(&root, &a, &name) < ClaimStatus::Validated);
+    assert!(status_in(&root, &Scope::Global, &name) < ClaimStatus::Validated);
+    fs::remove_dir_all(root).ok();
+
+    // Global residue is visible from every scope.
+    let root = temp_root("scope_global");
+    init_self_model(&root, vec![]);
+    write_policy(&root, FULL_GRANT);
+    append_scoped_declaration(&root, &name, "gl", Some("global"));
+    for scope in [&Scope::Owner, &Scope::Global, &a, &b] {
+        assert!(status_in(&root, scope, &name) >= ClaimStatus::Validated);
+    }
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn scope_unparsable_record_scope_is_visible_nowhere() {
+    let root = temp_root("scope_bad");
+    init_self_model(&root, vec![]);
+    let name = real_capability_name();
+    write_policy(&root, FULL_GRANT);
+    append_scoped_declaration(&root, &name, "bd", Some("nonsense"));
+    for scope in [Scope::Owner, Scope::Global, Scope::Client("a".into())] {
+        assert!(status_in(&root, &scope, &name) < ClaimStatus::Validated);
+    }
     fs::remove_dir_all(root).ok();
 }

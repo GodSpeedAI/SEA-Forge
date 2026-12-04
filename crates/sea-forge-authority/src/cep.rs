@@ -31,6 +31,7 @@ pub use world_pin::{
     CLAIM_REPIN_DIGEST, PIN_ATTEMPT_KIND, PIN_DECLINED_KIND, PIN_KIND,
 };
 
+use crate::contract_binding;
 use crate::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::errors::ForgeError;
 use sea_forge_core::types::{
@@ -260,6 +261,9 @@ pub struct ParsedRequest {
     /// The requester's assertions about this operation (`claims` in the request profile), recorded verbatim
     /// with the decision. Never an input to the verdict.
     pub claims: Option<serde_json::Map<String, Value>>,
+    /// The frozen contract this operation names (`{id, scope?, sha256}`), as sent. Checked by `bind_contract`,
+    /// never trusted: a malformed value is a deny, not a parse error.
+    pub contract_ref: Option<Value>,
 }
 
 /// Most claims one request may carry, and the longest claim string (mirrors Cognate's bounds).
@@ -704,6 +708,10 @@ pub fn parse_request(
         },
         transition,
         claims: parse_claims(envelope, ns)?,
+        contract_ref: match envelope.pointer(&format!("{ns}/contract_ref")) {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.clone()),
+        },
     })
 }
 
@@ -1078,6 +1086,34 @@ impl CepAuthorityService<'_> {
         }
     }
 
+    /// An operation that names a contract is allowed only if SEA-Forge itself resolves it: under the contracts
+    /// root, owned by the contracts account, hashing to the claimed digest. Any failure denies it
+    /// (`contract_unbound`), whatever policy said, and an allow carries `contract:<sha256>`.
+    fn bind_contract(&self, request: &ParsedRequest, decision: &mut AuthorityDecision) {
+        let Some(claimed) = &request.contract_ref else {
+            return;
+        };
+        match contract_binding::resolve_bound_contract(claimed) {
+            Ok(digest) => {
+                let r = sea_forge_core::contract::contract_ref(&digest);
+                if decision.verdict == Verdict::Allow && !decision.policy_refs.contains(&r) {
+                    decision.policy_refs.push(r);
+                }
+            }
+            Err(e) => {
+                decision.verdict = Verdict::Deny;
+                decision.outcome = Verdict::Deny;
+                decision.normalized_disposition = NormalizedDisposition::Deny;
+                decision.reason_codes = vec![contract_binding::CONTRACT_UNBOUND.into()];
+                decision.reason = format!("{}: {e}", contract_binding::CONTRACT_UNBOUND);
+                decision.required_next_steps.clear();
+                decision.approval_request_id = None;
+                decision.boundary_constraints.clear();
+                decision.compensating_controls.clear();
+            }
+        }
+    }
+
     fn evaluate(
         &self,
         request: &ParsedRequest,
@@ -1097,6 +1133,10 @@ impl CepAuthorityService<'_> {
         if let Some(claims) = &request.claims {
             // Recorded with the decision, so the ledger alone shows what the requester asserted when it asked.
             parameters["claims"] = Value::Object(claims.clone());
+        }
+        if let Some(c) = &request.contract_ref {
+            // Recorded with the decision so settlement can resolve the same contract again.
+            parameters["contract_ref"] = c.clone();
         }
         let action = AuthorityAction::Reserved {
             resource_type: request.kind.resource_type().to_string(),
@@ -1136,6 +1176,7 @@ impl CepAuthorityService<'_> {
         let request = parse_request(envelope, self.worlds)?;
         self.check_lineage_worlds(&request)?;
         let mut decision = self.evaluate(&request, caller)?;
+        self.bind_contract(&request, &mut decision);
         let ledger = self.ledger()?;
         let mut note = ApprovalNote::default();
 
@@ -1221,6 +1262,7 @@ impl CepAuthorityService<'_> {
                     decision.normalized_disposition = NormalizedDisposition::Boundary;
                 }
                 decision.policy_refs.push(format!("approval:{approval_id}"));
+                self.bind_contract(&request, &mut decision);
                 self.bind_criteria(&mut decision);
                 let committed = ledger
                     .commit_typed_new(
@@ -1851,6 +1893,9 @@ fn parse_items(packet: &Value) -> Result<Vec<EvidenceItem>, CepAuthorityError> {
 struct AllowedOperation {
     world_ref: String,
     criteria_sha256: Option<String>,
+    /// The `contract:<sha256>` bound at allow, and the `contract_ref` it was resolved from.
+    contract_sha256: Option<String>,
+    contract_ref: Option<Value>,
     decision_envelope_id: String,
     claims: Option<serde_json::Map<String, Value>>,
 }
@@ -1894,6 +1939,12 @@ fn allowed_operation(entries: &[LedgerEntry], operation_id: &str) -> Option<Allo
                 .iter()
                 .find_map(|r| r.strip_prefix("settlement-criteria:"))
                 .map(str::to_string),
+            contract_sha256: decision
+                .policy_refs
+                .iter()
+                .find_map(|r| r.strip_prefix("contract:"))
+                .map(str::to_string),
+            contract_ref: action.pointer("/parameters/contract_ref").cloned(),
             decision_envelope_id: format!("env-authority_decision-{operation_id}"),
             claims: action
                 .pointer("/parameters/claims")
@@ -2205,6 +2256,17 @@ impl CepAuthorityService<'_> {
             return Err(CepAuthorityError::Evidence(
                 "settlement criteria changed since this operation was allowed; refusing to judge it against different criteria".into(),
             ));
+        }
+        // A contract bound at allow must still be exactly that contract.
+        if let Some(bound_contract) = &allowed.contract_sha256 {
+            let mut claim = allowed.contract_ref.clone().unwrap_or(Value::Null);
+            claim["sha256"] = Value::String(bound_contract.clone());
+            contract_binding::resolve_bound_contract(&claim).map_err(|e| {
+                CepAuthorityError::Evidence(format!(
+                    "{}: {e}",
+                    contract_binding::CONTRACT_DIGEST_MISMATCH
+                ))
+            })?;
         }
         // A final settlement is not made twice.
         if let Some(done) = entries.iter().find(|e| {

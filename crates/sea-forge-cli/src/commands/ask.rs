@@ -9,6 +9,7 @@
 //! input and formats output (T14B) — it never constructs its own
 //! `SnapshotView` or loads authority policy directly.
 
+use sea_forge_core::contract::Scope;
 use sea_forge_core::errors::ForgeError;
 use sea_forge_thoth::protocol::*;
 use sea_forge_thoth::service::ask;
@@ -19,22 +20,24 @@ fn parse_kind(s: &str) -> Result<QuestionKind, ForgeError> {
     parse_question_kind(s).ok_or_else(|| ForgeError::Input(format!("unknown question kind: {s}")))
 }
 
+/// The question as typed on the command line.
+pub struct Question<'a> {
+    pub kind: &'a str,
+    pub scope: &'a str,
+    pub subject: &'a str,
+    pub purpose: &'a str,
+    pub case_id: Option<&'a str>,
+}
+
 /// Run the `ask` command. Returns exit code.
-pub fn run(
-    kind_str: &str,
-    subject: &str,
-    purpose: &str,
-    case_id: Option<&str>,
-    json: bool,
-    root: &Path,
-    actor: &str,
-) -> Result<u8, ForgeError> {
-    let kind = parse_kind(kind_str).map_err(|e| {
+pub fn run(q: &Question, json: bool, root: &Path, actor: &str) -> Result<u8, ForgeError> {
+    let kind = parse_kind(q.kind).map_err(|e| {
         eprintln!("sea-forge ask: {e}");
         e
     })?;
 
-    let answer = ask(root, actor, kind, subject, purpose, case_id)?;
+    let scope = Scope::parse(q.scope).map_err(|e| ForgeError::Input(e.to_string()))?;
+    let answer = ask(root, actor, &scope, kind, q.subject, q.purpose, q.case_id)?;
 
     if json {
         println!(

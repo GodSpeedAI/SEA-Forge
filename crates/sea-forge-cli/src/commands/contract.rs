@@ -346,11 +346,19 @@ pub fn show_json(root: &Path, id: &str, scope: &str) -> Result<serde_json::Value
     let digest = contract::verify_frozen(&dir, None).map_err(cerr)?;
     let loaded = contract::load_contract(&dir, scope).map_err(cerr)?;
     let files = contract::file_owners(&dir).map_err(cerr)?;
+    // Rows come from the files the digest was just verified against, so a reader needs no copy.
+    let rows = |name: &str| -> Result<Vec<_>, ForgeError> {
+        let text = std::fs::read_to_string(dir.join(name))
+            .map_err(|e| ForgeError::io(format!("read {name}"), e))?;
+        Ok(contract::parse_list_file(&text).map_err(cerr)?.rows)
+    };
     Ok(serde_json::json!({
         "contract_ref": contract::contract_ref(&digest),
         "sha256": digest,
         "contract": loaded,
         "files": files,
+        "tasks": rows(contract::TASKS_FILE)?,
+        "regression": rows(contract::REGRESSION_FILE)?,
     }))
 }
 
@@ -545,6 +553,17 @@ mod tests {
         let v = show_json(&e.root, "draft-one", "owner").unwrap();
         assert_eq!(v["contract_ref"], r.as_str());
         assert_eq!(v["contract"]["criteria"][0]["claim_id"], "C1");
+        // Rows are returned keyed by column name, beside the counts.
+        assert_eq!(v["contract"]["task_rows"], 30);
+        assert_eq!(v["tasks"].as_array().unwrap().len(), 30);
+        assert_eq!(
+            v["tasks"][3],
+            serde_json::json!({"task_id": "T3", "input": "c3"})
+        );
+        assert_eq!(
+            v["regression"],
+            serde_json::json!([{"task_id": "R", "input": "x"}])
+        );
         // Nothing from the stage is left behind in the manifest and root holds the contract.
         assert!(e.root.join("owner/draft-one").join(MANIFEST_FILE).is_file());
         // A second freeze of the same id is refused.
