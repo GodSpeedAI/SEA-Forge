@@ -1,5 +1,6 @@
 pub mod cep;
 pub mod contract_binding;
+pub mod improvement;
 pub mod opa;
 
 pub use opa::{OpaBinding, OpaCandidate, OpaTrace, OPA_VERSION};

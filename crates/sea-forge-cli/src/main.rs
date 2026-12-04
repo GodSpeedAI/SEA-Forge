@@ -312,12 +312,88 @@ enum Command {
         #[command(subcommand)]
         action: ContractCommand,
     },
+    /// Open and settle improvement operations against a frozen contract.
+    Improve {
+        #[command(subcommand)]
+        action: ImproveCommand,
+        #[arg(long, default_value = ".sea-forge")]
+        root: PathBuf,
+        /// Authority policy bundle (default: `<root>/authority/active-policy.json`).
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// The world the operation is pinned to, as `<name>=<path to a .sea file>`.
+        #[arg(long)]
+        world: String,
+    },
+    /// Read improvement settlements back: one card per operation, one digest per ISO week.
+    Disposition {
+        #[command(subcommand)]
+        action: DispositionCommand,
+        #[arg(long, default_value = ".sea-forge")]
+        root: PathBuf,
+    },
     /// Governed HTTP agent connectivity (M12).
     Agent {
         #[command(subcommand)]
         action: AgentCommand,
         #[arg(long, default_value = ".sea-forge")]
         root: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImproveCommand {
+    /// Open an operation whose claims are the contract's claims. Prints `operation=<id>`.
+    Open {
+        #[arg(long)]
+        contract: String,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        #[arg(long)]
+        proposer: String,
+        /// The paired runner's digest (`verifier_sha256` in its report), recorded at open.
+        #[arg(long)]
+        verifier_sha256: String,
+        /// Operation id (default: generated).
+        #[arg(long)]
+        operation: Option<String>,
+    },
+    /// Submit a runner report as evidence and settle with a residue.
+    Settle {
+        #[arg(long)]
+        operation: String,
+        #[arg(long)]
+        report: PathBuf,
+        /// Must differ from the proposer named at open.
+        #[arg(long)]
+        evaluator: String,
+        /// Default: the operation id.
+        #[arg(long)]
+        problem_key: Option<String>,
+        #[arg(long, default_value = "not stated")]
+        cause_hypothesis: String,
+        /// The improvement-policy version.
+        #[arg(long, default_value = "1")]
+        generation: String,
+        #[arg(long, default_value_t = 0.0)]
+        owner_minutes: f64,
+        /// Overrides the candidate arm's commit taken from the report.
+        #[arg(long)]
+        candidate_digest: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DispositionCommand {
+    /// Print one page for an operation.
+    Card { operation: String },
+    /// Write the week's cards to `<out-dir>/<week>.md` (default `.agents/dispositions`).
+    Digest {
+        /// ISO week, `2026-W49`.
+        #[arg(long)]
+        week: String,
+        #[arg(long, default_value = ".agents/dispositions")]
+        out_dir: PathBuf,
     },
 }
 
@@ -1006,6 +1082,71 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             .map(|()| 0)
             .map_err(|e| (1, e))
         }
+        Command::Improve {
+            action,
+            root,
+            policy,
+            world,
+        } => {
+            let policy = commands::mediated::policy_path(&root, policy.as_deref());
+            let cell = commands::improve::CellOptions {
+                root: &root,
+                policy: &policy,
+                world: &world,
+            };
+            match action {
+                ImproveCommand::Open {
+                    contract,
+                    scope,
+                    proposer,
+                    verifier_sha256,
+                    operation,
+                } => commands::improve::open(
+                    &cell,
+                    &commands::improve::OpenOptions {
+                        contract: &contract,
+                        scope: &scope,
+                        proposer: &proposer,
+                        verifier_sha256: &verifier_sha256,
+                        operation: operation.as_deref(),
+                    },
+                ),
+                ImproveCommand::Settle {
+                    operation,
+                    report,
+                    evaluator,
+                    problem_key,
+                    cause_hypothesis,
+                    generation,
+                    owner_minutes,
+                    candidate_digest,
+                } => commands::improve::settle(
+                    &cell,
+                    &commands::improve::SettleOptions {
+                        operation: &operation,
+                        report: &report,
+                        evaluator: &evaluator,
+                        problem_key: problem_key.as_deref(),
+                        cause_hypothesis: &cause_hypothesis,
+                        generation: &generation,
+                        owner_minutes,
+                        candidate_digest: candidate_digest.as_deref(),
+                    },
+                ),
+            }
+            .map_err(|e| (1, e))
+        }
+        Command::Disposition { action, root } => match action {
+            DispositionCommand::Card { operation } => {
+                commands::disposition::card(&root, &operation).map(|()| 0)
+            }
+            DispositionCommand::Digest { week, out_dir } => {
+                commands::disposition::digest(&root, &week, &out_dir)
+                    .map(|path| println!("{}", path.display()))
+                    .map(|()| 0)
+            }
+        }
+        .map_err(|e| (1, e)),
         Command::SelfModel { action, root } => match action {
             SelfModelCommand::Validate => commands::self_model::validate(&root),
             SelfModelCommand::Rebuild { probe, actor } => {

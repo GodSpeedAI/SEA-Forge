@@ -1548,6 +1548,8 @@ pub struct SettlementReceipt {
     pub ledger_entry: String,
     pub payload_hash: String,
     pub envelope_id: String,
+    /// The digest of the residue the settlement carries (improvement operations only). Absent otherwise.
+    pub residue_sha256: Option<String>,
 }
 
 /// `world:<name>@sha256:<64 lowercase hex>`.
@@ -1790,7 +1792,34 @@ impl CepAuthorityService<'_> {
             ledger_entry: entry.entry_ulid.clone(),
             payload_hash: entry.payload_hash.clone(),
             envelope_id: fields.envelope_id,
+            residue_sha256: residue_digest_of(packet)?,
         })
+    }
+}
+
+/// The residue digest a settlement packet carries, after recomputing it from the residue body: a packet
+/// whose stated digest is not the digest of its residue is not projected.
+fn residue_digest_of(packet: &Value) -> Result<Option<String>, CepAuthorityError> {
+    let ext = "/extensions/godspeed.settlement_packet";
+    let stated = packet
+        .pointer(&format!("{ext}/residue_sha256"))
+        .and_then(Value::as_str);
+    let body = packet.pointer(&format!("{ext}/residue"));
+    match (stated, body) {
+        (None, None) => Ok(None),
+        (Some(stated), Some(body)) => {
+            let actual = sea_forge_core::residue::residue_value_digest(body)?;
+            if actual == stated {
+                Ok(Some(actual))
+            } else {
+                Err(CepAuthorityError::Receipt(
+                    ReceiptRefusal::ReferenceMismatch,
+                ))
+            }
+        }
+        _ => Err(CepAuthorityError::Receipt(
+            ReceiptRefusal::ReferenceMismatch,
+        )),
     }
 }
 
@@ -1805,7 +1834,7 @@ pub struct SettlementOutcome {
     pub replayed: bool,
 }
 
-const SETTLE_SUFFIX_FINAL: &str = "cep-settle-final:";
+pub(crate) const SETTLE_SUFFIX_FINAL: &str = "cep-settle-final:";
 
 fn id_text(value: &Value, pointer: &str, what: &'static str) -> Result<String, CepAuthorityError> {
     let s = value
@@ -1864,14 +1893,14 @@ fn parse_items(packet: &Value) -> Result<Vec<EvidenceItem>, CepAuthorityError> {
 }
 
 /// A committed ALLOW decision for `operation_id`: the only thing evidence may hang from.
-struct AllowedOperation {
-    world_ref: String,
-    criteria_sha256: Option<String>,
+pub(crate) struct AllowedOperation {
+    pub(crate) world_ref: String,
+    pub(crate) criteria_sha256: Option<String>,
     /// The `contract:<sha256>` bound at allow, and the `contract_ref` it was resolved from.
-    contract_sha256: Option<String>,
-    contract_ref: Option<Value>,
-    decision_envelope_id: String,
-    claims: Option<serde_json::Map<String, Value>>,
+    pub(crate) contract_sha256: Option<String>,
+    pub(crate) contract_ref: Option<Value>,
+    pub(crate) decision_envelope_id: String,
+    pub(crate) claims: Option<serde_json::Map<String, Value>>,
 }
 
 /// The operation a record is about: the second subject of a `["cognate", <operation>, ..]` record. Lookups
@@ -1884,7 +1913,10 @@ pub(crate) fn operation_subject(entry: &LedgerEntry) -> Option<&str> {
     }
 }
 
-fn allowed_operation(entries: &[LedgerEntry], operation_id: &str) -> Option<AllowedOperation> {
+pub(crate) fn allowed_operation(
+    entries: &[LedgerEntry],
+    operation_id: &str,
+) -> Option<AllowedOperation> {
     entries.iter().find_map(|entry| {
         let key = entry.idempotency_key.as_deref()?;
         if entry.record_kind != "authority_decision"
@@ -2181,7 +2213,7 @@ impl CepAuthorityService<'_> {
         caller: &Actor,
         required_source: Option<&str>,
     ) -> Result<SettlementOutcome, CepAuthorityError> {
-        self.settle_inner(operation_id, caller, required_source, false)
+        self.settle_inner(operation_id, caller, required_source, false, None)
     }
 
     /// The first-call settlement a receipt may be projected from. A nonfinal evaluation is refused AFTER the
@@ -2194,7 +2226,7 @@ impl CepAuthorityService<'_> {
         caller: &Actor,
         required_source: Option<&str>,
     ) -> Result<SettlementReceipt, CepAuthorityError> {
-        let outcome = self.settle_inner(operation_id, caller, required_source, true)?;
+        let outcome = self.settle_inner(operation_id, caller, required_source, true, None)?;
         self.receipt_of(operation_id, &outcome)
     }
 
@@ -2209,12 +2241,31 @@ impl CepAuthorityService<'_> {
         self.receipt_of(operation_id, &outcome)
     }
 
+    /// Settle an improvement operation: its claims are the bound contract's claims, judged from the
+    /// evidence the runner report was mapped to, and the residue rides on the settlement packet. A final
+    /// settlement is also projected as a receipt carrying the residue's digest (none on a replay).
+    pub fn settle_improvement(
+        &self,
+        operation_id: &str,
+        caller: &Actor,
+        improvement: &crate::improvement::ImprovementSettle,
+    ) -> Result<(SettlementOutcome, Option<SettlementReceipt>), CepAuthorityError> {
+        let outcome = self.settle_inner(operation_id, caller, None, false, Some(improvement))?;
+        let receipt = if outcome.final_status && !outcome.replayed {
+            Some(self.receipt_of(operation_id, &outcome)?)
+        } else {
+            None
+        };
+        Ok((outcome, receipt))
+    }
+
     fn settle_inner(
         &self,
         operation_id: &str,
         caller: &Actor,
         required_source: Option<&str>,
         require_final: bool,
+        improvement: Option<&crate::improvement::ImprovementSettle>,
     ) -> Result<SettlementOutcome, CepAuthorityError> {
         let corroborated = required_source.map(|s| format!("corroborated:{s}"));
         let ledger = self.ledger()?;
@@ -2232,16 +2283,34 @@ impl CepAuthorityService<'_> {
             ));
         }
         // A contract bound at allow must still be exactly that contract.
+        let mut bound_claims: Option<Vec<sea_forge_core::contract::ContractClaim>> = None;
         if let Some(bound_contract) = &allowed.contract_sha256 {
             let mut claim = allowed.contract_ref.clone().unwrap_or(Value::Null);
             claim["sha256"] = Value::String(bound_contract.clone());
-            contract_binding::resolve_bound_contract(&claim).map_err(|e| {
+            let resolved = contract_binding::resolve_bound_contract_full(&claim).map_err(|e| {
                 CepAuthorityError::Evidence(format!(
                     "{}: {e}",
                     contract_binding::CONTRACT_DIGEST_MISMATCH
                 ))
             })?;
+            bound_claims = Some(resolved.contract.criteria);
         }
+        if let Some(improvement) = improvement {
+            crate::improvement::check_improvement_settle(
+                improvement,
+                caller,
+                allowed.claims.as_ref(),
+                bound_claims.is_some(),
+                allowed.contract_ref.as_ref(),
+            )?;
+        }
+        // Only an improvement settlement is judged claim by claim against the contract; any other
+        // operation bound to a contract keeps the evidence-driven questions.
+        let claims_decide = if improvement.is_some() {
+            bound_claims.clone()
+        } else {
+            None
+        };
         // A final settlement is not made twice.
         if let Some(done) = entries.iter().find(|e| {
             e.idempotency_key.as_deref()
@@ -2274,7 +2343,9 @@ impl CepAuthorityService<'_> {
                         .is_none_or(|c| e.subject_refs.iter().any(|s| s == c))
             })
             .collect();
-        if packets.is_empty() {
+        // A contract's claims are the questions, so a report with no evidence at all is still judged
+        // (every claim unevidenced) instead of refused.
+        if packets.is_empty() && claims_decide.is_none() {
             let what = if corroborated.is_some() {
                 "corroborated evidence"
             } else {
@@ -2293,7 +2364,7 @@ impl CepAuthorityService<'_> {
             caller,
             vec![format!("operation:{operation_id}")],
         )?;
-        if require_final {
+        if require_final || improvement.is_some() {
             self.receipt_preflight(operation_id)?;
         }
 
@@ -2331,16 +2402,40 @@ impl CepAuthorityService<'_> {
         let mut settlements = Vec::new();
         let mut any_rejected = false;
         let mut all_settled = true;
-        let mut asked: Vec<String> = items.iter().map(|i| i.question.clone()).collect();
+        let mut asked: Vec<String> = match &claims_decide {
+            Some(claims) => claims.iter().map(|c| c.claim_id.clone()).collect(),
+            None => items.iter().map(|i| i.question.clone()).collect(),
+        };
         asked.sort();
         asked.dedup();
-        let mut set_hash = sha_short(
-            &items
+        // With a contract only its mandatory claims decide; at least one must exist.
+        let decisive = |question: &str| {
+            claims_decide
+                .as_ref()
+                .is_none_or(|claims| claims.iter().any(|c| c.claim_id == question && c.mandatory))
+        };
+        if claims_decide
+            .as_ref()
+            .is_some_and(|claims| !claims.iter().any(|c| c.mandatory))
+        {
+            all_settled = false;
+        }
+        let residue_digest = improvement
+            .map(|i| i.residue.digest())
+            .transpose()
+            .map_err(CepAuthorityError::from)?;
+        let mut set_hash = sha_short(&format!(
+            "{}{}",
+            items
                 .iter()
                 .map(|i| i.id.as_str())
                 .collect::<Vec<_>>()
                 .join("|"),
-        );
+            residue_digest
+                .as_deref()
+                .map(|d| format!("#{d}"))
+                .unwrap_or_default()
+        ));
         for question in &asked {
             let of: Vec<&EvidenceItem> = items.iter().filter(|i| &i.question == question).collect();
             let contradicting: Vec<&&EvidenceItem> =
@@ -2353,13 +2448,17 @@ impl CepAuthorityService<'_> {
                 })
                 .count() as u32;
             let (status, missing): (&str, Vec<String>) = if !contradicting.is_empty() {
-                any_rejected = true;
-                all_settled = false;
+                if decisive(question) {
+                    any_rejected = true;
+                    all_settled = false;
+                }
                 ("rejected", vec![])
             } else if supporting >= self.criteria.min_supporting {
                 ("settled", vec![])
             } else {
-                all_settled = false;
+                if decisive(question) {
+                    all_settled = false;
+                }
                 (
                     "unsettled",
                     vec![format!(
@@ -2401,8 +2500,26 @@ impl CepAuthorityService<'_> {
         if require_final && !final_status {
             return Err(CepAuthorityError::Receipt(ReceiptRefusal::NonFinal));
         }
+        let mut settlement_ext = json!({
+            "operation_id": operation_id,
+            "authority_decision_ref": allowed.decision_envelope_id,
+            "criteria_sha256": bound,
+            "overall_status": status,
+            "final": final_status,
+            "declared_by": caller.actor_id,
+        });
+        if let Some(contract_sha256) = &allowed.contract_sha256 {
+            settlement_ext["contract_sha256"] = json!(contract_sha256);
+        }
+        if let (Some(improvement), Some(digest)) = (improvement, &residue_digest) {
+            settlement_ext["residue"] = improvement.residue.to_value()?;
+            settlement_ext["residue_sha256"] = json!(digest);
+        }
         let now = sea_forge_core::timefmt::to_rfc3339_secs_z(sea_forge_core::timefmt::now());
-        let world_ref = text_at(&packets[0].payload, "/scope/world_ref");
+        let world_ref = packets.first().map_or_else(
+            || allowed.world_ref.clone(),
+            |p| text_at(&p.payload, "/scope/world_ref"),
+        );
         set_hash.truncate(12);
         let envelope = json!({
             "envelope_id": format!("env-settlement_packet-{operation_id}-{set_hash}"),
@@ -2441,17 +2558,10 @@ impl CepAuthorityService<'_> {
             "settlements": settlements,
             "extensions": {
                 "cep.profile": {"profile_id": "godspeed.settlement_packet", "profile_version": PROFILE_VERSION},
-                "godspeed.settlement_packet": {
-                    "operation_id": operation_id,
-                    "authority_decision_ref": allowed.decision_envelope_id,
-                    "criteria_sha256": bound,
-                    "overall_status": status,
-                    "final": final_status,
-                    "declared_by": caller.actor_id,
-                },
+                "godspeed.settlement_packet": settlement_ext,
             },
         });
-        if require_final {
+        if require_final || (improvement.is_some() && final_status) {
             packet_receipt_fields(&envelope, operation_id, &allowed)
                 .map_err(CepAuthorityError::Receipt)?;
         }

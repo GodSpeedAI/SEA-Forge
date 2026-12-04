@@ -85,3 +85,33 @@ non-Unix host) denies with reason code `contract_unbound`. Settlement re-resolve
 with `contract_digest_mismatch` if it changed. The contracts account's uid always comes from the
 account lookup. Only test builds (feature `contract-test-overrides`) honor `SEA_FORGE_CONTRACTS_ROOT` and
 `SEA_FORGE_CONTRACTS_UID_OVERRIDE`; the sea-forge binary does not get the feature.
+
+## Improvement operations: open, settle, card, digest
+
+`sea-forge improve --root <cell> --world <name>=<file.sea> [--policy <bundle>]` drives one operation through
+the CEP authority on the Cell root. The contracts root and the contracts account are never options.
+
+| Command | Effect |
+|---|---|
+| `improve open --contract <id> [--scope owner\|global] --proposer <actor> --verifier-sha256 <runner digest>` | Resolves the contract (digest from the verified directory), sends the request with `contract_ref` and `claims` `{improvement, verifier_sha256, proposer}`. Prints `operation=<id>`; exit 1 unless allowed (`contract_unbound` denies). |
+| `improve settle --operation <id> --report <report.json> --evaluator <actor> [--problem-key --cause-hypothesis --generation --owner-minutes --candidate-digest]` | Checks the report, submits one evidence item per claim and settles with a residue. Prints `disposition=accepted\|rejected\|escalated`. |
+| `disposition card <operation>` | One Markdown page: outcome per claim, paired difference and interval, regressions, cost difference, prediction, rollback reference, residue. |
+| `disposition digest --week 2026-W49 [--out-dir .agents/dispositions]` | Writes `<out-dir>/<week>.md` with every settled improvement card committed that ISO week (UTC). |
+
+Report to evidence: `supported` becomes one supporting item, `contradicted` one contradicting item,
+`unresolved` (or absent) no item. Each contract claim is a settlement question. Only mandatory claims decide:
+a mandatory claim contradicted rejects (final); every mandatory claim supported accepts (final); otherwise the
+settlement stays unsettled, which is `escalated` (not final, and a later report can settle it). A contract
+with no mandatory claim never accepts.
+
+Refusals, all before any evidence is committed: `verifier_digest_mismatch` (the report's `verifier_sha256` is
+not the one recorded at open), `evaluator_not_independent` (evaluator is the proposer), `report_refused` (wrong
+contract, unknown claim or outcome, residue scope differs), `not_an_improvement_operation`,
+`contract_digest_mismatch` (the contract changed).
+
+Residue: an optional `residue` object on the settlement packet (`extensions.godspeed.settlement_packet.residue`,
+with `residue_sha256` beside it): `problem_key`, `cause_hypothesis`, `candidate_digest`, `prediction` (the frozen
+`prediction.md`), `observed` (rule outputs), `cost`, `applicability`, `generation`, `proposer`, `evaluator`,
+`scope`, `evidence` (digests), `rollback_ref`. The receipt carries `residue_sha256` (the digest of the
+canonical JSON of that object); receipts of other operations are unchanged. Readers that do not know the field
+ignore it.

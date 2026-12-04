@@ -6,14 +6,16 @@ record). Python 3, standard library plus `yaml`.
 
 - `rules.py`: the six frozen rules (`paired_noninferiority`, `static_ratio`, `regression_majority`,
   `reference_match`, `fields_present`, `human_judgment`) and the exact McNemar test. Pure functions.
-- `paired_runner.py`: phases `build-tasks`, `run`, `regression-draft`, `score`, `report`.
+- `paired_runner.py`: phases `build-tasks`, `run`, `regression-draft`, `score`, `report`, `submit`.
 
 ## What it decides and what it does not
 
 It computes each claim's rule outcome (`supported`, `contradicted`, `unresolved`) from observations
 and reports it. It does not decide the disposition: SEA-Forge does. McNemar is reported for
-information and never decides. `submit` (`sea-forge improve settle`) is not implemented here; it
-belongs to the S5 ticket that adds that command.
+information and never decides. `submit` hands `report.json` to `sea-forge improve settle`; SEA-Forge
+checks the report's `verifier_sha256` against the one recorded at `sea-forge improve open`, maps each
+claim's outcome to evidence and settles. Open first, with the digest this runner reports
+(`report.json`, `verifier_sha256`), and settle with an evaluator other than the proposer.
 
 ## Contract access
 

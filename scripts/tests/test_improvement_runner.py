@@ -315,3 +315,67 @@ class ScoreReport(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Submit(Base):
+    """`submit` only forwards the report to `sea-forge improve settle`; SEA-Forge decides."""
+
+    def setUp(self):
+        super().setUp()
+        self.evid = os.path.join(self.tmp.name, "evidence")
+        os.makedirs(self.evid)
+        put(self.evid, "report.json", "{}")
+        self.args_file = os.path.join(self.tmp.name, "argv.json")
+        self.recorder = os.path.join(self.tmp.name, "recorder")
+        put(self.tmp.name, "recorder",
+            "#!/usr/bin/env python3\nimport json, os, sys\n"
+            "json.dump(sys.argv[1:], open(os.environ['ARGV_FILE'], 'w'))\n"
+            "print('disposition=accepted'); sys.exit(int(os.environ.get('RECORDER_EXIT', '0')))\n")
+        os.chmod(self.recorder, 0o755)
+        os.environ["ARGV_FILE"] = self.args_file
+        os.environ.pop("RECORDER_EXIT", None)
+
+    def submit(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = pr.main(["--sea-forge", self.recorder, "submit", "--contract", "c-1", "--evidence-dir", self.evid,
+                            "--operation", "op-1", "--evaluator", "eval-1", "--world", "w=/x/w.sea",
+                            "--root", "/cell", *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_submit_forwards_the_report_and_the_cli_decides(self):
+        code, out, _ = self.submit("--policy", "/p.yaml", "--owner-minutes", "3")
+        self.assertEqual((code, out.strip()), (0, "disposition=accepted"))
+        argv = json.load(open(self.args_file))
+        self.assertEqual(argv[:6], ["improve", "--root", "/cell", "--world", "w=/x/w.sea", "--policy"])
+        self.assertIn("settle", argv)
+        self.assertEqual(argv[argv.index("--report") + 1], os.path.join(self.evid, "report.json"))
+        self.assertEqual(argv[argv.index("--evaluator") + 1], "eval-1")
+        self.assertEqual(argv[argv.index("--owner-minutes") + 1], "3.0")
+
+    def test_a_refusal_by_the_cli_is_the_runners_exit_status(self):
+        os.environ["RECORDER_EXIT"] = "1"
+        self.assertEqual(self.submit()[0], 1)
+
+    def test_submit_without_a_report_is_refused_before_calling_the_cli(self):
+        os.remove(os.path.join(self.evid, "report.json"))
+        code, _, err = self.submit()
+        self.assertEqual(code, 2)
+        self.assertIn("report.json missing", err)
+        self.assertFalse(os.path.exists(self.args_file))
+
+    def test_report_names_the_arms_and_repository(self):
+        # score.json carries baseline and candidate; report.json now repeats them for settlement.
+        rep = ScoreReport("test_identical_arms_supported_with_mcnemar_and_report")
+        rep.setUp()
+        try:
+            rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
+            sha = rep.write_contract(rule, rep.tasks_dir, ("tasks.md", "regression.md"))
+            rep.observe(sha, "base"); rep.observe(sha, "cand")
+            rep.invoke("score", "--contract", "c-1", "--evidence-dir", rep.evid, "--baseline", "base", "--candidate", "cand")
+            rep.invoke("report", "--contract", "c-1", "--evidence-dir", rep.evid, "--repo", rep.tmp.name)
+            body = json.load(open(os.path.join(rep.evid, "report.json")))
+            self.assertEqual((body["baseline"], body["candidate"]), ("base", "cand"))
+            self.assertEqual(body["repository"], os.path.basename(os.path.realpath(rep.tmp.name)))
+        finally:
+            rep.tmp.cleanup()

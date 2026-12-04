@@ -514,6 +514,10 @@ fn receipt_json_for(
             obj.insert("authority_profile".into(), json!(profile_tag(config)));
         }
     }
+    // Present only on an improvement settlement; every other receipt keeps the 12-key shape.
+    if let (Some(digest), Some(obj)) = (&r.residue_sha256, receipt.as_object_mut()) {
+        obj.insert("residue_sha256".into(), json!(digest));
+    }
     receipt
 }
 

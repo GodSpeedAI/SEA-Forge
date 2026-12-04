@@ -145,6 +145,13 @@ impl Serialize for Scope {
     }
 }
 
+impl<'de> serde::Deserialize<'de> for Scope {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(d)?;
+        Scope::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// A single path component: ASCII letters, digits, `.`, `_`, `-`; no leading dot.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()

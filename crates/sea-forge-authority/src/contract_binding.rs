@@ -5,7 +5,7 @@
 //! with the one the request claims. Unix only; elsewhere every contract is unbound.
 
 use sea_forge_core::contract::{
-    contracts_root, lookup_uid, verify_frozen, Scope, CONTRACT_ACCOUNT,
+    contracts_root, load_contract, lookup_uid, verify_frozen, Contract, Scope, CONTRACT_ACCOUNT,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -132,6 +132,51 @@ pub fn resolve_bound_contract_in(
 pub fn resolve_bound_contract(contract_ref: &Value) -> Result<String, ContractBindError> {
     let claim = ContractClaim::parse(contract_ref)?;
     resolve_bound_contract_in(&contracts_root(), account_uid()?, &claim)
+}
+
+/// A contract resolved from the contracts root: its verified digest and its parsed claims.
+#[derive(Debug)]
+pub struct ResolvedContract {
+    pub sha256: String,
+    pub contract: Contract,
+}
+
+fn resolved_in(
+    root: &Path,
+    owner_uid: u32,
+    claim: &ContractClaim,
+) -> Result<ResolvedContract, ContractBindError> {
+    let sha256 = resolve_bound_contract_in(root, owner_uid, claim)?;
+    let dir = root.join(claim.scope.dir_name()).join(&claim.id);
+    let contract = load_contract(&dir, claim.scope.clone())
+        .map_err(|e| ContractBindError::Unverified(e.to_string()))?;
+    Ok(ResolvedContract { sha256, contract })
+}
+
+/// [`resolve_bound_contract`], also returning the parsed contract (settlement needs its claims).
+pub fn resolve_bound_contract_full(
+    contract_ref: &Value,
+) -> Result<ResolvedContract, ContractBindError> {
+    let claim = ContractClaim::parse(contract_ref)?;
+    resolved_in(&contracts_root(), account_uid()?, &claim)
+}
+
+/// Resolve a contract by name, without a claimed digest: `improve open` learns the digest from the
+/// verified directory, so the digest in the request is the one SEA-Forge saw and the decider checks again.
+pub fn resolve_named(id: &str, scope: &Scope) -> Result<ResolvedContract, ContractBindError> {
+    let probe = serde_json::json!({"id": id, "scope": scope.to_string(), "sha256": "0".repeat(64)});
+    let claim = ContractClaim::parse(&probe)?;
+    let root = contracts_root();
+    let uid = account_uid()?;
+    if !cfg!(unix) {
+        return Err(ContractBindError::Unsupported);
+    }
+    let dir = root.join(claim.scope.dir_name()).join(&claim.id);
+    let sha256 =
+        verify_frozen(&dir, Some(uid)).map_err(|e| ContractBindError::Unverified(e.to_string()))?;
+    let contract = load_contract(&dir, claim.scope.clone())
+        .map_err(|e| ContractBindError::Unverified(e.to_string()))?;
+    Ok(ResolvedContract { sha256, contract })
 }
 
 #[cfg(all(test, not(feature = "contract-test-overrides")))]

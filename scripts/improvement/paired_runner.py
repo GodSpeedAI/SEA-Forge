@@ -525,6 +525,8 @@ def cmd_report(a):
     report = {
         "contract_sha256": show["sha256"], "contract_ref": show["contract_ref"],
         "contract_id": a.contract, "arms": config.get("arms", {}), "model": config.get("model"),
+        "baseline": scores.get("baseline"), "candidate": scores.get("candidate"),
+        "repository": os.path.basename(os.path.realpath(a.repo)),
         "agent_cmd": config.get("agent_cmd"), "repeats": config.get("repeats"),
         "results": per_run, "rule_outputs": scores["claims"],
         "outcome_stop": store.read_json("outcome.json"),
@@ -535,6 +537,33 @@ def cmd_report(a):
     store.write_json("report.json", report)
     print(f"report.json digest {sha256_bytes(open(os.path.join(store.dir, 'report.json'), 'rb').read())}")
     return 0
+
+
+# ---- submit -----------------------------------------------------------------------------------
+
+def cmd_submit(a):
+    """Hand `report.json` to `sea-forge improve settle`. SEA-Forge, not the runner, decides: it checks
+    the report's runner digest against the one recorded at `improve open`, submits one evidence item per
+    claim and settles. Exit status and output are the CLI's."""
+    store_dir = a.evidence_dir or os.path.join(a.repo, ".agents/evidence/improvement", a.contract)
+    report = a.report or os.path.join(store_dir, "report.json")
+    if not os.path.exists(report):
+        print("run `report` first (report.json missing)", file=sys.stderr)
+        return 2
+    cmd = [*a.cli, "improve", "--root", a.root, "--world", a.world]
+    if a.policy:
+        cmd += ["--policy", a.policy]
+    cmd += ["settle", "--operation", a.operation, "--report", report, "--evaluator", a.evaluator,
+            "--cause-hypothesis", a.cause_hypothesis, "--generation", a.generation,
+            "--owner-minutes", str(a.owner_minutes)]
+    if a.problem_key:
+        cmd += ["--problem-key", a.problem_key]
+    if a.candidate_digest:
+        cmd += ["--candidate-digest", a.candidate_digest]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stdout.write(p.stdout)
+    sys.stderr.write(p.stderr)
+    return p.returncode
 
 
 # ---- CLI --------------------------------------------------------------------------------------
@@ -589,10 +618,25 @@ def main(argv=None):
         s.add_argument("--static-estimates")
         s.add_argument("--claim-inputs")
 
+    u = sub.add_parser("submit")
+    common(u)
+    u.add_argument("--report", help="default: <evidence dir>/report.json")
+    u.add_argument("--operation", required=True, help="operation id printed by `sea-forge improve open`")
+    u.add_argument("--evaluator", required=True, help="must differ from the proposer named at open")
+    u.add_argument("--root", default=".sea-forge", help="Cell root")
+    u.add_argument("--policy")
+    u.add_argument("--world", required=True, help="<name>=<path to a .sea file>")
+    u.add_argument("--problem-key")
+    u.add_argument("--cause-hypothesis", default="not stated")
+    u.add_argument("--generation", default="1")
+    u.add_argument("--owner-minutes", type=float, default=0.0)
+    u.add_argument("--candidate-digest")
+
     a = ap.parse_args(argv)
     a.cli = shlex.split(a.sea_forge)
     handler = {"build-tasks": cmd_build_tasks, "run": cmd_run, "regression-draft": cmd_regression_draft,
-               "score": cmd_score, "report": cmd_report}[a.phase]
+               "score": cmd_score, "report": cmd_report,
+               "submit": cmd_submit}[a.phase]
     return handler(a)
 
 
