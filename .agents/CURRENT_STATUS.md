@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 424
+**Status revision:** 427
 
 **Stage:** #160: fail closed on no criterion
 
