@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 427
+**Status revision:** 428
 
-**Stage:** #160: fail closed on no criterion
+**Stage:** #161: M0 ordinary case through CEP
 
-**Summary:** A completed or write-only run whose criteria declare nothing settles Escalated with basis no_criterion and review required; manager and template items declare a criterion; ledger audit-no-criterion lists past blank acceptances; planner warns; run view explains.
+**Summary:** Settlement packets and receipts carry epistemic_status and criteria/evidence; an unevidenced mandatory question leaves the case unresolved and non-final.
 
 **Verified:**
 
-- cargo test -p sea-forge-settlement: 23+11+3+5 passed (no_criterion 3 failed pre-fix, 5 pass post-fix)
-- cargo test -p sea-forge-planner: all pass incl. no_criterion_templates; sea-forge-cli --bin ledger 6 pass; sea-forge-server run_views 9 pass, conformance_case_episode 11 pass; clippy -D warnings clean on 5 crates
+- cargo test -p sea-forge-authority --test cep_m0_ordinary_case --test cep_settlement --test cep_obligation --test cep_authority: 6+33+23+85 passed
+- cargo clippy -p sea-forge-authority --lib --test cep_m0_ordinary_case -D warnings: clean
 
 **Limits:**
 
-- Stages and milestones exempt from the planner warning; stored template files in existing roots are not rewritten; only narrow tests run, not the full server suite
+- Server wire receipt unchanged (12-key allowlist); no live-stack run
 
-**Next:** S6 flips NO_CRITERION_IS_ERROR to true after a warning release
+**Next:** #166
