@@ -215,3 +215,49 @@ fn t10_4_tampered_builtin_template_is_rejected_before_authority_no_side_effects(
 
     let _ = fs::remove_dir_all(&parent);
 }
+
+#[test]
+fn no_criterion_warning_is_recorded_in_case_events_and_stderr_stays_clean() {
+    let parent = temp_root();
+    let root = parent.join("state");
+    let policy = write_policy(&parent);
+    let plan = write_plan(&parent, "odi_adlc_case@0.1.0");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    doc["items"][0]["settlement_criteria"]["required_artifacts"] = serde_json::json!([]);
+    fs::write(&plan, serde_json::to_vec(&doc).unwrap()).unwrap();
+
+    let (code, stdout, stderr) = run_plan(&root, &plan, &policy);
+    assert!(
+        !stderr.contains("warning:"),
+        "planner warning leaked to stderr: {stderr}"
+    );
+    for line in stderr.lines() {
+        serde_json::from_str::<serde_json::Value>(line)
+            .unwrap_or_else(|_| panic!("stderr not JSON (code {code}): {stderr}\n{stdout}"));
+    }
+    let mut found = None;
+    let mut stack = vec![root.join("cases")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                for line in fs::read_to_string(&path).unwrap().lines() {
+                    let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if event["kind"] == "case_created" {
+                        found = Some(event["payload"]["warnings"].clone());
+                    }
+                }
+            }
+        }
+    }
+    let warnings = found.expect("case_created event");
+    assert_eq!(warnings[0]["class"], "no_criterion");
+    assert_eq!(warnings[0]["plan_item_id"], "A");
+    assert!(warnings[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no settlement criterion"));
+    fs::remove_dir_all(parent).unwrap();
+}

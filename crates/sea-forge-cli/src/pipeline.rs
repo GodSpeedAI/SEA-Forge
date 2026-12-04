@@ -224,9 +224,8 @@ pub fn run_intent(options: RunOptions) -> Result<RunOutcome, ForgeError> {
             &criteria_map,
             &desired_outcome_resolver,
         )?;
-        for warning in planner::plan_criteria_warnings(&plan)? {
-            eprintln!("warning: {}: {}", warning.class, warning.message);
-        }
+        // stderr carries the machine-readable diagnostic; warnings ride the trace.
+        let plan_warnings = warnings_payload(&planner::plan_criteria_warnings(&plan)?);
         let item = plan
             .items
             .first()
@@ -286,7 +285,7 @@ pub fn run_intent(options: RunOptions) -> Result<RunOutcome, ForgeError> {
         trace.append(
             TraceKind::PlanCreated,
             Some(item.plan_item_id.clone()),
-            json!({"plan_id":plan.plan_id}),
+            plan_created_payload(&plan.plan_id, &plan_warnings),
         )?;
         let mut evidence = JsonlEvidenceWriter::create(&run_dir.join("evidence.jsonl"), &run_id)?;
         let engine = PolicyAuthorityEngine::new(bundle)?;
@@ -795,6 +794,24 @@ fn ensure_state_directory(root: &Path, name: &str) -> Result<PathBuf, ForgeError
             error,
         )),
     }
+}
+
+/// Structured form of planner warnings: class, item id, message.
+pub(crate) fn warnings_payload(
+    warnings: &[sea_forge_planner::CriteriaWarning],
+) -> Vec<serde_json::Value> {
+    warnings
+        .iter()
+        .map(|w| json!({"class": w.class, "plan_item_id": w.plan_item_id, "message": w.message}))
+        .collect()
+}
+
+fn plan_created_payload(plan_id: &str, warnings: &[serde_json::Value]) -> serde_json::Value {
+    let mut payload = json!({"plan_id": plan_id});
+    if !warnings.is_empty() {
+        payload["warnings"] = json!(warnings);
+    }
+    payload
 }
 
 #[cfg(test)]
