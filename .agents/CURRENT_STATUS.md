@@ -1,18 +1,19 @@
 # Current status
 
-**Status revision:** 427
+**Status revision:** 428
 
-**Stage:** #160: fail closed on no criterion
+**Stage:** #171: scope for THOTH ask and library activation
 
-**Summary:** A completed or write-only run whose criteria declare nothing settles Escalated with basis no_criterion and review required; manager and template items declare a criterion; ledger audit-no-criterion lists past blank acceptances; planner warns; run view explains.
+**Summary:** Scope filter in THOTH ask, improvement_scope gate (library_activate, client_scope_unavailable)
 
 **Verified:**
 
-- cargo test -p sea-forge-settlement: 23+11+3+5 passed (no_criterion 3 failed pre-fix, 5 pass post-fix)
-- cargo test -p sea-forge-planner: all pass incl. no_criterion_templates; sea-forge-cli --bin ledger 6 pass; sea-forge-server run_views 9 pass, conformance_case_episode 11 pass; clippy -D warnings clean on 5 crates
+- cargo test -p sea-forge-thoth --test conformance_m11_service: 11 passed
+- cargo test -p sea-forge-core --lib improvement_scope: 4 passed
+- cargo test -p sea-forge-server --test conformance_m11_ask: 6 passed
 
 **Limits:**
 
-- Stages and milestones exempt from the planner warning; stored template files in existing roots are not rewritten; only narrow tests run, not the full server suite
+- gate not yet called from CEP authority; Go/TS callers edited but their suites not run
 
-**Next:** S6 flips NO_CRITERION_IS_ERROR to true after a warning release
+**Next:** wire check_operation into authority (#175/S7)

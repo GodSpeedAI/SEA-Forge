@@ -9,6 +9,7 @@
 //! input and formats output (T14B) — it never constructs its own
 //! `SnapshotView` or loads authority policy directly.
 
+use sea_forge_core::contract::Scope;
 use sea_forge_core::errors::ForgeError;
 use sea_forge_thoth::protocol::*;
 use sea_forge_thoth::service::ask;
@@ -22,6 +23,7 @@ fn parse_kind(s: &str) -> Result<QuestionKind, ForgeError> {
 /// Run the `ask` command. Returns exit code.
 pub fn run(
     kind_str: &str,
+    scope_str: &str,
     subject: &str,
     purpose: &str,
     case_id: Option<&str>,
@@ -34,7 +36,8 @@ pub fn run(
         e
     })?;
 
-    let answer = ask(root, actor, kind, subject, purpose, case_id)?;
+    let scope = Scope::parse(scope_str).map_err(|e| ForgeError::Input(e.to_string()))?;
+    let answer = ask(root, actor, &scope, kind, subject, purpose, case_id)?;
 
     if json {
         println!(

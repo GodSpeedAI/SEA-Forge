@@ -289,6 +289,10 @@ enum Command {
         purpose: String,
         #[arg(long)]
         case: Option<String>,
+        /// Scope the question is asked in: owner, global or client:<id>. The answer
+        /// draws only on that scope plus global.
+        #[arg(long)]
+        scope: String,
         #[arg(long)]
         json: bool,
         #[arg(long, default_value = ".sea-forge")]
@@ -1015,11 +1019,13 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             subject,
             purpose,
             case,
+            scope,
             json,
             root,
             actor,
         } => commands::ask::run(
             &kind,
+            &scope,
             &subject,
             &purpose,
             case.as_deref(),

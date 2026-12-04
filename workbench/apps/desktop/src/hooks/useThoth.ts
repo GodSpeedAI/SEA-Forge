@@ -83,6 +83,7 @@ export function useThoth() {
           kind: input.kind,
           subject: input.subject,
           purpose: input.purpose,
+          scope: "owner",
         },
         ...(selectedActorId() ? { actAs: selectedActorId() } : {}),
       });
