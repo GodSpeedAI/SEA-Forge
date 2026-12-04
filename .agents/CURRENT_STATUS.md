@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 432
+**Status revision:** 433
 
-**Stage:** #163: gate contract env overrides behind test feature
+**Stage:** #160 fix: planner warnings off stderr
 
-**Summary:** SEA_FORGE_CONTRACTS_ROOT and UID override only exist under feature contract-test-overrides; release binary ignores them
+**Summary:** no_criterion planner warnings now recorded in trace/case_created payload warnings[] instead of eprintln; stderr stays a JSON diagnostic
 
 **Verified:**
 
-- cep_contract_binding 7 passed; authority --lib 62; cli contract 6; clippy core/authority/cli -D warnings clean
-- built sea-forge binary contains neither env var name; cargo tree -e features -p sea-forge-cli has no contract-test-overrides
+- cargo test -p sea-forge-cli --test conformance_m10: 3 passed
+- cargo test -p sea-forge-planner --test no_criterion_templates: 2 passed; clippy -D warnings sea-forge-cli --tests clean
 
 **Limits:**
 
-- not(feature) unit tests cannot run under the self dev-dependency; absence proved on the binary
+- lifecycle post_start_internal_error test still fails in this shell: sandbox crate cgroup-degrade eprintln (pre-existing, host lacks delegated cgroup) precedes the JSON line
 
-**Next:** merge
+**Next:** rerun lifecycle on a host with delegated cgroup
