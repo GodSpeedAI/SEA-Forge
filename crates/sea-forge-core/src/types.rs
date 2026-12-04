@@ -776,6 +776,27 @@ pub struct SettlementCriteria {
     pub min_pass_ratio: Option<f64>,
 }
 
+impl SettlementCriteria {
+    /// True when these criteria declare something a run can be judged
+    /// against: exit-zero, a required artifact, a stdout or agent-output
+    /// match, required approval, an evaluator, or a batch records file.
+    ///
+    /// This is the process-settlement criteria type. It is a different type
+    /// from `sea_forge_authority::cep::SettlementCriteria` (supporting
+    /// evidence and reliability thresholds), which this does not describe.
+    /// Settlement, planner validation and the no-criterion audit all use this
+    /// one definition of "has a criterion".
+    pub fn declares_criterion(&self) -> bool {
+        self.require_exit_zero
+            || !self.required_artifacts.is_empty()
+            || self.stdout_must_contain.is_some()
+            || self.agent_output_must_contain.is_some()
+            || self.require_approval
+            || self.evaluator.is_some()
+            || self.records.is_some()
+    }
+}
+
 /// Origin reference for a job or settlement criterion.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct OriginRef {

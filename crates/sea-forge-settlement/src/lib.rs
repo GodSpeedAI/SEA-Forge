@@ -50,6 +50,12 @@ fn settle_inner(
     } else if claim.authority_verdicts.contains(&Verdict::Deny) {
         basis.push("authority_deny".into());
         (SettlementStatus::Rejected, false)
+    } else if !claim.criteria.declares_criterion() {
+        // Fail closed (#160): nothing declared to judge this run against, so it
+        // is held for review. Never `Accepted` on silence.
+        basis.push("authority_allow".into());
+        basis.push("no_criterion".into());
+        (SettlementStatus::Escalated, true)
     } else {
         basis.push("authority_allow".into());
         match &claim.execution {

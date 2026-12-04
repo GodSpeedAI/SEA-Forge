@@ -28,6 +28,12 @@ command).
 
 - Write-only items settle on the honest `write_only` basis, never a fabricated
   process result (F-10, `src/lib.rs:settle`).
+- Fail closed (#160): after the authority-verdict checks, a claim whose
+  `SettlementCriteria::declares_criterion()` is false settles `Escalated` with
+  basis `["authority_allow", "no_criterion"]` and `review_required = true`,
+  never `Accepted`. This covers completed runs and write-only claims, through
+  both `settle` and `settle_with_captured_criteria`. An authority deny still
+  wins (`src/lib.rs:settle_inner`).
 - Declarations are append-only and canonically hash-chained (hash excludes
   `declaration_hash`) (`src/declaration.rs:compute_declaration_hash`).
 

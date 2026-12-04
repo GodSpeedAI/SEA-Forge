@@ -259,6 +259,58 @@ pub fn verify_desired_outcome_refs(
     Ok(())
 }
 
+/// Whether an item that declares no criterion is a planning error (DR-7,
+/// design 0b). S1 ships it as a warning; S6 flips this to `true`.
+pub const NO_CRITERION_IS_ERROR: bool = false;
+
+/// Warning class emitted for an item that declares no settlement criterion.
+pub const NO_CRITERION: &str = "no_criterion";
+
+/// A non-fatal finding from plan criteria validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CriteriaWarning {
+    pub class: &'static str,
+    pub plan_item_id: String,
+    pub message: String,
+}
+
+/// `no_criterion` finding for one item, or `None` when it declares one.
+///
+/// Stages and milestones are structural: they run nothing and are never
+/// settled, so they are exempt. Every other kind is judged by a run or a
+/// person and must declare what it is judged against.
+pub fn no_criterion_warning(item: &PlanItem) -> Option<CriteriaWarning> {
+    if matches!(item.item_kind, ItemKind::Stage | ItemKind::Milestone)
+        || item.settlement_criteria.declares_criterion()
+    {
+        return None;
+    }
+    Some(CriteriaWarning {
+        class: NO_CRITERION,
+        plan_item_id: item.plan_item_id.clone(),
+        message: format!(
+            "plan item {} declares no settlement criterion; a completed run of it \
+             settles as escalated (no_criterion) and is held for review",
+            item.plan_item_id
+        ),
+    })
+}
+
+/// Warnings for every item of a plan. With `NO_CRITERION_IS_ERROR` set, the
+/// first such item is returned as an error instead.
+pub fn plan_criteria_warnings(plan: &CasePlan) -> Result<Vec<CriteriaWarning>, ForgeError> {
+    let warnings: Vec<_> = plan.items.iter().filter_map(no_criterion_warning).collect();
+    if NO_CRITERION_IS_ERROR {
+        if let Some(first) = warnings.first() {
+            return Err(ForgeError::Plan {
+                class: NO_CRITERION,
+                message: first.message.clone(),
+            });
+        }
+    }
+    Ok(warnings)
+}
+
 /// Verify a PlanItem's settlement criteria provenance.
 ///
 /// - `settlement_criteria_ref` must be present and resolve.

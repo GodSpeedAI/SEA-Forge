@@ -210,6 +210,9 @@ fn run_plan_inner(
         &criteria_map,
         &desired_outcome_resolver,
     )?;
+    for warning in sea_forge_planner::plan_criteria_warnings(&plan)? {
+        eprintln!("warning: {}: {}", warning.class, warning.message);
+    }
 
     // Allocate every potential episode and decide every operation before activation.
     let mut run_ids = HashMap::<(String, u32), String>::new();
