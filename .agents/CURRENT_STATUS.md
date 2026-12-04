@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 427
+**Status revision:** 428
 
-**Stage:** #163: contract show --json rows
+**Stage:** #163: bind contract into allow
 
-**Summary:** show --json returns tasks and regression rows; paired runner reads rows from show and drops --tasks-dir
+**Summary:** bind_contract in CEP decide, contract: in policy_refs, deny contract_unbound, settlement refuses contract_digest_mismatch
 
 **Verified:**
 
-- cargo test -p sea-forge-cli --bin sea-forge contract: 6 passed
-- cd scripts && python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py: 26 OK
+- cargo test -p sea-forge-authority --test cep_contract_binding/cep_settlement/cep_approvals/cep_authority: 7/85/17/33 passed
+- cargo clippy -p sea-forge-authority --lib --test cep_contract_binding -D warnings: clean
 
 **Limits:**
 
-- binding itself not yet committed
+- declaration-side contract_sha256 not added (no field in core types)
 
-**Next:** bind contract in CEP allow
+**Next:** #165 improve open/settle
