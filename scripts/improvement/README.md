@@ -20,8 +20,8 @@ belongs to the S5 ticket that adds that command.
 The contract is read only through `sea-forge contract show <id> --scope <s> --json`, and
 `sea-forge contract verify` runs before every run, before `score` and before `report`. The runner
 never writes under the contracts root. Set the binary with `--sea-forge` or `SEA_FORGE_BIN`.
-`show --json` carries task row counts, not rows, so pass `--tasks-dir`, a copy of the frozen
-`tasks.md`/`regression.md`; each copy is checked against the digest `show` reports.
+`show --json` carries the parsed rows as `tasks` and `regression` (objects keyed by column name),
+read from the files whose digest it just verified, so no copy of the task files is needed.
 
 ## Run rules
 

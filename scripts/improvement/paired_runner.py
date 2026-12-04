@@ -124,14 +124,12 @@ class Contract:
         return sha
 
 
-def tasks_from_dir(show, tasks_dir, name):
-    """Read a task list from a copy of the frozen file; the copy must match the contract's digest."""
-    path = os.path.join(tasks_dir, name)
-    want = {f["path"]: f["sha256"] for f in show.get("files", [])}.get(name)
-    data = read_bytes(path)
-    if want and sha256_bytes(data) != want:
-        raise Stop("contract_digest_mismatch", file=name)
-    return parse_list_file(data.decode())
+def rows_from_show(show, key):
+    """Task or regression rows as `sea-forge contract show --json` reports them (`tasks`, `regression`)."""
+    rows = show.get(key)
+    if not isinstance(rows, list):
+        raise Stop("contract_unreadable", detail=f"show --json has no {key} rows")
+    return rows
 
 
 # ---- evidence store ---------------------------------------------------------------------------
@@ -366,7 +364,7 @@ def cmd_run(a):
         contract_sha = show["sha256"]
         if contract.verify() != contract_sha:
             raise Stop("contract_digest_mismatch")
-        tasks = tasks_from_dir(show, a.tasks_dir, "tasks.md")
+        tasks = rows_from_show(show, "tasks")
     except Stop as s:
         return stop_run(store, contract_sha, s, store.observations())
     config = {"model": a.model, "agent_cmd": a.agent_cmd, "test_cmd": a.test_cmd,
@@ -429,7 +427,11 @@ def gate_aa(a, store, contract_sha, margin, obs):
 
 def cmd_regression_draft(a):
     store = Store(a.evidence_dir)
-    tasks = parse_list_file(open(os.path.join(a.tasks_dir, "tasks.md")).read())
+    try:
+        tasks = rows_from_show(Contract(a.cli, a.contract, a.scope).show(), "tasks")
+    except Stop as s:
+        print(f"refusing: {s.basis}", file=sys.stderr)
+        return EXIT_STOPPED
     runs = arm_results(store.observations(), a.contract_sha256, a.arm)
     mj = majority(a.repeats)
     rows = [t for t in tasks if t["task_id"] in runs and rules.arm_task_pass(runs[t["task_id"]], mj)]
@@ -441,9 +443,8 @@ def cmd_regression_draft(a):
 # ---- score ------------------------------------------------------------------------------------
 
 def score_claims(a, show, contract_sha, store):
-    tasks = tasks_from_dir(show, a.tasks_dir, "tasks.md")
-    reg_rows = tasks_from_dir(show, a.tasks_dir, "regression.md") if os.path.exists(
-        os.path.join(a.tasks_dir, "regression.md")) else []
+    tasks = rows_from_show(show, "tasks")
+    reg_rows = rows_from_show(show, "regression")
     obs = store.observations()
     stop = store.read_json("outcome.json")
     inputs = json.load(open(a.claim_inputs)) if a.claim_inputs else {}
@@ -551,7 +552,6 @@ def main(argv=None):
         if contract:
             p.add_argument("--contract", required=True)
             p.add_argument("--scope", default="owner")
-            p.add_argument("--tasks-dir", help="copy of the frozen tasks.md/regression.md (digest-checked)")
             p.add_argument("--seed", type=int, default=158)
             p.add_argument("--repeats", type=int, default=3)
 

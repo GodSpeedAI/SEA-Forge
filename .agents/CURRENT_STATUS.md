@@ -1,19 +1,18 @@
 # Current status
 
-**Status revision:** 426
+**Status revision:** 427
 
-**Stage:** #162: contract library and sea-forge contract CLI
+**Stage:** #163: contract show --json rows
 
-**Summary:** Core contract module (list-file parser, manifest/digest, six rules, scope), sea-forge contract init/freeze/show/verify with injectable sudo, reference page.
+**Summary:** show --json returns tasks and regression rows; paired runner reads rows from show and drops --tasks-dir
 
 **Verified:**
 
-- cargo test -p sea-forge-core --test contract: 14 passed
 - cargo test -p sea-forge-cli --bin sea-forge contract: 6 passed
-- cargo clippy -p sea-forge-core -p sea-forge-cli --lib --bin sea-forge --tests -- -D warnings: clean
+- cd scripts && python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py: 26 OK
 
 **Limits:**
 
-- No real sudo or account creation was run; freeze exercised only against a fake sudo and a temp root
+- binding itself not yet committed
 
-**Next:** #163 binds contract:<sha256> at allow using verify_frozen
+**Next:** bind contract in CEP allow

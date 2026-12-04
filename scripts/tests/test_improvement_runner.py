@@ -86,8 +86,11 @@ class Base(unittest.TestCase):
         sha = hashlib.sha256(b"manifest" + json.dumps(rule).encode()).hexdigest()
         listing = [{"path": f, "sha256": hashlib.sha256(pr.read_bytes(os.path.join(tasks_dir, f))).hexdigest()}
                    for f in files]
+        rows = {k: pr.parse_list_file(pr.read_bytes(os.path.join(tasks_dir, f)).decode())
+                for k, f in (("tasks", "tasks.md"), ("regression", "regression.md")) if f in files}
         put(self.d, "contract.json", json.dumps({
             "contract_ref": f"contract:{sha}", "sha256": sha, "files": listing,
+            "tasks": rows.get("tasks", []), "regression": rows.get("regression", []),
             "contract": {"id": "c-1", "scope": "owner", "criteria": criteria(rule), "task_rows": 2,
                          "regression_rows": 0, "files": list(files)}}))
         return sha
@@ -136,8 +139,7 @@ class GitTasks(Base):
         self.sha = self.write_contract({"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}, self.draft)
         self.evid = os.path.join(self.tmp.name, "evidence")
         os.environ.update({k: str(v) for k, v in env.items()})
-        args = ["run", "--repo", self.repo, "--contract", "c-1", "--tasks-dir", self.draft,
-                "--arm", f"base={base}", "--agent-cmd", self.agent, "--model", "stub-model",
+        args = ["run", "--repo", self.repo, "--contract", "c-1", "--arm", f"base={base}", "--agent-cmd", self.agent, "--model", "stub-model",
                 "--test-cmd", TEST_CMD, "--repeats", "2", "--evidence-dir", self.evid,
                 "--scratch", os.path.join(self.tmp.name, "scratch-r"), *extra]
         os.makedirs(os.path.join(self.tmp.name, "scratch-r"), exist_ok=True)
@@ -241,14 +243,14 @@ class ScoreReport(Base):
 
     def score(self, rule):
         sha = self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
-        return sha, self.invoke("score", "--contract", "c-1", "--tasks-dir", self.tasks_dir,
+        return sha, self.invoke("score", "--contract", "c-1",
                                 "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
 
     def test_identical_arms_supported_with_mcnemar_and_report(self):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
         sha = self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
         self.observe(sha, "base"); self.observe(sha, "cand")
-        code, out, _ = self.invoke("score", "--contract", "c-1", "--tasks-dir", self.tasks_dir,
+        code, out, _ = self.invoke("score", "--contract", "c-1",
                                    "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
         self.assertEqual((code, out.strip()), (0, "C1: supported"))
         scores = json.load(open(os.path.join(self.evid, "scores.json")))
@@ -265,14 +267,14 @@ class ScoreReport(Base):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
         sha = self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
         self.observe(sha, "base"); self.observe(sha, "cand", fail_tasks=[f"T{i:03d}" for i in range(6)])
-        code, out, _ = self.invoke("score", "--contract", "c-1", "--tasks-dir", self.tasks_dir,
+        code, out, _ = self.invoke("score", "--contract", "c-1",
                                    "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
         self.assertEqual(out.strip(), "C1: contradicted")
 
     def test_regression_majority_claim(self):
         sha, _ = self.score({"rule": "regression_majority", "min": 2})
         self.observe(sha, "cand", fail_tasks=["T002"])
-        code, out, _ = self.invoke("score", "--contract", "c-1", "--tasks-dir", self.tasks_dir,
+        code, out, _ = self.invoke("score", "--contract", "c-1",
                                    "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
         self.assertEqual(out.strip(), "C1: contradicted")
 
@@ -280,17 +282,19 @@ class ScoreReport(Base):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
         self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
         open(os.path.join(self.d, "tamper"), "w").close()
-        code, _, _ = self.invoke("score", "--contract", "c-1", "--tasks-dir", self.tasks_dir,
+        code, _, _ = self.invoke("score", "--contract", "c-1",
                                  "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
         self.assertEqual(code, pr.EXIT_STOPPED)
         self.assertEqual(json.load(open(os.path.join(self.evid, "outcome.json")))["basis"], "contract_digest_mismatch")
 
-    def test_tasks_copy_must_match_contract_digest(self):
+    def test_rows_come_from_show_json(self):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
         self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
-        open(os.path.join(self.tasks_dir, "tasks.md"), "a").write("| extra |\n")
+        show = json.load(open(os.path.join(self.d, "contract.json")))
+        self.assertEqual(len(pr.rows_from_show(show, "tasks")), 30)
+        self.assertEqual(len(pr.rows_from_show(show, "regression")), 5)
         with self.assertRaises(pr.Stop):
-            pr.tasks_from_dir(json.load(open(os.path.join(self.d, "contract.json"))), self.tasks_dir, "tasks.md")
+            pr.rows_from_show({"sha256": "x"}, "tasks")
 
     def test_aa_gate_passes_for_identical_baselines_at_30_tasks(self):
         sha = "s"
