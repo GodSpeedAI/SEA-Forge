@@ -34,7 +34,15 @@ fn ask_unknown_kind_exits_nonzero() {
         .args(["self-model", "--root", root.to_str().unwrap(), "rebuild"])
         .output();
     let output = Command::new(&bin)
-        .args(["ask", "bogus_kind", "foo", "--root", root.to_str().unwrap()])
+        .args([
+            "ask",
+            "bogus_kind",
+            "foo",
+            "--root",
+            root.to_str().unwrap(),
+            "--scope",
+            "owner",
+        ])
         .output()
         .unwrap();
     assert!(!output.status.success(), "unknown kind must not succeed");
@@ -52,6 +60,8 @@ fn ask_without_snapshot_exits_1() {
             "domain-rust",
             "--root",
             root.to_str().unwrap(),
+            "--scope",
+            "owner",
         ])
         .output()
         .unwrap();
@@ -101,6 +111,8 @@ policy_surfaces:
             &name,
             "--root",
             root.to_str().unwrap(),
+            "--scope",
+            "owner",
             "--json",
         ])
         .output()
@@ -130,6 +142,8 @@ fn ask_with_snapshot_but_no_policy_denies_exits_4() {
             "domain-rust",
             "--root",
             root.to_str().unwrap(),
+            "--scope",
+            "owner",
             "--json",
         ])
         .output()
@@ -142,5 +156,24 @@ fn ask_with_snapshot_but_no_policy_denies_exits_4() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("denied"));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn ask_without_scope_is_refused_with_usage_error() {
+    let root = temp_root("no_scope");
+    let output = Command::new(bin_path())
+        .args([
+            "ask",
+            "ask_capability",
+            "domain-rust",
+            "--root",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--scope"), "{stderr}");
     std::fs::remove_dir_all(root).ok();
 }
