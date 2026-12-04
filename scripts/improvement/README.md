@@ -1,0 +1,49 @@
+# scripts/improvement
+
+The paired runner for verifiable improvement (spec #158, design section 6). It generalizes the T18
+procedure (`.agents/evidence/godspeed-bounded-judgment/T18/run_paired.py`, which stays as T18's
+record). Python 3, standard library plus `yaml`.
+
+- `rules.py`: the six frozen rules (`paired_noninferiority`, `static_ratio`, `regression_majority`,
+  `reference_match`, `fields_present`, `human_judgment`) and the exact McNemar test. Pure functions.
+- `paired_runner.py`: phases `build-tasks`, `run`, `regression-draft`, `score`, `report`.
+
+## What it decides and what it does not
+
+It computes each claim's rule outcome (`supported`, `contradicted`, `unresolved`) from observations
+and reports it. It does not decide the disposition: SEA-Forge does. McNemar is reported for
+information and never decides. `submit` (`sea-forge improve settle`) is not implemented here; it
+belongs to the S5 ticket that adds that command.
+
+## Contract access
+
+The contract is read only through `sea-forge contract show <id> --scope <s> --json`, and
+`sea-forge contract verify` runs before every run, before `score` and before `report`. The runner
+never writes under the contracts root. Set the binary with `--sea-forge` or `SEA_FORGE_BIN`.
+`show --json` carries task row counts, not rows, so pass `--tasks-dir`, a copy of the frozen
+`tasks.md`/`regression.md`; each copy is checked against the digest `show` reports.
+
+## Run rules
+
+- One pinned model and agent command; `run-config.json` pins them, a change is refused.
+- Sequential, fresh git worktree per task and repeat at the task's parent with the arm's agent
+  configuration (`--config-paths`) copied in from the arm commit.
+- Agent contract: reads the instruction from stdin or `$IMPROVEMENT_INSTRUCTION_FILE`, works in the
+  current directory, and writes `{"tokens": N}` to `$IMPROVEMENT_USAGE_FILE`.
+- Ceilings: 150,000 tokens and 900 seconds per run (`--max-tokens`, `--max-seconds`), plus
+  `--experiment-max-tokens`. A hit records the run, writes `outcome.json` with outcome
+  `unresolved`, the basis and the cost so far, and exits 3. A stopped-by-ceiling run is not resumed.
+  Tokens are read after the agent exits, so the token ceiling is checked after the fact.
+- A/A gate: `--aa A,B --candidate C` checks the two baseline arms before the candidate arm runs; if
+  the difference's one-sided lower bound is below the margin (or too few tasks), the candidate does
+  not run (`aa_noise_too_large`).
+- Resume: observations are keyed by contract, arm, task and repeat and appended with fsync to
+  `observations.jsonl`; a rerun skips keys already present and tolerates a torn final line.
+- A contract that differs at any verify stops the run (`contract_digest_mismatch`).
+
+Evidence goes to `<repo>/.agents/evidence/improvement/<contract-id>/`: `observations.jsonl`,
+`run-config.json`, `outcome.json` (only on a stop), `scores.json`, `report.json`
+(with `contract_sha256` and `verifier_sha256`, the digest of the files in this folder).
+
+Tests: `python3 -m unittest scripts/tests/test_improvement_rules.py scripts/tests/test_improvement_runner.py`
+(from `scripts/`: `python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py`).

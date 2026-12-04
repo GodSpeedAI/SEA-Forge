@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 425
+**Status revision:** 426
 
 **Stage:** #162: contract library and sea-forge contract CLI
 
