@@ -23,7 +23,12 @@ unicode-normalization.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test builds only: also lets the environment name the contracts account's uid. See sea-forge-core.
+contract-test-overrides = ["sea-forge-core/contract-test-overrides"]
+
 [dev-dependencies]
+sea-forge-authority = { path = ".", features = ["contract-test-overrides"] }
 tempfile = "3"
 # Tests only: the race test drives the real SWE_SEED command transport.
 sea-forge-settlement = { path = "../sea-forge-settlement", version = "0.5.0" }

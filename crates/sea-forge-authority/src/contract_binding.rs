@@ -10,9 +10,10 @@ use sea_forge_core::contract::{
 use serde_json::Value;
 use std::path::Path;
 
-/// Test-only override of the contracts account uid. The root has its own override
-/// (`SEA_FORGE_CONTRACTS_ROOT`); both are read from the deciding process's environment, which agents
-/// working as the owner do not control.
+/// Name of the test-only override of the contracts account's uid. It is read only in builds with the
+/// `contract-test-overrides` feature, as is `SEA_FORGE_CONTRACTS_ROOT`. A release build ignores both: the
+/// deciding process runs where the improving agent can set its environment, so a runtime override would let
+/// it bind a contract it wrote itself.
 pub const CONTRACTS_UID_ENV: &str = "SEA_FORGE_CONTRACTS_UID_OVERRIDE";
 
 /// Reason code of a deny when the named contract cannot be bound.
@@ -96,6 +97,7 @@ impl ContractClaim {
 }
 
 fn account_uid() -> Result<u32, ContractBindError> {
+    #[cfg(feature = "contract-test-overrides")]
     if let Some(v) = std::env::var_os(CONTRACTS_UID_ENV) {
         return v
             .to_string_lossy()
@@ -130,4 +132,14 @@ pub fn resolve_bound_contract_in(
 pub fn resolve_bound_contract(contract_ref: &Value) -> Result<String, ContractBindError> {
     let claim = ContractClaim::parse(contract_ref)?;
     resolve_bound_contract_in(&contracts_root(), account_uid()?, &claim)
+}
+
+#[cfg(all(test, not(feature = "contract-test-overrides")))]
+mod no_override_tests {
+    /// Compiled only without the feature: the uid comes from the account lookup whatever the environment says.
+    #[test]
+    fn the_uid_ignores_the_environment() {
+        std::env::set_var(super::CONTRACTS_UID_ENV, "4242");
+        assert_ne!(super::account_uid().ok(), Some(4242));
+    }
 }

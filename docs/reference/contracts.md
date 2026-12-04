@@ -6,7 +6,9 @@ prediction. It is frozen into a directory the improving agent cannot write, and 
 
 ## The directory and the account
 
-* Root: `/var/lib/godspeed/contracts` (override for tests only: `SEA_FORGE_CONTRACTS_ROOT`).
+* Root: always `/var/lib/godspeed/contracts`. A release build has no override: the improving agent runs
+  `sea-forge` and could otherwise point the root at a directory it wrote. Test builds only (cargo feature
+  `contract-test-overrides`, enabled through the crates' dev-dependencies) read `SEA_FORGE_CONTRACTS_ROOT`.
 * Owner: the operating-system account `godspeed-contracts`. Directories are 0755 and files 0644, so
   everyone can read and only that account can write. `/var/lib/godspeed` is root-owned, so the owner
   account cannot rename or remove the contract directory.
@@ -80,5 +82,6 @@ directory and every file belong to `godspeed-contracts` and are not group/other-
 digest and compares it with `sha256`. On an allow it records `contract:<sha256>` in `policy_refs` beside
 `settlement-criteria:`. Any failure (malformed reference, client scope, unknown id, wrong digest, other owner,
 non-Unix host) denies with reason code `contract_unbound`. Settlement re-resolves the bound contract and refuses
-with `contract_digest_mismatch` if it changed. Tests may set `SEA_FORGE_CONTRACTS_ROOT` and
-`SEA_FORGE_CONTRACTS_UID_OVERRIDE`.
+with `contract_digest_mismatch` if it changed. The contracts account's uid always comes from the
+account lookup. Only test builds (feature `contract-test-overrides`) honor `SEA_FORGE_CONTRACTS_ROOT` and
+`SEA_FORGE_CONTRACTS_UID_OVERRIDE`; the sea-forge binary does not get the feature.

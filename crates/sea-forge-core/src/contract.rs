@@ -17,7 +17,8 @@ use std::{
 
 /// Operating-system account that owns every frozen contract file.
 pub const CONTRACT_ACCOUNT: &str = "godspeed-contracts";
-/// Default contracts root. Overridable only by [`CONTRACTS_ROOT_ENV`], for tests.
+/// Default contracts root. Overridable by [`CONTRACTS_ROOT_ENV`] only in builds with the
+/// `contract-test-overrides` feature (tests); every other build always uses this path.
 pub const DEFAULT_CONTRACTS_ROOT: &str = "/var/lib/godspeed/contracts";
 pub const CONTRACTS_ROOT_ENV: &str = "SEA_FORGE_CONTRACTS_ROOT";
 pub const MANIFEST_FILE: &str = "MANIFEST.sha256";
@@ -35,9 +36,24 @@ pub const TYPE_REGRESSION: &str = "godspeed-contract-regression";
 pub const TYPE_PREDICTION: &str = "godspeed-contract-prediction";
 
 pub fn contracts_root() -> PathBuf {
-    std::env::var_os(CONTRACTS_ROOT_ENV)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONTRACTS_ROOT))
+    #[cfg(feature = "contract-test-overrides")]
+    if let Some(root) = std::env::var_os(CONTRACTS_ROOT_ENV) {
+        return PathBuf::from(root);
+    }
+    PathBuf::from(DEFAULT_CONTRACTS_ROOT)
+}
+
+#[cfg(all(test, not(feature = "contract-test-overrides")))]
+mod no_override_tests {
+    /// Compiled only without the feature (a plain build never has it): the environment cannot move the root.
+    #[test]
+    fn the_root_ignores_the_environment() {
+        std::env::set_var(super::CONTRACTS_ROOT_ENV, "/tmp/agent-wrote-this");
+        assert_eq!(
+            super::contracts_root(),
+            std::path::PathBuf::from(super::DEFAULT_CONTRACTS_ROOT)
+        );
+    }
 }
 
 #[derive(Debug)]

@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 429
+**Status revision:** 430
 
-**Stage:** #163: bind contract into allow
+**Stage:** #163: gate contract env overrides behind test feature
 
-**Summary:** bind_contract in CEP decide, contract: in policy_refs, deny contract_unbound, settlement refuses contract_digest_mismatch
+**Summary:** SEA_FORGE_CONTRACTS_ROOT and UID override only exist under feature contract-test-overrides; release binary ignores them
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test cep_contract_binding/cep_settlement/cep_approvals/cep_authority: 7/85/17/33 passed
-- cargo clippy -p sea-forge-authority --lib --test cep_contract_binding -D warnings: clean
+- cep_contract_binding 7 passed; authority --lib 62; cli contract 6; clippy core/authority/cli -D warnings clean
+- built sea-forge binary contains neither env var name; cargo tree -e features -p sea-forge-cli has no contract-test-overrides
 
 **Limits:**
 
-- declaration-side contract_sha256 not added (no field in core types)
+- not(feature) unit tests cannot run under the self dev-dependency; absence proved on the binary
 
-**Next:** #165 improve open/settle
+**Next:** merge

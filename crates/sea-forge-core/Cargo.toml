@@ -20,8 +20,14 @@ hex.workspace = true
 unicode-normalization.workspace = true
 wait-timeout.workspace = true
 
+[features]
+# Test builds only: lets the environment point the contracts root elsewhere. Never enabled by a normal build,
+# so the shipped binary cannot be redirected to a directory an agent wrote.
+contract-test-overrides = []
+
 [dev-dependencies]
 tempfile.workspace = true
+sea-forge-core = { path = ".", features = ["contract-test-overrides"] }
 
 [lints]
 workspace = true
