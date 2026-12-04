@@ -3,6 +3,7 @@ pub mod approve;
 pub mod artifact;
 pub mod ask;
 pub mod case;
+pub mod contract;
 pub mod env;
 pub mod federation;
 pub mod inspect;

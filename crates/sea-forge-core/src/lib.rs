@@ -4,6 +4,7 @@
 
 pub mod approvals;
 pub mod canonical;
+pub mod contract;
 pub mod errors;
 pub mod field_case;
 pub mod ids;

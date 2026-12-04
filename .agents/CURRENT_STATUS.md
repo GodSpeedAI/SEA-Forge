@@ -1,18 +1,19 @@
 # Current status
 
-**Status revision:** 423
+**Status revision:** 424
 
-**Stage:** SFWP: the supervisor test waits for the case.json projection it asserts
+**Stage:** #162: contract library and sea-forge contract CLI
 
-**Summary:** supervisor_enabled_auto_advances_ready_sandboxed_task_without_a_client waited for case_closed in case-events.jsonl and then read case.json once. case.json is a projection written after the terminal append, so on a loaded runner the read caught the previous state and the assertion saw active instead of completed. The test now polls the projection with a deadline, so the assertion is unchanged and only the moment of the read moves.
+**Summary:** Core contract module (list-file parser, manifest/digest, six rules, scope), sea-forge contract init/freeze/show/verify with injectable sudo, reference page.
 
 **Verified:**
 
-- `cargo test -p sea-forge-server --test sfwp_supervisor`: 7 passed, 0 failed locally.
+- cargo test -p sea-forge-core --test contract: 14 passed
+- cargo test -p sea-forge-cli --bin sea-forge contract: 6 passed
+- cargo clippy -p sea-forge-core -p sea-forge-cli --lib --bin sea-forge --tests -- -D warnings: clean
 
 **Limits:**
 
-- The projection still lags the terminal append, so the guard's documented requirement that `case.json` agree with the log is eventual, not immediate. Recorded for the owner to decide whether the projection write should be reordered before the append.
-- This revision changes test synchronisation only; the product-side guarantee is unchanged.
+- No real sudo or account creation was run; freeze exercised only against a fake sudo and a temp root
 
-**Next:** T5 (#141) consolidates remote WebAuthn ingress in Horizon and has the gateway client pass `require_hardened` on authority and settlement calls.
+**Next:** #163 binds contract:<sha256> at allow using verify_frozen

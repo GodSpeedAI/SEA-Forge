@@ -303,12 +303,47 @@ enum Command {
         #[arg(long)]
         server_uid: u32,
     },
+    /// Freeze and inspect improvement contracts in the protected contract directory.
+    Contract {
+        #[command(subcommand)]
+        action: ContractCommand,
+    },
     /// Governed HTTP agent connectivity (M12).
     Agent {
         #[command(subcommand)]
         action: AgentCommand,
         #[arg(long, default_value = ".sea-forge")]
         root: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ContractCommand {
+    /// Check that sudo asks for a password and print the commands that create the
+    /// `godspeed-contracts` account and directory. Runs nothing privileged.
+    Init,
+    /// Validate a draft contract and copy it, as `godspeed-contracts`, into the contract directory.
+    /// Prints `contract:<sha256>`. Clears the sudo credential cache before and after.
+    Freeze {
+        draft: PathBuf,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Show a frozen contract with its digest and file owners.
+    Show {
+        id: String,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recompute the digest and check that the contract account owns every file.
+    Verify {
+        id: String,
+        #[arg(long, default_value = "owner")]
+        scope: String,
     },
 }
 
@@ -932,6 +967,31 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                     degraded_controls,
                 }),
             }
+            .map_err(|e| (1, e))
+        }
+        Command::Contract { action } => {
+            let root = sea_forge_core::contract::contracts_root();
+            let mut out = std::io::stdout();
+            match action {
+                ContractCommand::Init => {
+                    commands::contract::init(&commands::contract::RealHost, &root, &mut out)
+                }
+                ContractCommand::Freeze { draft, scope, id } => commands::contract::freeze(
+                    &commands::contract::RealHost,
+                    &root,
+                    &draft,
+                    &scope,
+                    id.as_deref(),
+                )
+                .map(|reference| println!("{reference}")),
+                ContractCommand::Show { id, scope, json } => {
+                    commands::contract::show(&root, &id, &scope, json, &mut out)
+                }
+                ContractCommand::Verify { id, scope } => commands::contract::contract_account_uid()
+                    .and_then(|uid| commands::contract::verify(&root, &id, &scope, Some(uid)))
+                    .map(|reference| println!("{reference}: verified")),
+            }
+            .map(|()| 0)
             .map_err(|e| (1, e))
         }
         Command::SelfModel { action, root } => match action {
