@@ -1,18 +1,17 @@
 # Current status
 
-**Status revision:** 423
+**Status revision:** 424
 
-**Stage:** SFWP: the supervisor test waits for the case.json projection it asserts
+**Stage:** #158: design records committed on the integration branch
 
-**Summary:** supervisor_enabled_auto_advances_ready_sandboxed_task_without_a_client waited for case_closed in case-events.jsonl and then read case.json once. case.json is a projection written after the terminal append, so on a loaded runner the read caught the previous state and the assertion saw active instead of completed. The test now polls the projection with a deadline, so the assertion is unchanged and only the moment of the read moves.
+**Summary:** The governing design, decision log, spec, ticket map, recon notes and the #159 baselines for verifiable improvement (spec #158) are committed, together with the artifact-native design they amend. Implementation tickets merge onto feat/158-verifiable-improvement.
 
 **Verified:**
 
-- `cargo test -p sea-forge-server --test sfwp_supervisor`: 7 passed, 0 failed locally.
+- Records only; no code changed
 
 **Limits:**
 
-- The projection still lags the terminal append, so the guard's documented requirement that `case.json` agree with the log is eventual, not immediate. Recorded for the owner to decide whether the projection write should be reordered before the append.
-- This revision changes test synchronisation only; the product-side guarantee is unchanged.
+- Baselines: live token measure not run (paid probes); sxr not installed; Cell root not located
 
-**Next:** T5 (#141) consolidates remote WebAuthn ingress in Horizon and has the gateway client pass `require_hardened` on authority and settlement calls.
+**Next:** #160 fail-closed settlement and #162 contract freeze are in progress
