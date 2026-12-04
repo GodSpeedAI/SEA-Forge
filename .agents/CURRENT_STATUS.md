@@ -1,19 +1,19 @@
 # Current status
 
-**Status revision:** 428
+**Status revision:** 429
 
-**Stage:** #171: scope for THOTH ask and library activation
+**Stage:** #171: clippy fix for ask CLI
 
-**Summary:** Scope filter in THOTH ask, improvement_scope gate (library_activate, client_scope_unavailable)
+**Summary:** Bundle ask CLI args in Question struct (too_many_arguments)
 
 **Verified:**
 
-- cargo test -p sea-forge-thoth --test conformance_m11_service: 11 passed
-- cargo test -p sea-forge-core --lib improvement_scope: 4 passed
-- cargo test -p sea-forge-server --test conformance_m11_ask: 6 passed
+- clippy -D warnings server+cli lib/bin/tests: clean
+- conformance_identity: 15 passed
+- go test ./internal/adapters/sfwp/...: ok
 
 **Limits:**
 
-- gate not yet called from CEP authority; Go/TS callers edited but their suites not run
+- workbench tsc skipped: no node_modules
 
-**Next:** wire check_operation into authority (#175/S7)
+**Next:** lead merge

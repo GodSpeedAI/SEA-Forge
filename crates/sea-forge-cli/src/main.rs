@@ -1024,11 +1024,13 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             root,
             actor,
         } => commands::ask::run(
-            &kind,
-            &scope,
-            &subject,
-            &purpose,
-            case.as_deref(),
+            &commands::ask::Question {
+                kind: &kind,
+                scope: &scope,
+                subject: &subject,
+                purpose: &purpose,
+                case_id: case.as_deref(),
+            },
             json,
             &root,
             &actor,
