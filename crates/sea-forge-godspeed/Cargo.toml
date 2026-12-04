@@ -1,0 +1,30 @@
+[package]
+publish = false
+name = "sea-forge-godspeed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "GodSpeed operator CLI: doctor diagnostics for a SEA Forge Cell."
+
+# Deliberately small. Doctor must run when the durable store, server.sock and
+# provider keys are unavailable, so this crate must not pull in the server
+# runtime or the async edge.
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "godspeed"
+path = "src/main.rs"
+
+[lints]
+workspace = true

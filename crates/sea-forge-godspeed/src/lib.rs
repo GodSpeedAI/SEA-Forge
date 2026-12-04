@@ -1,0 +1,16 @@
+//! `godspeed` operator CLI.
+//!
+//! The first subcommand is `doctor`: a Cell inspection that must complete while
+//! the Cell is broken. It therefore depends on nothing the running Cell owns —
+//! no durable store handle, no server socket connection, no provider client —
+//! and reads configuration and filesystem metadata directly.
+
+#![forbid(unsafe_code)]
+
+pub mod config;
+pub mod doctor;
+pub mod platform;
+pub mod report;
+
+pub use doctor::{run_doctor, DoctorOptions};
+pub use report::{render_human, Check, Report, Status};
