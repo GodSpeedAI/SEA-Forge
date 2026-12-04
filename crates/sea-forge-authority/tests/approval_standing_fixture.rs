@@ -29,6 +29,7 @@ fn standing(
         operation_name: "run.start".into(),
         resource_id: "agent.echo".into(),
         subject_actor_ref: "actor:tenant-a/alice".into(),
+        execution_profile_digest: None,
         original_request_envelope_id: format!("env-authority_request-op-000{n}"),
         escalation_entry: format!("entry-op-000{n}"),
         expires_at: sea_forge_core::timefmt::parse_rfc3339(&format!(

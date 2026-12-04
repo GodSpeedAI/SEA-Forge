@@ -116,6 +116,24 @@ pub fn advance_case(
             )));
         }
     }
+    // A pass is a sequence of writes: on a closed Field Case it is admitted as
+    // a whole (the engine alone must end the plan) or refused before any write.
+    {
+        let state = super::case_guard::load_verified(&root.join("cases").join(case_id), false)
+            .map_err(super::field_guard::Refusal::into_error)?;
+        if state.field
+            && state.life == super::case_guard::Lifecycle::Closed
+            && !super::case_guard::engine_pass_finishes(&state)
+        {
+            return Err(super::field_guard::Refusal {
+                code: "CASE_CLOSED",
+                message:
+                    "the case has a close disposition; a pass that does not end the plan is refused"
+                        .into(),
+            }
+            .into_error());
+        }
+    }
     let (_, _, case_events) = paths(root, case_id);
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
     let mut episodes: Vec<EpisodeOutcome> = Vec::new();
@@ -205,6 +223,27 @@ pub fn advance_case(
                     progressed = true;
                 }
                 CaseAction::AchieveMilestone(item) => {
+                    // An automatic milestone is no way around a gate: it is
+                    // achieved only on a passing assessment, read now.
+                    let case_dir = root.join("cases").join(case_id);
+                    if super::field_guard::is_field_case(&case_dir)
+                        && super::field_guard::gate_item_check(&case_dir, item, "complete").is_err()
+                    {
+                        continue;
+                    }
+                    // One transaction: the milestone and what it leads to (a
+                    // close with no disposition) are admitted before it is written.
+                    let batch = super::case_guard::cascade_batch(
+                        &case_dir,
+                        &plan.items,
+                        &events,
+                        (TraceKind::MilestoneAchieved, Some(item.clone())),
+                    );
+                    super::case_guard::check(
+                        &case_dir,
+                        &super::case_guard::Batch::of_events(&batch),
+                    )
+                    .map_err(super::field_guard::Refusal::into_error)?;
                     append_notify(
                         &case_events,
                         &stream,

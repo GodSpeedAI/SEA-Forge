@@ -1041,13 +1041,22 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::AgentProbe { .. }
         | Request::AuthorityRequest { .. }
         | Request::AuthorityApproval { .. }
+        | Request::AuthorityPromote { .. }
+        | Request::AuthorityRepin { .. }
         | Request::AuthorityEvidence { .. }
         | Request::AuthoritySettle { .. }
+        | Request::AuthoritySettleReceipt { .. }
         | Request::AuthorityClosure { .. }
         | Request::CaseCommit { .. }
         | Request::ApprovalDecide { .. }
         | Request::CaseAddItem { .. }
         | Request::CaseReopen { .. }
+        | Request::CaseRecordAppend { .. }
+        // Reads that name an actor: the continuation shows the approval id only to
+        // the case lead and the approver of record (README section 9).
+        | Request::CaseFieldGet { .. }
+        | Request::CaseContinuation { .. }
+        | Request::RequestGetStatus { .. }
         | Request::CaseTerminate { .. }
         | Request::CaseAdvance { .. }
         | Request::ItemExecute { .. }
@@ -1059,10 +1068,10 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::AgentList
         | Request::AuthorityApprovals
         | Request::AuthorityTransitions
+        | Request::AuthorityPin
         | Request::SystemHello { .. }
         | Request::SystemDescribe
         | Request::SystemGetSchema { .. }
-        | Request::RequestGetStatus { .. }
         | Request::EventsSubscribe { .. }
         | Request::EventsUnsubscribe
         | Request::EventsGetRange { .. }

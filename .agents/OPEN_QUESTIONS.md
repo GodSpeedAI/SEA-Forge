@@ -73,3 +73,22 @@ and in .agents/CURRENT_STATUS.md. Gates M13 (TranscriptEvidence). -->
   unfinished and cannot qualify until actual isolated resource execution is
   demonstrated. Stage B/C must wait for Stage A. Frozen v1 and its gap inventory
   remain untouched; passing regressions do not close those gaps.
+
+## WP-23 authoritative assigned-run admission
+
+SEA Forge now records the exact link on new Field Case assignment transitions.
+Cognate enforces the link deadline within store serialization. Connect requires
+trusted providers for the assignment and current link before admitting a start.
+
+- Reuse SEA’s existing admitted run as the reservation and correlation identity
+  for SEA-originated work. Cognate executes the same delegation under its
+  verified link and keeps a durable mapping to that SEA run. The handoff must
+  preserve cancellation, settlement, and idempotent recovery.
+- The current Case records can identify the adopted problem and frozen episode.
+  They lack a dedicated approved domain meaning and the five scoped currency
+  ceilings. The agent token ceiling has distinct semantics. Bind explicit
+  approved values to the admitted SEA run before the trusted handoff.
+- The FDE integration architecture assigns Brief and Budget to Horizon at
+  Hand off. The existing SEA delegate request binds only episode and
+  assignment identity. A versioned binding must carry the approved values
+  while preserving the frozen request and response contract.

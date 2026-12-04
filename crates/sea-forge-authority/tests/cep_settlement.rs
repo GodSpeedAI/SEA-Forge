@@ -23,6 +23,9 @@ use sea_forge_ledger::LedgerStream;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod common;
+use common::cep_repo;
+
 const SRC: &str = "@namespace \"t\"\nentity \"Tank\" { key id: uuid }\n";
 const OTHER: &str = "@namespace \"t\"\nentity \"Pump\" { key id: uuid }\n";
 
@@ -191,6 +194,87 @@ fn status(o: &sea_forge_authority::cep::SettlementOutcome) -> &str {
     o.envelope["settlements"][0]["settlement_status"]
         .as_str()
         .unwrap()
+}
+
+#[test]
+fn final_settlement_replay_requires_current_settlement_authority() {
+    let c = cell();
+    allow(&c, "op-replay-auth");
+    submit(
+        &c,
+        &packet(
+            &c.world,
+            "op-replay-auth",
+            "env-replay-auth",
+            vec![item("e-replay", "supports", "high")],
+        ),
+    )
+    .unwrap();
+    let original = settle(&c, "op-replay-auth").unwrap();
+    assert!(original.final_status);
+    let stored = |c: &Cell| {
+        let ledger = sea_forge_ledger::LedgerStream::open(
+            c.root.path(),
+            sea_forge_authority::cep::LEDGER_ID,
+            "test",
+        )
+        .unwrap();
+        ledger
+            .read_entries()
+            .unwrap()
+            .iter()
+            .filter(|e| e.record_kind != "authority_decision")
+            .count()
+    };
+    let before = stored(&c);
+    let denied = with(&c, &full_policy(), SettlementCriteria::default(), |s| {
+        s.settle("op-replay-auth", &operator())
+    });
+    assert!(
+        matches!(denied, Err(CepAuthorityError::Evidence(m)) if m.contains("may not use settlement_declaration"))
+    );
+    let revoked = with(
+        &c,
+        &policy(&["cognate_action", "evidence_mutation"]),
+        SettlementCriteria::default(),
+        |s| s.settle("op-replay-auth", &svc()),
+    );
+    assert!(matches!(revoked, Err(CepAuthorityError::Evidence(_))));
+    assert_eq!(
+        stored(&c),
+        before,
+        "a refused replay must append no settlement state"
+    );
+    let replay = settle(&c, "op-replay-auth").unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.envelope, original.envelope);
+}
+
+#[test]
+fn a_caller_without_settlement_authority_learns_nothing_about_existence_or_evidence() {
+    let c = cell();
+    let no_settle = policy(&["cognate_action", "evidence_mutation"]);
+    // An operation nobody decided, and an allowed one with no evidence yet: both are the gate's refusal,
+    // so the caller cannot tell them apart from each other or from a decided, evidenced operation.
+    allow(&c, "op-no-evidence");
+    for op in ["op-never-decided", "op-no-evidence"] {
+        let refused = with(&c, &no_settle, SettlementCriteria::default(), |s| {
+            s.settle(op, &svc())
+        });
+        assert!(
+            matches!(&refused, Err(CepAuthorityError::Evidence(m)) if m.contains("may not use settlement_declaration")),
+            "{op}: {refused:?}"
+        );
+    }
+    // The authorized caller still gets the specific answers.
+    let ghost = settle(&c, "op-never-decided");
+    assert!(
+        matches!(ghost, Err(CepAuthorityError::Evidence(m)) if m.contains("no committed allow decision"))
+    );
+    let none = settle(&c, "op-no-evidence");
+    assert!(
+        matches!(none, Err(CepAuthorityError::Evidence(m)) if m.contains("no evidence has been submitted"))
+    );
 }
 
 #[test]
@@ -640,8 +724,7 @@ fn cep_errors(repo: &str, profile: &str, envelope: &Value) -> Vec<String> {
 
 #[test]
 fn cep_validators_accept_the_evidence_packet_and_every_settlement_status() {
-    let Ok(repo) = std::env::var("CEP_REPO") else {
-        eprintln!("CEP_REPO not set: skipping profile conformance");
+    let Some(repo) = cep_repo() else {
         return;
     };
     let c = cell();

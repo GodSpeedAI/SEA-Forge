@@ -1,0 +1,13 @@
+{
+  "contract": "fde.case-record-append@2",
+  "kind": "gate.assessed",
+  "payload": {
+    "gate": "allocate_authority",
+    "state": "not_applicable",
+    "evidence_refs": [],
+    "rationale": "single-operator host",
+    "assessor": "human:operator",
+    "approval_ref": "approval:appr-0042"
+  },
+  "idempotency_key": "operator/rec-0106"
+}

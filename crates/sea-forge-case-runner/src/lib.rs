@@ -2,6 +2,7 @@
 
 pub mod case_ops;
 pub mod cell_episode;
+pub mod promotion;
 
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::{errors::ForgeError, ids, types::*, RECORD_VERSION};
@@ -10,8 +11,7 @@ use sea_forge_planner::case_engine::{next_case_actions, replay_case, CaseAction}
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Synchronous case lifecycle operations shared by the CLI and server.
@@ -36,6 +36,26 @@ impl CaseRunner {
         item_id: Option<&str>,
         mut payload: serde_json::Value,
     ) -> Result<(), ForgeError> {
+        // THE guard decides the event before the ledger commit below (the
+        // lock is held through both, so nothing is written on a refusal).
+        let case_dir = path.parent();
+        let _lock = match case_dir {
+            Some(dir) => Some(
+                case_ops::case_guard::CaseLock::acquire(dir)
+                    .map_err(case_ops::field_guard::Refusal::into_error)?,
+            ),
+            None => None,
+        };
+        if let Some(dir) = case_dir {
+            case_ops::case_guard::check(
+                dir,
+                &case_ops::case_guard::Batch::of_events(&[(
+                    kind.clone(),
+                    item_id.map(str::to_owned),
+                )]),
+            )
+            .map_err(case_ops::field_guard::Refusal::into_error)?;
+        }
         // Additive persisted ordinals (spec §17.2 T13.2): each dispatch/
         // activation and settlement gets a 1-based monotonic ordinal derived
         // from prior persisted events. Additive only — old readers ignore it.
@@ -81,6 +101,8 @@ impl CaseRunner {
             + 1
     }
 
+    /// Commit and append one event: the ledger entry, then the guard's commit
+    /// of the event line (the caller holds the case lock across both).
     pub fn commit_event(
         path: &Path,
         stream: &LedgerStream,
@@ -88,15 +110,12 @@ impl CaseRunner {
         event: TraceEvent,
     ) -> Result<(), ForgeError> {
         stream.commit_typed("case_event", vec![], &event, vec![])?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|error| ForgeError::io("open case events", error))?;
-        serde_json::to_writer(&mut file, &event)?;
-        file.write_all(b"\n")
-            .and_then(|_| file.flush())
-            .map_err(|error| ForgeError::io("append case event", error))?;
+        let case_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        case_ops::case_guard::commit(
+            case_dir,
+            case_ops::case_guard::Batch::new().with(case_ops::case_guard::Op::Event(event.clone())),
+        )
+        .map_err(case_ops::field_guard::Refusal::into_error)?;
         events.push(event);
         Ok(())
     }
@@ -240,13 +259,9 @@ fn run_stage_episode(
         .first()
         .ok_or_else(|| ForgeError::Input("stage episode missing operation".into()))?
         .clone();
-    let workspace = root
-        .join("cases")
-        .join(case_id)
-        .join("runs")
-        .join(run_id)
-        .join("workspace");
-    let run_dir = workspace.parent().unwrap().to_path_buf();
+    // The case dir is pure: sandbox workspace and outputs live outside it.
+    let run_dir = root.join(".run-workspaces").join(case_id).join(run_id);
+    let workspace = run_dir.join("workspace");
     let artifacts = run_dir.join("artifacts");
     // AUTH-01: created below, inside the allow branch. A denied stage must
     // leave nothing behind on the filesystem.
@@ -550,10 +565,18 @@ pub fn run_stage_case(
     })
 }
 
+/// Write a JSON file. A file inside a case directory is committed through THE
+/// guard (`case_guard::commit_file`): admitted on the whole case, then written.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ForgeError> {
+    let value = serde_json::to_value(value)?;
+    if case_ops::case_guard::commit_file(path, &value)
+        .map_err(case_ops::field_guard::Refusal::into_error)?
+    {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec_pretty(&value)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| ForgeError::io("create JSON parent", error))?;
     }
-    fs::write(path, serde_json::to_vec_pretty(value)?)
-        .map_err(|error| ForgeError::io("write JSON", error))
+    fs::write(path, bytes).map_err(|error| ForgeError::io("write JSON", error))
 }

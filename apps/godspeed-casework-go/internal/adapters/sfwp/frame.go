@@ -112,6 +112,7 @@ var mutationVerbs = map[string]bool{
 	"approval_decide":     true,
 	"case_add_item":       true,
 	"case_reopen":         true,
+	"case_record_append":  true,
 	"case_terminate":      true,
 	"case_advance":        true,
 	"item_execute":        true,
@@ -149,11 +150,31 @@ func NewSystemHello(client string) *Request {
 // NewSystemDescribe asks for the method catalog with interaction classes.
 func NewSystemDescribe() *Request { return newRequest("system_describe") }
 
-// NewRequestGetStatus recovers the outcome of a prior correlated request.
-func NewRequestGetStatus(requestID string) *Request {
+// NewRequestGetStatus recovers the outcome of a prior correlated request. It is a protected verb:
+// only the identity that submitted the request (the same actor, and the same on_behalf_of when it
+// was delegated) can read its record, so the governance of the original request must be repeated.
+func NewRequestGetStatus(requestID string, g Governance) *Request {
 	r := newRequest("request_get_status")
 	r.body["request_id"] = requestID
+	g.apply(r.body)
 	return r
+}
+
+// governanceOfRequest recovers the governance block a built request carries.
+func governanceOfRequest(r *Request) Governance {
+	var g Governance
+	if actor, ok := r.body["actor"].(map[string]any); ok {
+		g.Actor = Actor{ActorID: stringField(actor, "actor_id"), Role: stringField(actor, "role")}
+	}
+	if behalf, ok := r.body["on_behalf_of"].(map[string]any); ok {
+		g.OnBehalfOf = &Actor{ActorID: stringField(behalf, "actor_id"), Role: stringField(behalf, "role")}
+	}
+	return g
+}
+
+func stringField(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
 }
 
 // NewReadinessGet asks for the authority's readiness projection.
@@ -365,6 +386,30 @@ func NewCaseReopen(caseID, reason, policy, requestID string, g Governance) (*Req
 	return r, nil
 }
 
+// NewCaseRecordAppend appends one Field Case record (WP-14; contract
+// contracts/fde/case-record-append.v1.json). kind and payload are the contract request; the
+// server validates them against its schema registry, so this builder does not reshape them.
+// Both the idempotency key (contract-level replay) and the request_id (transport-level recovery)
+// are required: the verb is a durable mutation.
+func NewCaseRecordAppend(caseID, kind string, payload map[string]any, idempotencyKey, requestID string, g Governance) (*Request, error) {
+	if requestID == "" {
+		return nil, apperr.New(apperr.KindInvalid, "", "case_record_append",
+			"a durable case record append requires a non-empty request_id before it can be sent")
+	}
+	if idempotencyKey == "" {
+		return nil, apperr.New(apperr.KindInvalid, "", "case_record_append",
+			"a case record append requires a non-empty idempotency_key")
+	}
+	r := newRequest("case_record_append")
+	r.body["case_id"] = caseID
+	r.body["kind"] = kind
+	r.body["payload"] = payload
+	r.body["idempotency_key"] = idempotencyKey
+	r.body["request_id"] = requestID
+	g.apply(r.body)
+	return r, nil
+}
+
 // NewCaseTerminate terminates a case with a mandatory recorded reason.
 func NewCaseTerminate(caseID, reason, policy, requestID string, g Governance) (*Request, error) {
 	if requestID == "" {
@@ -415,6 +460,89 @@ func NewItemExecute(caseID, itemID, policy string, timeoutSec int, requestID str
 	}
 	if timeoutSec > 0 {
 		r.body["timeout"] = timeoutSec
+	}
+	r.body["request_id"] = requestID
+	g.apply(r.body)
+	return r, nil
+}
+
+// EpisodeRef names a Field Case episode by key (contracts/fde execution-episode-ref.v1). The
+// server resolves the case, the freeze and the frozen kind from its ledger; this tag is checked
+// against them, never trusted.
+type EpisodeRef struct {
+	CaseID     string
+	PlanItemID string
+	N          int
+	// Kind is "evaluated" or "exploratory".
+	Kind string
+}
+
+func (e EpisodeRef) body() map[string]any {
+	return map[string]any{"case_id": e.CaseID, "plan_item_id": e.PlanItemID, "n": e.N, "kind": e.Kind}
+}
+
+// TransitionItem is one item a Field Case case_advance skips or completes without executing
+// anything ("skip" or "complete"; transition_only is always true on the wire).
+type TransitionItem struct {
+	ItemID     string
+	Transition string
+}
+
+// NewCaseAdvanceEpisode is NewCaseAdvance for a Field Case: it executes only the episode's plan
+// item. Without an episode (nil) it must name transition items.
+func NewCaseAdvanceEpisode(caseID string, episode *EpisodeRef, transitions []TransitionItem, policy string, timeoutSec int, requestID string, g Governance) (*Request, error) {
+	r, err := NewCaseAdvance(caseID, policy, timeoutSec, requestID, g)
+	if err != nil {
+		return nil, err
+	}
+	if episode != nil {
+		r.body["episode_ref"] = episode.body()
+	}
+	if len(transitions) > 0 {
+		items := make([]map[string]any, 0, len(transitions))
+		for _, t := range transitions {
+			items = append(items, map[string]any{"item_id": t.ItemID, "transition": t.Transition, "transition_only": true})
+		}
+		r.body["transition_items"] = items
+	}
+	return r, nil
+}
+
+// NewItemExecuteEpisode is NewItemExecute for a Field Case episode.
+func NewItemExecuteEpisode(caseID, itemID string, episode EpisodeRef, policy string, timeoutSec int, requestID string, g Governance) (*Request, error) {
+	r, err := NewItemExecute(caseID, itemID, policy, timeoutSec, requestID, g)
+	if err != nil {
+		return nil, err
+	}
+	r.body["episode_ref"] = episode.body()
+	return r, nil
+}
+
+// NewDelegate builds an agent_run.delegate request. case_id is required since WP-21: the server
+// resolves the case template from it. episode and assignmentID are set together for a Field Case
+// (assignmentID is assign:<case_id>:<plan_item_id>:<n>:<k>); both may be empty for any other case.
+func NewDelegate(caseID, endpoint, instruction string, maxTurns int, episode *EpisodeRef, assignmentID, policy, requestID string, g Governance) (*Request, error) {
+	if caseID == "" {
+		return nil, apperr.New(apperr.KindInvalid, "", "delegate",
+			"a delegation requires a case_id: the server resolves the case from it")
+	}
+	if requestID == "" {
+		return nil, apperr.New(apperr.KindInvalid, "", "delegate",
+			"a durable delegation requires a non-empty request_id before it can be sent")
+	}
+	r := newRequest("delegate")
+	r.body["case_id"] = caseID
+	r.body["endpoint"] = endpoint
+	r.body["instruction"] = instruction
+	r.body["max_turns"] = maxTurns
+	if episode != nil {
+		r.body["episode_ref"] = episode.body()
+	}
+	if assignmentID != "" {
+		r.body["assignment_id"] = assignmentID
+	}
+	if policy != "" {
+		r.body["policy"] = policy
 	}
 	r.body["request_id"] = requestID
 	g.apply(r.body)

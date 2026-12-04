@@ -222,7 +222,7 @@ fn run_plan_inner(
         for instance in 1..=item.max_instances {
             let mut has_approval_gate = false;
             let run_id = ids::run_id()?;
-            let workspace = runs_dir.join(&run_id).join("workspace");
+            let workspace = root.join(".run-workspaces").join(&case_id).join(&run_id);
             let artifacts = runs_dir.join(&run_id).join("artifacts");
             let env_spec = crate::pipeline::load_item_environment(&root, item)?;
             let evaluator = crate::pipeline::resolve_item_evaluator(item, env_spec.as_ref())?;
@@ -397,6 +397,8 @@ fn run_plan_inner(
     };
     write_json(&case_dir.join("case.json"), &case)?;
     write_json(&case_dir.join("plan.json"), &plan)?;
+    // A Field Case opens with its document (revision 1, every SOP 4.2 field
+    // `unknown`): the guard derives it from the ledger in the plan's commit.
     let mut events = vec![];
     append_event(
         &case_events,
@@ -568,7 +570,7 @@ fn run_plan_inner(
                             })?
                     };
                     let run_dir = runs_dir.join(&run_id);
-                    let workspace = run_dir.join("workspace");
+                    let workspace = root.join(".run-workspaces").join(&case_id).join(&run_id);
                     let artifacts = run_dir.join("artifacts");
                     fs::create_dir_all(&workspace)
                         .and_then(|_| fs::create_dir_all(&artifacts))
@@ -604,6 +606,7 @@ fn run_plan_inner(
                             &root,
                             json!({
                                 "verb": "delegate",
+                                "case_id": case_id,
                                 // Server request admission (2026-08-31) refuses
                                 // protected durable mutations without a
                                 // request_id; a deterministic one keyed on the
@@ -791,10 +794,20 @@ fn run_plan_inner(
                             // process tree whose lifecycle was contained.
                             lifecycle_containment: LifecycleContainment::NoProcess,
                         });
-                        fs::write(artifacts.join("stdout.txt"), b"")
-                            .map_err(|error| ForgeError::io("write stdout", error))?;
-                        fs::write(artifacts.join("stderr.txt"), b"")
-                            .map_err(|error| ForgeError::io("write stderr", error))?;
+                        for name in ["stdout.txt", "stderr.txt"] {
+                            sea_forge_case_runner::case_ops::case_guard::commit(
+                                &case_dir,
+                                sea_forge_case_runner::case_ops::case_guard::Batch::new().with(
+                                    sea_forge_case_runner::case_ops::case_guard::Op::RunFile {
+                                        rel: format!("{run_id}/artifacts/{name}"),
+                                        bytes: Vec::new(),
+                                    },
+                                ),
+                            )
+                            .map_err(
+                                sea_forge_case_runner::case_ops::field_guard::Refusal::into_error,
+                            )?;
+                        }
                     }
                     let settlement = sea_forge_settlement::settle(
                         &SettlementClaim {

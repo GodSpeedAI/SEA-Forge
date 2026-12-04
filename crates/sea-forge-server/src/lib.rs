@@ -160,6 +160,8 @@ pub mod delegation_audit;
 // Exposure state is a fold over a cell ledger stream; it lives with the
 // ledger so every component that exports cell data can consult it.
 pub use sea_forge_ledger::exposure;
+#[cfg(all(test, unix))]
+mod admission_crash_tests;
 pub mod governed_execution_boundary;
 pub mod governed_settlement_return;
 pub mod governed_work_ingress;
@@ -170,6 +172,7 @@ mod mcp_protocol;
 mod pipe_edge;
 pub mod postgres;
 mod realitytrace_source;
+mod request_admission_claim;
 pub mod sfwp;
 mod supervisor;
 pub mod swe_seed_reconciliation;
@@ -177,7 +180,7 @@ mod transcript_seal;
 pub mod workload_connection;
 mod world_pin;
 
-pub use config::{resolve_cell_root, resolve_socket_override, ServerConfig};
+pub use config::{resolve_cell_root, resolve_socket_override, AuthorityProfile, ServerConfig};
 
 /// A running case submitted to the server.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -503,6 +506,16 @@ impl ServerState {
                 error_class: Some(crate::config::SOCKET_GID_RELOAD_REQUIRES_RESTART),
                 message: "server.yaml changes socket_gid, which is applied when the socket is \
                           published; restart the server to apply it. The previous configuration \
+                          stays active."
+                    .to_string(),
+            });
+        }
+
+        if crate::config::reload_changes_authority_profile(&self.config(), &next) {
+            return Err(ReloadError {
+                error_class: Some(crate::config::AUTHORITY_PROFILE_RELOAD_REQUIRES_RESTART),
+                message: "server.yaml changes authority_profile, which is fixed for the cell's \
+                          lifetime; restart the server to apply it. The previous configuration \
                           stays active."
                     .to_string(),
             });
@@ -908,6 +921,8 @@ pub enum Request {
         envelope: serde_json::Value,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Resolve a Cognate escalation (migration Stage 7). `resolution` is `approved` or `rejected`;
     /// policy decides whether the verified actor may. `request_id` makes the resolution replayable.
@@ -916,23 +931,62 @@ pub enum Request {
         resolution: String,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Every Cognate escalation that can be approved and where it stands. Read-only.
     AuthorityApprovals,
     /// Every allowed world transition, read back from the ledger. Read-only (Stage 10).
     AuthorityTransitions,
+    /// Promote a candidate world through the approval-gated `semantic_change` transition and record
+    /// the pin (WP-18). `proposal` and `matrix` are RealityTrace's revision proposal and regression
+    /// matrix; `envelope` is the CEP `authority_request` naming the approval. The approval must be
+    /// bound to the proposal digest (`claims.proposal_digest`).
+    AuthorityPromote {
+        proposal: serde_json::Value,
+        matrix: serde_json::Value,
+        envelope: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Re-pin the cell to a world it was pinned to before, through the same gated transition (WP-18).
+    AuthorityRepin {
+        to_world_ref: String,
+        reason: String,
+        envelope: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// The current pin, its history and the retained refused attempts. Read-only (WP-18).
+    AuthorityPin,
     /// Submit a RealityTrace-derived CEP `evidence_packet` for an operation SEA-Forge allowed (Stage 8).
     /// Records evidence; settles nothing.
     AuthorityEvidence {
         envelope: serde_json::Value,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Settle an operation from the evidence committed for it, against the criteria bound at decision time.
     AuthoritySettle {
         operation_id: String,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Settle through the same authority and return only a committed receipt projection.
+    AuthoritySettleReceipt {
+        operation_id: String,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     /// Record the closure of an obligation's window: SEA-Forge reads RealityTrace's ledger head (C) itself
     /// and stamps the closure with its own clock (Horizon HORIZON-001 1.1.0, REQ-NAV-012).
@@ -943,6 +997,8 @@ pub enum Request {
         verification_observation_ids: Vec<String>,
         #[serde(default)]
         request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
     },
     AgentList,
     AgentProbe {
@@ -962,6 +1018,15 @@ pub enum Request {
         request_id: Option<String>,
     },
     Delegate {
+        /// The case the delegation belongs to (required since WP-21: the server
+        /// resolves the case template from it, never from a tag).
+        case_id: String,
+        /// Field Case: the episode this delegation executes (README §7).
+        #[serde(default)]
+        episode_ref: serde_json::Value,
+        /// Field Case: `assign:<case_id>:<plan_item_id>:<n>:<k>`.
+        #[serde(default)]
+        assignment_id: Option<String>,
         endpoint: String,
         instruction: String,
         #[serde(default)]
@@ -1190,6 +1255,40 @@ pub enum Request {
         #[serde(default)]
         preconditions: Option<sfwp::precondition::Precondition>,
     },
+    /// Field Case record append (WP-14, `contracts/fde/case-record-append.v1.json`).
+    /// `kind`, `payload` and `idempotency_key` are the contract request; they
+    /// are validated by the schema registry, so malformed values reach it
+    /// as JSON instead of failing deserialization here. The case is addressed
+    /// by `case_id`, not by the contract body.
+    CaseRecordAppend {
+        case_id: String,
+        #[serde(default)]
+        kind: serde_json::Value,
+        #[serde(default)]
+        payload: serde_json::Value,
+        #[serde(default)]
+        idempotency_key: serde_json::Value,
+        /// The response-dialect marker (`fde.case-record-append@2`); absent
+        /// for a v1 writer. It selects the dialect only (README §6).
+        #[serde(default)]
+        contract: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// `case.field.get` (WP-21 part B, `contracts/fde/continuation.v1.json`): the
+    /// Field Case document of a case and its revision. A read; the actor is
+    /// required.
+    CaseFieldGet {
+        case_id: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// `case.continuation`: the SOP 10.1 read model, computed on every read.
+    CaseContinuation {
+        case_id: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     CaseReopen {
         case_id: String,
         #[serde(default = "default_policy")]
@@ -1213,6 +1312,12 @@ pub enum Request {
     /// (D-3) scopes the same engine to one item.
     CaseAdvance {
         case_id: String,
+        /// Field Case: the episode this advance executes (README §7).
+        #[serde(default)]
+        episode_ref: serde_json::Value,
+        /// Field Case: items to skip or complete without executing anything.
+        #[serde(default)]
+        transition_items: serde_json::Value,
         #[serde(default = "default_policy")]
         policy: String,
         #[serde(default = "default_timeout")]
@@ -1223,6 +1328,9 @@ pub enum Request {
     ItemExecute {
         case_id: String,
         item_id: String,
+        /// Field Case: the episode this execution belongs to (README §7).
+        #[serde(default)]
+        episode_ref: serde_json::Value,
         #[serde(default = "default_policy")]
         policy: String,
         #[serde(default = "default_timeout")]
@@ -1929,9 +2037,22 @@ where
         // Hitting the cap with no terminator means the line was oversized:
         // reject it and close rather than parsing a truncated request.
         if n as u64 == MAX_REQUEST_BYTES && !line.ends_with('\n') {
-            let resp = serde_json::json!({
-                "error": format!("request line exceeds {MAX_REQUEST_BYTES} bytes")
-            });
+            // A v2 `case.record.append` is owed the contract's refusal
+            // (`PAYLOAD_TOO_LARGE`, README §6); every other oversized line, and a
+            // v1 writer, gets the SFWP error frame.
+            let v2_append = line.contains("\"case_record_append\"")
+                && line.contains(sfwp::case_records::V2_MARKER);
+            let resp = if v2_append {
+                serde_json::json!({
+                    "outcome": "refused", "code": "PAYLOAD_TOO_LARGE",
+                    "message": format!("request exceeds {MAX_REQUEST_BYTES} bytes"),
+                })
+            } else {
+                serde_json::json!({
+                    "error": format!("request line exceeds {MAX_REQUEST_BYTES} bytes"),
+                    "error_class": "input_error",
+                })
+            };
             let _ = tx.send(format!("{resp}\n")).await;
             break Ok(());
         }
@@ -2029,8 +2150,11 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::AgentProbe { request_id, .. }
         | Request::AuthorityRequest { request_id, .. }
         | Request::AuthorityApproval { request_id, .. }
+        | Request::AuthorityPromote { request_id, .. }
+        | Request::AuthorityRepin { request_id, .. }
         | Request::AuthorityEvidence { request_id, .. }
         | Request::AuthoritySettle { request_id, .. }
+        | Request::AuthoritySettleReceipt { request_id, .. }
         | Request::AuthorityClosure { request_id, .. }
         | Request::Delegate { request_id, .. }
         | Request::CancelDelegation { request_id, .. }
@@ -2038,6 +2162,7 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::ApprovalDecide { request_id, .. }
         | Request::CaseAddItem { request_id, .. }
         | Request::CaseReopen { request_id, .. }
+        | Request::CaseRecordAppend { request_id, .. }
         | Request::CaseTerminate { request_id, .. }
         | Request::CaseAdvance { request_id, .. }
         | Request::ItemExecute { request_id, .. }
@@ -2068,8 +2193,11 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::AgentProbe { .. }
             | Request::AuthorityRequest { .. }
             | Request::AuthorityApproval { .. }
+            | Request::AuthorityPromote { .. }
+            | Request::AuthorityRepin { .. }
             | Request::AuthorityEvidence { .. }
             | Request::AuthoritySettle { .. }
+            | Request::AuthoritySettleReceipt { .. }
             | Request::AuthorityClosure { .. }
             | Request::Delegate { .. }
             | Request::CancelDelegation { .. }
@@ -2077,6 +2205,7 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::ApprovalDecide { .. }
             | Request::CaseAddItem { .. }
             | Request::CaseReopen { .. }
+            | Request::CaseRecordAppend { .. }
             | Request::CaseTerminate { .. }
             | Request::CaseAdvance { .. }
             | Request::ItemExecute { .. }
@@ -2090,6 +2219,136 @@ fn durable_locator_refusal() -> serde_json::Value {
         "error_class": "durable_locator_required",
         "no_side_effect": true,
     })
+}
+
+/// Re-run current settlement authorization before a STORED settlement outcome
+/// is handed back (correlation replay, or the owner arm of status). Blocking
+/// ledger and policy work, so it runs off the async executor. A denial carries
+/// the gate's own class and nothing is re-executed.
+async fn gate_stored_outcome(
+    state: &Arc<ServerState>,
+    method: &str,
+    outcome: &serde_json::Value,
+    operation_id: Option<String>,
+    actor: &crate::identity::ResolvedActor,
+) -> Result<(), serde_json::Value> {
+    if !matches!(method, "authority.settle" | "authority.closure") {
+        return Ok(());
+    }
+    let config = state.config();
+    let root = state.root.clone();
+    let method = method.to_owned();
+    let outcome = outcome.clone();
+    let caller = sea_forge_core::types::Actor {
+        actor_id: actor.actor_id().to_owned(),
+        role: actor.role().clone(),
+    };
+    tokio::task::spawn_blocking(move || {
+        cep_authority::authorize_stored_outcome(
+            &config,
+            &root,
+            &method,
+            &outcome,
+            operation_id.as_deref(),
+            &caller,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(serde_json::json!({
+            "error": "settlement authorization check failed",
+            "error_class": "cep_authority_internal",
+            "no_side_effect": true,
+        }))
+    })
+}
+
+/// `request.get_status`: the bound owner (still authorized, for settlement
+/// outcomes) or an audit-granted actor learns the stored status.
+async fn request_status(
+    state: &Arc<ServerState>,
+    verified: Option<&crate::identity::ResolvedActor>,
+    request_id: String,
+) -> serde_json::Value {
+    let denied = || serde_json::json!({"error":"request status access cannot be verified", "error_class":"request_status_denied"});
+    // Byte-for-byte what a never-seen id gets (apart from the id supplied).
+    let unknown = |request_id: &str| {
+        serde_json::json!({
+            "request_id": request_id,
+            "status": "unknown",
+        })
+    };
+    let Some(actor) = verified else {
+        return denied();
+    };
+    let lookup = {
+        let root = state.root.clone();
+        let id = request_id.clone();
+        tokio::task::spawn_blocking(move || request_admission_claim::lookup(&root, &id))
+            .await
+            .unwrap_or_else(|_| {
+                Err(sea_forge_core::errors::ForgeError::Internal(
+                    "request status lookup task failed".into(),
+                ))
+            })
+    };
+    let record = state.correlation.get(&request_id);
+    // Without a readable claim nobody can prove ownership: a never-seen id, a record that predates claims,
+    // and an unreadable claim ledger all get the never-seen reply, so none of them is an existence oracle.
+    let claim = match lookup {
+        Ok(Some(claim)) => claim,
+        Ok(None) => return unknown(&request_id),
+        Err(error) => {
+            tracing::warn!("request status: claim unreadable: {error}");
+            return unknown(&request_id);
+        }
+    };
+    let is_owner = request_admission_claim::AdmissionOwner::from_actor(actor) == claim.owner;
+    if !is_owner {
+        let config = state.config();
+        let id = request_id.clone();
+        let granted = {
+            let actor = actor.clone();
+            tokio::task::spawn_blocking(move || {
+                request_admission_claim::authorize_audit(&config, &actor, &id)
+            })
+            .await
+        };
+        if !matches!(granted, Ok(Ok(true))) {
+            // No grant: indistinguishable from an id that never existed.
+            return unknown(&request_id);
+        }
+    }
+    let Some(record) = record
+        .ok()
+        .flatten()
+        .filter(|record| record.payload_hash.as_deref() == Some(claim.payload_hash.as_str()))
+    else {
+        return denied();
+    };
+    if is_owner {
+        if let Some(outcome) = &record.outcome {
+            if let Err(refused) =
+                gate_stored_outcome(state, &record.method, outcome, None, actor).await
+            {
+                return refused;
+            }
+        }
+    }
+    // A stored settlement receipt is never returned by status: it is the
+    // first-call response, and releasing it later would need the integrity
+    // verification and current authorization to be re-run.
+    let withheld = record.method == "authority.settle_receipt";
+    let mut view = serde_json::json!({
+        "request_id": record.request_id,
+        "status": record.status,
+        "method": record.method,
+        "outcome": if withheld { None } else { record.outcome },
+    });
+    if withheld {
+        view["outcome_withheld"] = serde_json::json!(true);
+    }
+    view
 }
 
 /// Run the portions of a protected request that are lawful only after request
@@ -2113,8 +2372,91 @@ async fn dispatch_admitted(
         // waits here until the first has durably bound its payload, then sees
         // `Pending` or a terminal replay instead of starting duplicate work.
         let _correlation_admission = state.correlation_admission.lock().await;
+        let Some(actor) = verified_actor.as_ref() else {
+            return serde_json::json!({"error":"request owner could not be authenticated", "error_class":"idempotency_unverifiable", "no_side_effect":true});
+        };
+        let owner = request_admission_claim::AdmissionOwner::from_actor(actor);
+        // F-24: the claim ledger is opened, verified and fsynced, so it runs on
+        // a blocking thread. The correlation lock stays held across the await,
+        // so claim-before-effect ordering is unchanged.
+        let claim = {
+            let root = state.root.clone();
+            let id = request_id.clone();
+            tokio::task::spawn_blocking(move || request_admission_claim::lookup(&root, &id))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(sea_forge_core::errors::ForgeError::Internal(
+                        "request admission lookup task failed".into(),
+                    ))
+                })
+        };
+        let record = state.correlation.get(&request_id);
+        match (claim, record) {
+            (Ok(None), Ok(None)) => {
+                let claim = request_admission_claim::AdmissionClaim {
+                    request_id: request_id.clone(),
+                    payload_hash: hash.clone(),
+                    owner,
+                };
+                let root = state.root.clone();
+                let recorded = tokio::task::spawn_blocking(move || {
+                    request_admission_claim::record(&root, &claim)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(sea_forge_core::errors::ForgeError::Internal(
+                        "request admission record task failed".into(),
+                    ))
+                });
+                if recorded.is_err() {
+                    return serde_json::json!({"error":"request admission could not be recorded", "error_class":"idempotency_unverifiable"});
+                }
+                #[cfg(all(test, unix))]
+                admission_crash_tests::pause_after_claim();
+            }
+            (Ok(Some(claim)), Ok(Some(record)))
+                if claim.owner == owner
+                    && record.payload_hash.as_deref() == Some(claim.payload_hash.as_str()) => {}
+            (claim, record) => {
+                // Distinct, machine-readable reasons; all fail closed.
+                let reason_code = match (&claim, &record) {
+                    (Ok(Some(_)), Ok(None)) => "orphan_claim",
+                    (Ok(None), Ok(Some(record))) if record.payload_hash.is_some() => {
+                        "legacy_unclaimed"
+                    }
+                    _ => "admission_unverifiable",
+                };
+                return serde_json::json!({"error":"request admission cannot be verified", "error_class":"idempotency_unverifiable", "reason_code": reason_code, "no_side_effect":true});
+            }
+        }
         match state.correlation.check(&request_id, &hash) {
             Ok(crate::sfwp::correlation::DedupeVerdict::Replay(outcome)) => {
+                // A settlement receipt is the first-call response only. A same-id
+                // replay never returns the stored receipt: nothing is re-executed
+                // and nothing is appended.
+                if matches!(request, Request::AuthoritySettleReceipt { .. }) {
+                    return cep_authority::receipt_refusal(
+                        sea_forge_authority::cep::ReceiptRefusal::Replay.code(),
+                        sea_forge_authority::cep::ReceiptRefusal::Replay.message(),
+                        false,
+                    );
+                }
+                // A stored settlement packet is returned only to a caller who
+                // is still authorized to settle. Nothing is re-executed.
+                let (method, operation_id) = match &request {
+                    Request::AuthoritySettle { operation_id, .. } => {
+                        ("authority.settle", Some(operation_id.clone()))
+                    }
+                    Request::AuthorityClosure { operation_id, .. } => {
+                        ("authority.closure", Some(operation_id.clone()))
+                    }
+                    _ => ("", None),
+                };
+                if let Err(denied) =
+                    gate_stored_outcome(&state, method, &outcome, operation_id, actor).await
+                {
+                    return denied;
+                }
                 tracing::info!(
                     request_id,
                     "duplicate request replayed from correlation store"
@@ -2155,13 +2497,19 @@ async fn dispatch_admitted(
                         request_id,
                         "request refused: correlation unwritable: {error}"
                     );
+                    // The claim row is durable but no handler ran: no effect of the
+                    // request happened, yet the id is spent and can never be admitted
+                    // again, so the flag below reports the recorded claim.
                     return serde_json::json!({
                         "error": format!(
                             "the correlation record for `{request_id}` could not be written, so \
                              this request cannot be made idempotent: {error}"
                         ),
                         "error_class": "idempotency_unverifiable",
-                        "no_side_effect": true,
+                        // The claim row is durable: it is the one thing that happened.
+                        "no_side_effect": false,
+                        "reason_code": "request_id_spent",
+                        "new_request_id_required": true,
                     });
                 }
             }
@@ -2176,7 +2524,6 @@ async fn dispatch_admitted(
                          request cannot be shown to be a first attempt: {error}"
                     ),
                     "error_class": "idempotency_unverifiable",
-                    "no_side_effect": true,
                 });
             }
         }
@@ -2473,6 +2820,9 @@ async fn dispatch_bounded(
 /// reuses `is_protected` — the one exhaustive match — so the set of deduped
 /// verbs cannot drift from the set of governed ones.
 fn dedupe_key(request: &Request, raw_line: &str) -> Option<(String, String, String)> {
+    if matches!(request, Request::RequestGetStatus { .. }) {
+        return None;
+    }
     if !crate::identity::is_protected(request) {
         return None;
     }
@@ -2758,6 +3108,65 @@ pub async fn handle_request(request: Request, state: &Arc<ServerState>) -> serde
 /// Those callers get `None` and the behaviour they always had; a socket request
 /// carries the verified actor — id *and* role — through to the records it
 /// produces.
+/// Push the freeze anchors a case owes (WP-14, F5). The push is an external
+/// process bounded by its own timeout and runs OUTSIDE the case lock; only the
+/// receipt append takes the lock, and it re-checks that the entry is still
+/// unpublished. A failed or timed-out push leaves the entry pending for the
+/// next pass; it never changes a case write's response.
+async fn deliver_field_anchors(state: &Arc<ServerState>, case_id: &str) {
+    if sfwp::case_records::configured_publisher().is_none() {
+        return;
+    }
+    let (root, case) = (state.root.clone(), case_id.to_string());
+    let work = {
+        let (r, c) = (root.clone(), case.clone());
+        tokio::task::spawn_blocking(move || sfwp::case_records::anchor_work_for(&r, &c))
+            .await
+            .unwrap_or_default()
+    };
+    for entry in work {
+        let (Some(id), Some(digest)) = (
+            entry["id"].as_str().map(str::to_string),
+            entry["digest"].as_str().map(str::to_string),
+        ) else {
+            continue;
+        };
+        let receipt = tokio::task::spawn_blocking(move || {
+            sfwp::case_records::configured_publisher()
+                .ok_or_else(|| "no anchor publisher configured".to_string())
+                .and_then(|p| {
+                    sfwp::case_records::AnchorPublisher::publish(&p, "freeze", &id, &digest)
+                })
+        })
+        .await;
+        let Ok(Ok(receipt)) = receipt else { continue };
+        let lock = state.acquire_case_lock(case_id).await;
+        let (r, c) = (root.clone(), case.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            sfwp::case_records::record_anchor_receipt_for(&r, &c, &entry, receipt)
+        })
+        .await;
+        drop(lock);
+        state.prune_case_lock(case_id).await;
+    }
+}
+
+/// E §11 "Partial freeze": complete or abandon a case's prepared freezes under
+/// the case lock (F9). The kernel's `recover` interleaved with an append would
+/// race on `seq` and the outbox files, so the server entry point is this one.
+pub async fn recover_field_case(
+    state: &Arc<ServerState>,
+    case_id: &str,
+) -> Result<sfwp::case_records::Recovered, ForgeError> {
+    let lock = state.acquire_case_lock(case_id).await;
+    let (root, case) = (state.root.clone(), case_id.to_string());
+    let out =
+        tokio::task::spawn_blocking(move || sfwp::case_records::recover_for(&root, &case)).await;
+    drop(lock);
+    state.prune_case_lock(case_id).await;
+    out.map_err(|error| ForgeError::io("case recovery task failed", std::io::Error::other(error)))?
+}
+
 pub async fn handle_request_as(
     request: Request,
     state: &Arc<ServerState>,
@@ -2840,26 +3249,34 @@ pub async fn handle_request_as(
         Request::AuthorityRequest {
             envelope,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.request");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::respond(&config, &root, &envelope, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "authority evaluation task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::respond(&config, &root, &envelope, &caller)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "authority evaluation task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 // Never the local-default operator: an authority decision is only issued to a verified peer.
                 None => serde_json::json!({
@@ -2874,27 +3291,35 @@ pub async fn handle_request_as(
             approval_id,
             resolution,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.approval");
             let response = match (verified, resolution.as_str()) {
                 (Some(actor), "approved" | "rejected") => {
-                    let resolver = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    let approve = resolution == "approved";
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::resolve(&config, &root, &approval_id, approve, &resolver)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "approval task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let resolver = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        let approve = resolution == "approved";
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::resolve(&config, &root, &approval_id, approve, &resolver)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "approval task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 (None, _) => serde_json::json!({
                     "error": "authority_approval requires a verified socket identity",
@@ -2917,26 +3342,34 @@ pub async fn handle_request_as(
         Request::AuthorityEvidence {
             envelope,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.evidence");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::submit_evidence(&config, &root, &envelope, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "evidence task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::submit_evidence(&config, &root, &envelope, &caller)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "evidence task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_evidence requires a verified socket identity",
@@ -2954,26 +3387,35 @@ pub async fn handle_request_as(
         Request::AuthoritySettle {
             operation_id,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.settle");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::settle(&config, &root, &operation_id, &caller)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "settlement task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::settle(&config, &root, &operation_id, &caller)
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "settlement task failed",
+                                "error_class": "cep_authority_internal",
+                                "no_side_effect": false,
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_settle requires a verified socket identity",
@@ -2983,38 +3425,93 @@ pub async fn handle_request_as(
             record_outcome(state, request_id.as_deref(), "authority.settle", &response);
             response
         }
+        Request::AuthoritySettleReceipt {
+            operation_id,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "authority.settle_receipt");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::settle_receipt(&config, &root, &operation_id, &caller)
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            // The task may have committed before it failed: never claim no effect.
+                            cep_authority::receipt_refusal(
+                                "cep_authority_internal",
+                                "the settlement receipt could not be issued",
+                                true,
+                            )
+                        })
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "authority_settle_receipt requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "authority.settle_receipt",
+                &response,
+            );
+            response
+        }
         Request::AuthorityClosure {
             operation_id,
             discrimination_observation_id,
             verification_observation_ids,
             request_id,
+            require_hardened,
         } => {
             record_pending(state, request_id.as_deref(), "authority.closure");
             let response = match verified {
                 Some(actor) => {
-                    let caller = sea_forge_core::types::Actor {
-                        actor_id: actor.actor_id().to_string(),
-                        role: verified_role.clone(),
-                    };
                     let config = state.config();
-                    let root = state.root.clone();
-                    tokio::task::spawn_blocking(move || {
-                        cep_authority::closure(
-                            &config,
-                            &root,
-                            &operation_id,
-                            &discrimination_observation_id,
-                            &verification_observation_ids,
-                            &caller,
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "error": "closure task failed",
-                            "error_class": "cep_authority_internal",
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::closure(
+                                &config,
+                                &root,
+                                &operation_id,
+                                &discrimination_observation_id,
+                                &verification_observation_ids,
+                                &caller,
+                            )
                         })
-                    })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "closure task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
                 }
                 None => serde_json::json!({
                     "error": "authority_closure requires a verified socket identity",
@@ -3044,6 +3541,112 @@ pub async fn handle_request_as(
                 .unwrap_or_else(|_| {
                     serde_json::json!({
                         "error": "transition listing task failed",
+                        "error_class": "cep_authority_internal",
+                    })
+                })
+        }
+        Request::AuthorityPromote {
+            proposal,
+            matrix,
+            envelope,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "authority.promote");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::promote(
+                                &config, &root, &proposal, &matrix, &envelope, &caller,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "promotion task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
+                }
+                // A promotion is attributed to a verified peer, never the local-default operator.
+                None => serde_json::json!({
+                    "error": "authority_promote requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(state, request_id.as_deref(), "authority.promote", &response);
+            response
+        }
+        Request::AuthorityRepin {
+            to_world_ref,
+            reason,
+            envelope,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "authority.repin");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::repin(
+                                &config,
+                                &root,
+                                &to_world_ref,
+                                &reason,
+                                &envelope,
+                                &caller,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "re-pin task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "authority_repin requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(state, request_id.as_deref(), "authority.repin", &response);
+            response
+        }
+        Request::AuthorityPin => {
+            let config = state.config();
+            let root = state.root.clone();
+            tokio::task::spawn_blocking(move || cep_authority::pin(&config, &root))
+                .await
+                .unwrap_or_else(|_| {
+                    serde_json::json!({
+                        "error": "pin listing task failed",
                         "error_class": "cep_authority_internal",
                     })
                 })
@@ -3096,6 +3699,9 @@ pub async fn handle_request_as(
             response
         }
         Request::Delegate {
+            case_id: field_case_id,
+            episode_ref,
+            assignment_id,
             endpoint,
             instruction,
             run_id: requested_run_id,
@@ -3109,21 +3715,53 @@ pub async fn handle_request_as(
             request_id,
         } => {
             record_pending(state, request_id.as_deref(), "agent_run.delegate");
-            let response = delegate_inner(
+            let gate = admit_episode(
                 state,
-                &endpoint,
-                &instruction,
-                requested_run_id,
-                model.as_deref(),
-                max_turns,
-                token_budget,
-                criteria,
-                &policy,
-                &entity,
-                &process,
-                verified_role.clone(),
+                sfwp::episode_gate::Verb::Delegate,
+                &field_case_id,
+                None,
+                &episode_ref,
+                &serde_json::Value::Null,
+                assignment_id.as_deref(),
+                GateActor {
+                    actor: actor_id,
+                    gateway: verified
+                        .and_then(|a| a.delegation())
+                        .map(|d| d.gateway_actor_id()),
+                    endpoint: Some(&endpoint),
+                    timeout_s: u64::from(max_turns),
+                },
             )
             .await;
+            // The admission released its lock; the execution starts under a
+            // fresh admission of THE guard (a suspension or a close that landed
+            // since is honoured), never on the admission's word.
+            let gate = match gate {
+                Ok(admission) if admission.field_case => readmit_execution(state, &field_case_id)
+                    .await
+                    .map(|()| admission),
+                other => other,
+            };
+            let response = match gate {
+                Err(refusal) => refusal,
+                Ok(_) => {
+                    delegate_inner(
+                        state,
+                        &endpoint,
+                        &instruction,
+                        requested_run_id,
+                        model.as_deref(),
+                        max_turns,
+                        token_budget,
+                        criteria,
+                        &policy,
+                        &entity,
+                        &process,
+                        verified_role.clone(),
+                    )
+                    .await
+                }
+            };
             record_outcome(
                 state,
                 request_id.as_deref(),
@@ -3217,21 +3855,9 @@ pub async fn handle_request_as(
             serde_json::to_value(sfwp::get_schema(method.as_deref()))
                 .unwrap_or_else(|_| serde_json::json!({"error": "get_schema serialization failed"}))
         }
-        Request::RequestGetStatus { request_id } => match state.correlation.get(&request_id) {
-            Ok(Some(record)) => serde_json::json!({
-                "request_id": record.request_id,
-                "status": record.status,
-                "method": record.method,
-                "outcome": record.outcome,
-            }),
-            Ok(None) => serde_json::json!({
-                "request_id": request_id,
-                "status": "unknown",
-            }),
-            Err(error) => {
-                serde_json::json!({"error": error.to_string(), "error_class": error.class()})
-            }
-        },
+        Request::RequestGetStatus { request_id } => {
+            request_status(state, verified, request_id).await
+        }
         Request::EventsGetRange {
             from_cursor,
             to_cursor,
@@ -3279,8 +3905,7 @@ pub async fn handle_request_as(
             serde_json::to_value(sfwp::case::preflight(&state.root, params))
                 .unwrap_or_else(|_| serde_json::json!({"error": "preflight serialization failed"}))
         }
-        Request::CaseList => serde_json::to_value(sfwp::case_views::list(&state.root))
-            .unwrap_or_else(|_| serde_json::json!({"error": "case list serialization failed"})),
+        Request::CaseList => case_view_response(sfwp::case_views::checked_list(&state.root)),
         Request::CaseGetOverview { case_id } => {
             // The digest must describe exactly the state returned. Hold the
             // case lock (so `case.add_item`, which commits and materializes
@@ -3311,18 +3936,11 @@ pub async fn handle_request_as(
         Request::CaseGetHorizon { case_id } => {
             case_view_response(sfwp::case_views::get_horizon(&state.root, &case_id))
         }
-        Request::RunList { case_id } => {
-            serde_json::to_value(sfwp::run_views::list(&state.root, case_id.as_deref()))
-                .unwrap_or_else(|_| serde_json::json!({"error": "run list serialization failed"}))
-        }
-        Request::RunGet { run_id } => match sfwp::run_views::get(&state.root, &run_id) {
-            Ok(view) => serde_json::to_value(view)
-                .unwrap_or_else(|_| serde_json::json!({"error": "run view serialization failed"})),
-            Err(error) => serde_json::json!({
-                "error": error.message(),
-                "error_class": error.class(),
-            }),
-        },
+        Request::RunList { case_id } => run_view_response(sfwp::run_views::checked_list(
+            &state.root,
+            case_id.as_deref(),
+        )),
+        Request::RunGet { run_id } => run_view_response(sfwp::run_views::get(&state.root, &run_id)),
         Request::AssetList => {
             serde_json::to_value(sfwp::assets::list(&state.root, &state.config().agent))
                 .unwrap_or_else(|_| serde_json::json!({"error": "asset list serialization failed"}))
@@ -3522,6 +4140,81 @@ pub async fn handle_request_as(
             record_outcome(state, request_id.as_deref(), "case.add_item", &response);
             response
         }
+        Request::CaseRecordAppend {
+            case_id,
+            kind,
+            payload,
+            idempotency_key,
+            contract,
+            request_id,
+        } => {
+            record_pending(state, request_id.as_deref(), "case.record.append");
+            // No verified identity means no principal: the shared
+            // `operator_local` fallback is not an identity a settlement or a
+            // freeze can be attributed to (the kernel refuses an empty one).
+            let principal = actor_id.unwrap_or("").to_string();
+            // The delegation chain the gate established: the gateway that
+            // spoke for the end user (if any), then the end user.
+            let chain: Vec<String> = verified
+                .and_then(|actor| actor.delegation())
+                .map(|d| d.gateway_actor_id().to_string())
+                .into_iter()
+                .collect();
+            let role = serde_json::to_value(&verified_role)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_else(|| "operator".to_string());
+            let response = {
+                let case_lock = state.acquire_case_lock(&case_id).await;
+                let root = state.root.clone();
+                let case = case_id.clone();
+                let config = state.config();
+                let result = tokio::task::spawn_blocking(move || {
+                    // The world pin (WP-18) is read inside the case lock, so the
+                    // freeze check and the write see one pin.
+                    let pinned = cep_authority::pinned_world(&config, &root);
+                    sfwp::case_records::run_verb(
+                        &root,
+                        &case,
+                        &principal,
+                        &role,
+                        kind,
+                        payload,
+                        idempotency_key,
+                        chain,
+                        contract,
+                        pinned,
+                    )
+                })
+                .await;
+                drop(case_lock);
+                state.prune_case_lock(&case_id).await;
+                // Owed anchors are pushed with the case lock released.
+                deliver_field_anchors(state, &case_id).await;
+                match result {
+                    Ok(Ok(value)) => value,
+                    Ok(Err(error)) => forge_error_response(&error),
+                    Err(error) => forge_error_response(&ForgeError::Internal(format!(
+                        "case.record.append task panic: {error}"
+                    ))),
+                }
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "case.record.append",
+                &response,
+            );
+            response
+        }
+        Request::CaseFieldGet { case_id, .. } => {
+            let viewer = actor_id.unwrap_or("").to_string();
+            field_case_read(state, case_id, viewer, false).await
+        }
+        Request::CaseContinuation { case_id, .. } => {
+            let viewer = actor_id.unwrap_or("").to_string();
+            field_case_read(state, case_id, viewer, true).await
+        }
         Request::CaseReopen {
             case_id,
             policy,
@@ -3569,42 +4262,103 @@ pub async fn handle_request_as(
         }
         Request::CaseAdvance {
             case_id,
+            episode_ref,
+            transition_items,
             policy,
             timeout,
             request_id,
         } => {
             record_pending(state, request_id.as_deref(), "case.advance");
-            let response = advance_response(
+            let response = match admit_episode(
                 state,
-                actor_id,
-                verified_role,
+                sfwp::episode_gate::Verb::CaseAdvance,
                 &case_id,
                 None,
-                &policy,
-                timeout,
+                &episode_ref,
+                &transition_items,
+                None,
+                GateActor {
+                    actor: actor_id,
+                    gateway: verified
+                        .and_then(|a| a.delegation())
+                        .map(|d| d.gateway_actor_id()),
+                    endpoint: None,
+                    timeout_s: timeout,
+                },
             )
-            .await;
+            .await
+            {
+                Err(refusal) => refusal,
+                Ok(admission) if !admission.transitions.is_empty() => {
+                    transition_only(
+                        state,
+                        actor_id,
+                        verified_role,
+                        &case_id,
+                        admission.transitions,
+                        &policy,
+                        timeout,
+                    )
+                    .await
+                }
+                Ok(_) => {
+                    advance_response(
+                        state,
+                        actor_id,
+                        verified_role,
+                        &case_id,
+                        episode_scope_item(&episode_ref),
+                        &policy,
+                        timeout,
+                    )
+                    .await
+                }
+            };
             record_outcome(state, request_id.as_deref(), "case.advance", &response);
             response
         }
         Request::ItemExecute {
             case_id,
             item_id,
+            episode_ref,
             policy,
             timeout,
             request_id,
         } => {
             record_pending(state, request_id.as_deref(), "item.execute");
-            let response = advance_response(
+            let response = match admit_episode(
                 state,
-                actor_id,
-                verified_role,
+                sfwp::episode_gate::Verb::ItemExecute,
                 &case_id,
                 Some(&item_id),
-                &policy,
-                timeout,
+                &episode_ref,
+                &serde_json::Value::Null,
+                None,
+                GateActor {
+                    actor: actor_id,
+                    gateway: verified
+                        .and_then(|a| a.delegation())
+                        .map(|d| d.gateway_actor_id()),
+                    endpoint: None,
+                    timeout_s: timeout,
+                },
             )
-            .await;
+            .await
+            {
+                Err(refusal) => refusal,
+                Ok(_) => {
+                    advance_response(
+                        state,
+                        actor_id,
+                        verified_role,
+                        &case_id,
+                        Some(&item_id),
+                        &policy,
+                        timeout,
+                    )
+                    .await
+                }
+            };
             record_outcome(state, request_id.as_deref(), "item.execute", &response);
             response
         }
@@ -3617,7 +4371,27 @@ pub async fn handle_request_as(
         } => {
             record_pending(state, request_id.as_deref(), "human_task.complete");
             let actor = actor_id.unwrap_or("operator_local").to_string();
-            let response = match sfwp::case_mutations::human_task_complete(
+            let gate = admit_episode(
+                state,
+                sfwp::episode_gate::Verb::HumanTaskComplete,
+                &case_id,
+                Some(&item_id),
+                &serde_json::Value::Null,
+                &serde_json::Value::Null,
+                None,
+                GateActor {
+                    actor: actor_id,
+                    gateway: verified
+                        .and_then(|a| a.delegation())
+                        .map(|d| d.gateway_actor_id()),
+                    endpoint: None,
+                    timeout_s: 0,
+                },
+            )
+            .await;
+            let response = match gate {
+                Err(refusal) => refusal,
+                Ok(_) => match sfwp::case_mutations::human_task_complete(
                 state,
                 &actor,
                 &case_id,
@@ -3631,6 +4405,7 @@ pub async fn handle_request_as(
                     |_| serde_json::json!({"error": "human_task_complete serialization failed"}),
                 ),
                 Err(error) => forge_error_response(&error),
+                },
             };
             record_outcome(
                 state,
@@ -3664,10 +4439,275 @@ pub async fn handle_request_as(
 /// client can distinguish a refusal (input/policy/SoD) from an internal
 /// failure, matching the rest of the SFWP error vocabulary.
 fn forge_error_response(error: &ForgeError) -> serde_json::Value {
+    // A Field Case rule refused at the write (the execution gate's re-check, or
+    // `case_ops::field_guard` under any writer): answer with the contract's Error.
+    if let ForgeError::Plan {
+        class: "episode_gate_refused",
+        message,
+    } = error
+    {
+        if let Ok(refusal) = serde_json::from_str::<serde_json::Value>(message) {
+            return refusal;
+        }
+    }
     serde_json::json!({
         "error": error.to_string(),
         "error_class": error.class(),
     })
+}
+
+/// Who a gated request is from, as the identity gate established it.
+#[derive(Clone, Copy, Default)]
+struct GateActor<'a> {
+    actor: Option<&'a str>,
+    gateway: Option<&'a str>,
+    endpoint: Option<&'a str>,
+    timeout_s: u64,
+}
+
+/// The execution gate (WP-21, README §7) for one request, under the case's
+/// keyed lock: the check and the records it writes are one critical section.
+/// A Field Case request that is not admitted is answered here, before any run.
+#[allow(clippy::too_many_arguments)]
+async fn admit_episode(
+    state: &Arc<ServerState>,
+    verb: sfwp::episode_gate::Verb,
+    case_id: &str,
+    item_id: Option<&str>,
+    episode_ref: &serde_json::Value,
+    transition_items: &serde_json::Value,
+    assignment_id: Option<&str>,
+    who: GateActor<'_>,
+) -> Result<sfwp::episode_gate::Admission, serde_json::Value> {
+    let lock = state.acquire_case_lock(case_id).await;
+    let root = state.root.clone();
+    let (case, item, assignment) = (
+        case_id.to_string(),
+        item_id.map(str::to_string),
+        assignment_id.map(str::to_string),
+    );
+    let (endpoint, actor, gateway) = (
+        who.endpoint.map(str::to_string),
+        who.actor.map(str::to_string),
+        who.gateway.map(str::to_string),
+    );
+    let timeout_s = who.timeout_s;
+    let (episode_ref, transition_items) = (episode_ref.clone(), transition_items.clone());
+    let result = tokio::task::spawn_blocking(move || {
+        sfwp::episode_gate::admit(
+            &root,
+            &sfwp::episode_gate::GateInput {
+                verb,
+                case_id: &case,
+                item_id: item.as_deref(),
+                episode_ref: &episode_ref,
+                transition_items: &transition_items,
+                assignment_id: assignment.as_deref(),
+                endpoint: endpoint.as_deref(),
+                actor: actor.as_deref(),
+                gateway_actor: gateway.as_deref(),
+                timeout_s,
+            },
+        )
+    })
+    .await;
+    drop(lock);
+    state.prune_case_lock(case_id).await;
+    if matches!(result, Ok(Ok(_))) {
+        admission_pause(&state.root).await;
+    }
+    match result {
+        Ok(outcome) => outcome.map_err(sfwp::episode_gate::AdmissionError::into_response),
+        Err(error) => Err(forge_error_response(&ForgeError::io(
+            "execution gate task failed; the case may have changed",
+            std::io::Error::other(error),
+        ))),
+    }
+}
+
+/// Re-admit an execution at the moment it starts, under the case lock, with
+/// THE guard (`case_guard::admit_write`): the lifecycle is read from the ledger
+/// as it is now. The lock is not held through the run; each write the run makes
+/// is admitted again.
+async fn readmit_execution(
+    state: &Arc<ServerState>,
+    case_id: &str,
+) -> Result<(), serde_json::Value> {
+    let dir = state.root.join("cases").join(case_id);
+    let admitted = tokio::task::spawn_blocking(move || {
+        use sea_forge_case_runner::case_ops::case_guard::{check, Batch, Op};
+        // Execution is admitted as a write of run output (the lifecycle's
+        // rule for work in flight); nothing is written here.
+        check(
+            &dir,
+            &Batch::new().with(Op::RunFile {
+                rel: String::new(),
+                bytes: Vec::new(),
+            }),
+        )
+    })
+    .await;
+    match admitted {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(refusal)) => {
+            let mut value = refusal.to_value();
+            // The admission's own records are already written.
+            value["no_side_effect"] = serde_json::json!(false);
+            Err(value)
+        }
+        Err(error) => Err(serde_json::json!({
+            "outcome": "refused", "code": "STORE_INTEGRITY",
+            "message": format!("execution admission task failed: {error}"),
+            "no_side_effect": false,
+        })),
+    }
+}
+
+/// Test hook (WP-21b review item 2): a cell whose root is registered here parks
+/// after an admission until the test resumes it, so a test can land a
+/// suspension between the admission and the write. Unregistered cells (every
+/// production cell) never wait.
+#[doc(hidden)]
+pub struct AdmissionPause {
+    pub reached: tokio::sync::Notify,
+    pub resume: tokio::sync::Notify,
+}
+
+static ADMISSION_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[doc(hidden)]
+pub fn pause_after_admission(root: &std::path::Path) -> Arc<AdmissionPause> {
+    let pause = Arc::new(AdmissionPause {
+        reached: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    });
+    ADMISSION_PAUSES
+        .lock()
+        .unwrap()
+        .push((root.to_path_buf(), pause.clone()));
+    pause
+}
+
+async fn admission_pause(root: &std::path::Path) {
+    let pause = {
+        let mut all = ADMISSION_PAUSES.lock().unwrap();
+        all.iter()
+            .position(|(r, _)| r == root)
+            .map(|i| all.remove(i).1)
+    };
+    if let Some(p) = pause {
+        p.reached.notify_one();
+        p.resume.notified().await;
+    }
+}
+
+/// The plan item an `episode_ref` names (scopes a Field Case `case_advance`).
+fn episode_scope_item(episode_ref: &serde_json::Value) -> Option<&str> {
+    episode_ref["plan_item_id"].as_str()
+}
+
+/// A transition-only `case_advance` (README §7 R14): each listed item is
+/// skipped or completed by an event; nothing is executed. When that ends the
+/// plan, the engine closes the case (it has nothing left to run).
+async fn transition_only(
+    state: &Arc<ServerState>,
+    actor_id: Option<&str>,
+    verified_role: ActorRole,
+    case_id: &str,
+    transitions: Vec<(String, String)>,
+    policy: &str,
+    timeout: u64,
+) -> serde_json::Value {
+    let actor = actor_id.unwrap_or("operator_local").to_string();
+    let lock = state.acquire_case_lock(case_id).await;
+    let (root, case) = (state.root.clone(), case_id.to_string());
+    let list = transitions.clone();
+    let applied = tokio::task::spawn_blocking(move || {
+        // The check adjacent to the write, under this same lock acquisition: the
+        // admission above released its lock, so a suspension, a close or a
+        // failing gate may have landed since.
+        if let Err(refusal) = sfwp::episode_gate::recheck_transitions(&root, &case, &list) {
+            return Ok::<Result<(), serde_json::Value>, ForgeError>(Err(refusal));
+        }
+        // One transaction: the whole batch is admitted before the first write,
+        // and the case lock is held until the last one.
+        let batch: Vec<(sea_forge_core::types::TraceKind, Option<String>)> = list
+            .iter()
+            .map(|(item, how)| {
+                (
+                    if how == "skip" {
+                        sea_forge_core::types::TraceKind::ItemTerminated
+                    } else {
+                        sea_forge_core::types::TraceKind::ItemCompleted
+                    },
+                    Some(item.clone()),
+                )
+            })
+            .collect();
+        let case_dir = root.join("cases").join(&case);
+        let _lock = match sea_forge_case_runner::case_ops::case_guard::CaseLock::acquire(&case_dir)
+        {
+            Ok(lock) => lock,
+            Err(refusal) => {
+                return Ok::<Result<(), serde_json::Value>, ForgeError>(Err(refusal.to_value()))
+            }
+        };
+        if let Err(refusal) = sea_forge_case_runner::case_ops::case_guard::check(
+            &case_dir,
+            &sea_forge_case_runner::case_ops::case_guard::Batch::of_events(&batch),
+        ) {
+            return Ok::<Result<(), serde_json::Value>, ForgeError>(Err(refusal.to_value()));
+        }
+        for (item, how) in &list {
+            let kind = if how == "skip" {
+                sea_forge_core::types::TraceKind::ItemTerminated
+            } else {
+                sea_forge_core::types::TraceKind::ItemCompleted
+            };
+            sea_forge_case_runner::case_ops::append_case_event(
+                &root,
+                &case,
+                &actor,
+                kind,
+                Some(item),
+                serde_json::json!({"transition_only": true, "transition": how}),
+            )?;
+        }
+        Ok(Ok(()))
+    })
+    .await;
+    drop(lock);
+    state.prune_case_lock(case_id).await;
+    match applied {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(refusal))) => return refusal,
+        Ok(Err(error)) => return forge_error_response(&error),
+        Err(error) => {
+            return forge_error_response(&ForgeError::Internal(format!(
+                "transition task panic: {error}"
+            )))
+        }
+    }
+    // The engine runs nothing for finished items; it closes a finished plan.
+    // (Test hook: parks here, between the transition write and the engine pass.)
+    admission_pause(&state.root).await;
+    let last = transitions.last().map(|(item, _)| item.clone());
+    let mut response = advance_response(
+        state,
+        actor_id,
+        verified_role,
+        case_id,
+        last.as_deref(),
+        policy,
+        timeout,
+    )
+    .await;
+    response["transitions"] = serde_json::json!(transitions
+        .iter()
+        .map(|(i, how)| serde_json::json!({"item_id": i, "transition": how}))
+        .collect::<Vec<_>>());
+    response
 }
 
 /// `case.advance` / `item.execute` handler: acquire one run-semaphore permit
@@ -3711,6 +4751,14 @@ async fn advance_response(
     {
         Ok(result) => serde_json::to_value(result)
             .unwrap_or_else(|_| serde_json::json!({"error": "advance serialization failed"})),
+        // The re-check adjacent to the execution refused (suspended): answer
+        // with the contract's refusal, as the admission would have.
+        Err(ForgeError::Plan {
+            class: "episode_gate_refused",
+            message,
+        }) => serde_json::from_str(&message).unwrap_or_else(
+            |_| serde_json::json!({"error": message, "error_class": "episode_gate_refused"}),
+        ),
         Err(error) => forge_error_response(&error),
     }
 }
@@ -3876,6 +4924,49 @@ impl sfwp::precondition::RecordResolver for PlanRecordResolver<'_> {
 /// first means "you asked for something that isn't here", the second means
 /// "something that should be readable isn't" — an integrity signal. Collapsing
 /// both into a generic error would hide the second inside the first.
+/// `case.field.get` and `case.continuation`: both read under the case lock, so
+/// the document and the ledger they describe are one state (a read also brings
+/// a document left behind by a crash up to its ledger).
+async fn field_case_read(
+    state: &Arc<ServerState>,
+    case_id: String,
+    viewer: String,
+    continuation: bool,
+) -> serde_json::Value {
+    let case_lock = state.acquire_case_lock(&case_id).await;
+    let root = state.root.clone();
+    let config = state.config();
+    let case = case_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        if continuation {
+            let pinned = cep_authority::pinned_world(&config, &root);
+            sfwp::field_continuation::continuation(&root, &case, &viewer, pinned.as_deref())
+        } else {
+            sfwp::field_continuation::field_get(&root, &case)
+        }
+    })
+    .await;
+    drop(case_lock);
+    state.prune_case_lock(&case_id).await;
+    match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => forge_error_response(&error),
+        Err(error) => forge_error_response(&ForgeError::Internal(format!(
+            "case read task panic: {error}"
+        ))),
+    }
+}
+
+fn run_view_response<T: serde::Serialize>(
+    result: Result<T, sfwp::run_views::RunViewError>,
+) -> serde_json::Value {
+    match result {
+        Ok(view) => serde_json::to_value(view)
+            .unwrap_or_else(|_| serde_json::json!({"error": "run view serialization failed"})),
+        Err(error) => serde_json::json!({"error": error.message(), "error_class": error.class()}),
+    }
+}
+
 fn case_view_response<T: serde::Serialize>(
     result: Result<T, sfwp::case_views::CaseViewError>,
 ) -> serde_json::Value {
@@ -4090,6 +5181,8 @@ async fn decide(
     let approval = approval_id.to_string();
     let note_owned = note.map(str::to_owned);
     let actor_for_task = actor.clone();
+    // The resolution is a case write: one critical section under the case lock.
+    let case_lock = state.acquire_case_lock(case_id).await;
     let result = tokio::task::spawn_blocking(move || {
         sea_forge_case_runner::case_ops::resolve_approval(
             &root,
@@ -4103,6 +5196,8 @@ async fn decide(
     })
     .await
     .map_err(|error| ForgeError::Internal(format!("approval resolution task panic: {error}")));
+    drop(case_lock);
+    state.prune_case_lock(case_id).await;
     let response = match result {
         Ok(Ok(resolved)) => {
             let _ = state.permission_broker.resolve(approval_id).await;
@@ -4919,5 +6014,116 @@ mod pipe_transport_tests {
         let first = pipe_edge::create_pipe_server(&name, &security, true).expect("first");
         assert!(pipe_edge::create_pipe_server(&name, &security, true).is_err());
         drop(first);
+    }
+}
+
+#[cfg(test)]
+mod field_recover_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn recover_field_case_waits_for_the_case_lock() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("cases/case-0001")).unwrap();
+        let config = ServerConfig {
+            root: root.path().to_path_buf(),
+            ..ServerConfig::default()
+        };
+        let state = Arc::new(ServerState::new(config).unwrap());
+        let held = state.acquire_case_lock("case-0001").await;
+        let task = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { recover_field_case(&state, "case-0001").await })
+        };
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            while !task.is_finished() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            early.is_err(),
+            "recovery must not run while the case lock is held"
+        );
+        drop(held);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("recovery runs once the lock is free")
+            .unwrap();
+        assert_eq!(out.unwrap(), sea_forge_server_recovered_default());
+    }
+
+    /// Finding 2 (round 2): every case-mutating verb is one critical section under
+    /// the case's keyed lock; while it is held, the verb does not run.
+    #[tokio::test]
+    async fn review2_case_mutating_verbs_wait_for_the_case_lock() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("cases/case-0001")).unwrap();
+        std::fs::write(
+            root.path().join("policy.yaml"),
+            "version: \"0.1\"\nrules: []\n",
+        )
+        .unwrap();
+        let config = ServerConfig {
+            root: root.path().to_path_buf(),
+            ..ServerConfig::default()
+        };
+        let state = Arc::new(ServerState::new(config).unwrap());
+        for verb in ["human_task_complete", "reopen", "terminate"] {
+            let held = state.acquire_case_lock("case-0001").await;
+            let task = {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    match verb {
+                        "human_task_complete" => sfwp::case_mutations::human_task_complete(
+                            &state,
+                            "op",
+                            "case-0001",
+                            "task-a",
+                            "why",
+                            "policy.yaml",
+                        )
+                        .await
+                        .map(|_| ()),
+                        "reopen" => sfwp::case_mutations::reopen(
+                            &state,
+                            "op",
+                            "case-0001",
+                            "policy.yaml",
+                            None,
+                        )
+                        .await
+                        .map(|_| ()),
+                        _ => sfwp::case_mutations::terminate(
+                            &state,
+                            "op",
+                            "case-0001",
+                            "why",
+                            "policy.yaml",
+                        )
+                        .await
+                        .map(|_| ()),
+                    }
+                })
+            };
+            let early = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+                while !task.is_finished() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            assert!(
+                early.is_err(),
+                "{verb} must not run while the case lock is held"
+            );
+            drop(held);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+                .await
+                .unwrap_or_else(|_| panic!("{verb} runs once the lock is free"));
+        }
+    }
+
+    fn sea_forge_server_recovered_default() -> sfwp::case_records::Recovered {
+        sfwp::case_records::Recovered::default()
     }
 }

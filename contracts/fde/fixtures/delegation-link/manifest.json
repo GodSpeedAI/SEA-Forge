@@ -1,0 +1,290 @@
+{
+  "schema": "urn:sea-forge:fde:delegation-link:v1",
+  "valid": [
+    {
+      "file": "link-operator-to-agent.json",
+      "def": "Link"
+    },
+    {
+      "file": "link-agent-to-subagent.json",
+      "def": "Link"
+    },
+    {
+      "file": "run-item-execute-under-request-actor.json",
+      "def": "RunRecord"
+    },
+    {
+      "file": "run-delegated-with-link.json",
+      "def": "RunRecord"
+    },
+    {
+      "file": "settlement-by-independent-verifier.json",
+      "def": "Settlement"
+    },
+    {
+      "file": "settlement-sibling-with-derived-fresh-context.json",
+      "def": "Settlement"
+    },
+    {
+      "file": "error-self-settlement-refused.json",
+      "def": "Error"
+    },
+    {
+      "file": "error-delegation-link-invalid.json",
+      "def": "Error"
+    },
+    {
+      "file": "error-verifier-context-mismatch.json",
+      "def": "Error"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "link-without-delegator.json",
+      "def": "Link",
+      "pointer": "",
+      "contains": "\"delegator\" is a required property"
+    },
+    {
+      "file": "link-without-assignment-id.json",
+      "def": "Link",
+      "pointer": "",
+      "contains": "\"assignment_id\" is a required property"
+    },
+    {
+      "file": "link-without-episode-ref.json",
+      "def": "Link",
+      "pointer": "",
+      "contains": "\"episode_ref\" is a required property"
+    },
+    {
+      "file": "link-without-expires-at.json",
+      "def": "Link",
+      "pointer": "",
+      "contains": "\"expires_at\" is a required property"
+    },
+    {
+      "file": "link-without-gateway-actor.json",
+      "def": "Link",
+      "pointer": "",
+      "contains": "\"gateway_actor\" is a required property"
+    },
+    {
+      "file": "link-assignment-id-four-part.json",
+      "def": "Link",
+      "pointer": "/assignment_id",
+      "contains": "does not match"
+    },
+    {
+      "file": "link-delegator-has-whitespace.json",
+      "def": "Link",
+      "pointer": "/delegator",
+      "contains": "does not match"
+    },
+    {
+      "file": "link-timestamp-not-utc.json",
+      "def": "Link",
+      "pointer": "/issued_at",
+      "contains": "does not match"
+    },
+    {
+      "file": "link-extra-field.json",
+      "def": "Link",
+      "pointer": "",
+      "contains": "Additional properties"
+    },
+    {
+      "file": "link-delegates-list.json",
+      "def": "Link",
+      "pointer": "/delegate",
+      "contains": "is not of type"
+    },
+    {
+      "file": "run-delegated-without-link-id.json",
+      "def": "RunRecord",
+      "pointer": "/link_id",
+      "contains": "is not of type"
+    },
+    {
+      "file": "run-not-delegated-with-link-id.json",
+      "def": "RunRecord",
+      "pointer": "/link_id",
+      "contains": "is not of type"
+    },
+    {
+      "file": "run-role-unknown.json",
+      "def": "RunRecord",
+      "pointer": "/role",
+      "contains": "is not one of"
+    },
+    {
+      "file": "run-verb-unknown.json",
+      "def": "RunRecord",
+      "pointer": "/verb",
+      "contains": "is not one of"
+    },
+    {
+      "file": "run-without-workspace-ref.json",
+      "def": "RunRecord",
+      "pointer": "",
+      "contains": "\"workspace_ref\" is a required property"
+    },
+    {
+      "file": "run-without-actor-key.json",
+      "def": "RunRecord",
+      "pointer": "",
+      "contains": "\"actor\" is a required property"
+    },
+    {
+      "file": "settlement-without-runs.json",
+      "def": "Settlement",
+      "pointer": "",
+      "contains": "\"runs\" is a required property"
+    },
+    {
+      "file": "settlement-without-result.json",
+      "def": "Settlement",
+      "pointer": "",
+      "contains": "\"result\" is a required property"
+    },
+    {
+      "file": "error-self-settlement-without-invariant.json",
+      "def": "Error",
+      "pointer": "",
+      "contains": "\"invariant\" is a required property"
+    },
+    {
+      "file": "error-code-not-in-enum.json",
+      "def": "Error",
+      "pointer": "/code",
+      "contains": "is not one of"
+    },
+    {
+      "file": "error-verifier-context-mismatch-with-invariant.json",
+      "def": "Error",
+      "pointer": "",
+      "contains": "{\"required\":[\"invariant\"]} is not allowed"
+    }
+  ],
+  "semantic_invalid": [
+    {
+      "file": "link-expires-before-issued.json",
+      "def": "Link",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "link-delegator-is-delegate.json",
+      "def": "Link",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "link-delegator-is-delegate-after-case-fold.json",
+      "def": "Link",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "link-assignment-n-differs-from-episode.json",
+      "def": "Link",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "settlement-by-executor.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-by-delegator-of-executor.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-by-root-of-chain.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-by-mid-delegator.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-after-link-expiry-still-refused.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-after-item-execute-only-by-the-settler.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-after-case-advance-only-by-the-settler.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-by-the-principal-a-gateway-acted-for.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-by-the-gateway-actor-itself.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-settler-spelled-with-other-case.json",
+      "def": "Settlement",
+      "code": "SELF_SETTLEMENT_REFUSED"
+    },
+    {
+      "file": "settlement-delegated-run-without-link-record.json",
+      "def": "Settlement",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "settlement-run-without-resolvable-actor.json",
+      "def": "Settlement",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "settlement-link-written-after-the-run-started.json",
+      "def": "Settlement",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "settlement-link-names-another-episode.json",
+      "def": "Settlement",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "settlement-run-names-another-episode.json",
+      "def": "Settlement",
+      "code": "DELEGATION_LINK_INVALID"
+    },
+    {
+      "file": "settlement-sibling-self-asserts-fresh.json",
+      "def": "Settlement",
+      "code": "VERIFIER_CONTEXT_MISMATCH"
+    },
+    {
+      "file": "settlement-sibling-without-derivable-context-settles-s.json",
+      "def": "Settlement",
+      "code": "VERIFIER_CONTEXT_MISMATCH"
+    },
+    {
+      "file": "settlement-verifier-run-in-the-executors-workspace-claims-fresh.json",
+      "def": "Settlement",
+      "code": "VERIFIER_CONTEXT_MISMATCH"
+    }
+  ],
+  "scenarios": [
+    "delegate-then-settle-by-delegator.json",
+    "item-execute-only-then-settle-by-the-executor.json",
+    "independent-verifier-settles.json",
+    "executor-reuses-identity-as-verifier.json",
+    "link-written-before-run-start-is-accepted.json",
+    "delegated-run-without-link.json",
+    "sibling-self-asserted-fresh-is-refused.json"
+  ]
+}

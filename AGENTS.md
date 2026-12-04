@@ -132,6 +132,20 @@ Before declaring completion:
 
 Hard cap for this file: fewer than 150 lines and no more than 32 KiB.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub issues on `GodSpeedAI/SEA-Forge` via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Federated by semantic owner (`GLOSSARY-MAP.md`, `semantic-concordance.md`, `docs/reference/terminology.md`, `docs/decisions/`). See `docs/agents/domain.md`.
+
 <!-- graft:start -->
 ## Graft — repo context graph
 

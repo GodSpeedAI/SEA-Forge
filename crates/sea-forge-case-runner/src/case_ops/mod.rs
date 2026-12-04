@@ -21,7 +21,11 @@ fn noop_notifier(_: &TraceEvent) {}
 
 pub mod advance;
 pub mod authority_views;
+pub mod case_guard;
+pub mod contract;
+pub mod field_guard;
 pub mod mediation;
+mod versioned_store;
 
 use sea_forge_core::{
     errors::ForgeError,
@@ -36,8 +40,7 @@ use sea_forge_core::{
 use sea_forge_ledger::LedgerStream;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 fn paths(
@@ -52,6 +55,100 @@ fn paths(
     )
 }
 
+/// Resolve the immutable data tree for this read, or the legacy case directory
+/// when there is no versioned namespace. Keep this path for every file read in
+/// the same logical operation.
+pub fn case_snapshot_dir(root: &Path, case_id: &str) -> Result<std::path::PathBuf, ForgeError> {
+    versioned_store::open(root, case_id)
+        .map(|selected| selected.unwrap_or_else(|| root.join("cases").join(case_id)))
+        .map_err(|error| ForgeError::Plan {
+            class: "STORE_INTEGRITY",
+            message: format!("read Field Case snapshot: {error}"),
+        })
+}
+
+/// A case view pinned to one selected snapshot, with lazy verified history.
+pub struct CaseSnapshotHistory {
+    selected: std::path::PathBuf,
+    history: Option<versioned_store::History>,
+}
+
+impl CaseSnapshotHistory {
+    pub fn selected(&self) -> &Path {
+        &self.selected
+    }
+
+    /// Verify and advance to the immediate committed predecessor, if any.
+    pub fn previous(&mut self) -> Result<Option<std::path::PathBuf>, ForgeError> {
+        match &mut self.history {
+            Some(history) => history
+                .previous()
+                .map(|path| path.map(Path::to_path_buf))
+                .map_err(history_error),
+            None => Ok(None),
+        }
+    }
+}
+
+fn history_error(error: versioned_store::StoreError) -> ForgeError {
+    ForgeError::Plan {
+        class: "STORE_INTEGRITY",
+        message: format!("read Field Case history: {error}"),
+    }
+}
+
+/// Pin the selected generation once, retaining its predecessor link for later reads.
+pub fn case_snapshot_history(
+    root: &Path,
+    case_id: &str,
+) -> Result<CaseSnapshotHistory, ForgeError> {
+    let history = versioned_store::History::open(root, case_id).map_err(history_error)?;
+    let selected = history.as_ref().map_or_else(
+        || root.join("cases").join(case_id),
+        |history| history.current().to_path_buf(),
+    );
+    Ok(CaseSnapshotHistory { selected, history })
+}
+
+/// Discover logical cases across both storage layouts. A versioned case is
+/// listed even if its selector is corrupt, so the caller can report it.
+pub fn case_ids(root: &Path) -> Result<Vec<String>, ForgeError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    let append = |entry: fs::DirEntry,
+                  ids: &mut Vec<String>,
+                  seen: &mut std::collections::HashSet<String>| {
+        if let Ok(id) = entry.file_name().into_string() {
+            if sea_forge_core::path::valid_id_segment(&id, 128) && seen.insert(id.clone()) {
+                ids.push(id);
+            }
+        }
+    };
+    match fs::read_dir(root.join("cases")) {
+        Ok(entries) => {
+            for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
+                append(entry, &mut ids, &mut seen);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ForgeError::io("read cases directory", error)),
+    }
+    let storage = versioned_store::storage_dir(root).map_err(|error| ForgeError::Plan {
+        class: "STORE_INTEGRITY",
+        message: format!("discover Field Case snapshots: {error}"),
+    })?;
+    if let Some(storage) = storage {
+        let entries = fs::read_dir(storage)
+            .map_err(|error| ForgeError::io("read Field Case storage directory", error))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| ForgeError::io("read Field Case storage entry", error))?;
+            append(entry, &mut ids, &mut seen);
+        }
+    }
+    Ok(ids)
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ForgeError> {
     serde_json::from_slice(
         &fs::read(path).map_err(|error| ForgeError::io("read case state", error))?,
@@ -60,10 +157,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ForgeErro
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), ForgeError> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(value)?)
-        .map_err(|error| ForgeError::io("write case state", error))?;
-    fs::rename(temporary, path).map_err(|error| ForgeError::io("replace case state", error))
+    // THE guard, then the token's write (see `crate::write_json`).
+    crate::write_json(path, value)
 }
 
 pub fn append_case_event(
@@ -95,7 +190,34 @@ pub fn append_case_event_with(
     payload: serde_json::Value,
     notify: CaseEventNotifier<'_>,
 ) -> Result<(), ForgeError> {
+    commit_case_event(root, case_id, actor, kind, item_id, payload, None, notify)
+}
+
+/// A caller's own write to order inside an event append, with its effect.
+type ExtraWrite<'a> = (
+    case_guard::Op,
+    &'a mut dyn FnMut() -> Result<(), ForgeError>,
+);
+
+/// One case event as one guarded commit: the event (and `extra` ops that must
+/// land with it, such as the plan a `PlanMutated` event announces) is decided
+/// before anything is written; `before` (a ledger commit) runs after the
+/// decision and before the write, all under the case lock.
+#[allow(clippy::too_many_arguments)]
+fn commit_case_event(
+    root: &Path,
+    case_id: &str,
+    actor: &str,
+    kind: TraceKind,
+    item_id: Option<&str>,
+    payload: serde_json::Value,
+    extra: Option<ExtraWrite<'_>>,
+    notify: CaseEventNotifier<'_>,
+) -> Result<(), ForgeError> {
     let (_, _, events_path) = paths(root, case_id);
+    let case_dir = root.join("cases").join(case_id);
+    let _lock =
+        case_guard::CaseLock::acquire(&case_dir).map_err(field_guard::Refusal::into_error)?;
     let count = fs::read_to_string(&events_path)
         .map(|value| value.lines().count())
         .unwrap_or(0);
@@ -110,20 +232,23 @@ pub fn append_case_event_with(
         payload,
         cell_id: None,
     };
+    let mut batch = case_guard::Batch::new().with(case_guard::Op::Event(event.clone()));
+    let mut before: Option<&mut dyn FnMut() -> Result<(), ForgeError>> = None;
+    if let Some((op, hook)) = extra {
+        batch.push(op);
+        before = Some(hook);
+    }
+    case_guard::check(&case_dir, &batch).map_err(field_guard::Refusal::into_error)?;
+    if let Some(hook) = before {
+        hook()?;
+    }
     LedgerStream::open(root, format!("case-{case_id}"), actor)?.commit_typed(
         "case_event",
         vec![case_id.into()],
         &event,
         vec![],
     )?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(events_path)
-        .map_err(|error| ForgeError::io("open case events", error))?;
-    serde_json::to_writer(&mut file, &event)?;
-    file.write_all(b"\n")
-        .map_err(|error| ForgeError::io("append case event", error))?;
+    case_guard::commit(&case_dir, batch).map_err(field_guard::Refusal::into_error)?;
     notify(&event);
     Ok(())
 }
@@ -157,6 +282,10 @@ pub fn reopen_with_reason(
     if !sea_forge_core::path::valid_id_segment(case_id, 128) {
         return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
     }
+    // The cross-process case lock, held from the first read to the last write
+    // (the guard inside the append nests under it).
+    let _case_lock = case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
+        .map_err(field_guard::Refusal::into_error)?;
     let (case_path, _, _) = paths(root, case_id);
     let mut case: Case = read_json(&case_path)?;
     if !matches!(case.state, CaseState::Completed | CaseState::Terminated) {
@@ -221,6 +350,10 @@ pub fn terminate_with(
     if !sea_forge_core::path::valid_id_segment(case_id, 128) {
         return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
     }
+    // The cross-process case lock, held from the first read to the last write
+    // (the guard inside the append nests under it).
+    let _case_lock = case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
+        .map_err(field_guard::Refusal::into_error)?;
     let (case_path, _, _) = paths(root, case_id);
     let mut case: Case = read_json(&case_path)?;
     if !matches!(case.state, CaseState::Active | CaseState::AwaitingApproval) {
@@ -274,8 +407,8 @@ pub fn read_case_plan(root: &Path, case_id: &str) -> Result<CasePlan, ForgeError
     if !sea_forge_core::path::valid_id_segment(case_id, 128) {
         return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
     }
-    let (_, plan_path, _) = paths(root, case_id);
-    read_json(&plan_path)
+    let dir = case_snapshot_dir(root, case_id)?;
+    read_json(&dir.join("plan.json"))
 }
 
 /// `plan` with `item` appended, before any validation. This is the value a
@@ -331,26 +464,29 @@ pub fn commit_staged_plan(
 ) -> Result<u8, ForgeError> {
     let (_, plan_path, _) = paths(root, case_id);
     mediation::authorize_read(root, policy, actor, &add_item_action(case_id, item_id))?;
-    let committed = LedgerStream::open(root, format!("case-{case_id}"), actor)?.commit_typed(
-        "case_plan_mutation",
-        vec![case_id.into()],
-        plan,
-        vec![],
-    )?;
-    LedgerStream::open(root, format!("case-{case_id}"), actor)?.materialize_view(
-        &committed,
-        &plan_path,
-        &serde_json::to_vec_pretty(plan)?,
-    )?;
-    append_case_event_with(
+    // The plan and its `PlanMutated` event are ONE commit: the guard decides
+    // both before either is written, and writes the plan file itself.
+    let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
+    let plan_value = serde_json::to_value(plan)?;
+    let mut recorded = None;
+    let mut ledger_commit = || -> Result<(), ForgeError> {
+        recorded =
+            Some(stream.commit_typed("case_plan_mutation", vec![case_id.into()], plan, vec![])?);
+        Ok(())
+    };
+    commit_case_event(
         root,
         case_id,
         actor,
         TraceKind::PlanMutated,
         Some(item_id),
         json!({"operation": "add_task"}),
+        Some((case_guard::Op::Plan(plan_value), &mut ledger_commit)),
         notify,
     )?;
+    if let Some(committed) = recorded {
+        stream.record_written_view(&committed, &plan_path, &serde_json::to_vec_pretty(plan)?)?;
+    }
     Ok(0)
 }
 
@@ -417,6 +553,10 @@ pub fn complete_human_task_with(
     if !sea_forge_core::path::valid_id_segment(case_id, 128) {
         return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
     }
+    // The cross-process case lock, held from the first read to the last write
+    // (the guard inside the append nests under it).
+    let _case_lock = case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
+        .map_err(field_guard::Refusal::into_error)?;
     let (mut case, plan, mut events) = load_case_plan(root, case_id)?;
     let item = plan
         .items
@@ -426,6 +566,19 @@ pub fn complete_human_task_with(
     if item.item_kind != ItemKind::HumanTask {
         return Err(ForgeError::Input("item is not a human task".into()));
     }
+    // One transaction: the whole consequence (the completion, the automatic
+    // milestones it unlocks, the close it reaches) is computed and admitted
+    // before anything is written, so a close refused by R11 leaves no
+    // completion behind and a retry cannot append a second one.
+    let case_dir = root.join("cases").join(case_id);
+    let batch = case_guard::cascade_batch(
+        &case_dir,
+        &plan.items,
+        &events,
+        (TraceKind::HumanTaskCompleted, Some(item_id.to_string())),
+    );
+    case_guard::check(&case_dir, &case_guard::Batch::of_events(&batch))
+        .map_err(field_guard::Refusal::into_error)?;
     mediation::authorize_read(
         root,
         policy,
@@ -459,6 +612,18 @@ pub fn complete_human_task_with(
     loop {
         match sea_forge_planner::case_engine::next_case_actions(&plan.items, &events).as_slice() {
             [sea_forge_planner::case_engine::CaseAction::AchieveMilestone(id)] => {
+                // An automatic milestone is no way around a gate: it is achieved
+                // only on a passing assessment, read now, at the write.
+                if field_guard::is_field_case(&root.join("cases").join(case_id))
+                    && field_guard::gate_item_check(
+                        &root.join("cases").join(case_id),
+                        id,
+                        "complete",
+                    )
+                    .is_err()
+                {
+                    return Ok(5);
+                }
                 append_case_event_with(
                     root,
                     case_id,
@@ -504,15 +669,19 @@ pub fn load_case_plan(
     root: &Path,
     case_id: &str,
 ) -> Result<(Case, CasePlan, Vec<TraceEvent>), ForgeError> {
-    let (case_path, plan_path, events_path) = paths(root, case_id);
-    let events = fs::read_to_string(events_path)
+    let dir = case_snapshot_dir(root, case_id)?;
+    let events = fs::read_to_string(dir.join("case-events.jsonl"))
         .map_err(|error| ForgeError::io("read case events", error))?
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(serde_json::from_str)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| ForgeError::Serialization(error.to_string()))?;
-    Ok((read_json(&case_path)?, read_json(&plan_path)?, events))
+    Ok((
+        read_json(&dir.join("case.json"))?,
+        read_json(&dir.join("plan.json"))?,
+        events,
+    ))
 }
 
 pub fn save_case(root: &Path, case_id: &str, case: &Case) -> Result<(), ForgeError> {

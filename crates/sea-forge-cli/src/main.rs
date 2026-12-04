@@ -296,6 +296,13 @@ enum Command {
         #[arg(long, default_value = "operator_local")]
         actor: String,
     },
+    /// Relay one settlement receipt request to an authenticated Linux service.
+    ReceiptRelay {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        server_uid: u32,
+    },
     /// Governed HTTP agent connectivity (M12).
     Agent {
         #[command(subcommand)]
@@ -953,6 +960,11 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             &actor,
         )
         .map_err(|e| (1, e)),
+        Command::ReceiptRelay { socket, server_uid } => {
+            commands::receipt_relay::run(&socket, server_uid)
+                .map(|_| 0)
+                .map_err(|e| (1, e))
+        }
         Command::Agent { action, root } => match action {
             AgentCommand::List => commands::agent::list(&root).map(|_| 0),
             AgentCommand::Probe {
