@@ -130,7 +130,7 @@ jobs:
       # an honest floor on both legs. Devbox remains for the version checks.
       - name: Build release binaries
         run: |
-          cargo build --release --locked -p sea-forge-cli -p sea-forge-server
+          cargo build --release --locked -p sea-forge-cli -p sea-forge-server -p sea-forge-godspeed
           cargo build --release --locked -p sea-forge-sandbox --bin sea-forge-workload-exec --bin sea-forge-mcp-connect
 
       # The Devbox (Nix) toolchain links the Nix loader and a /nix/store RUNPATH
@@ -143,7 +143,8 @@ jobs:
           set -euo pipefail
           sudo apt-get install -y patchelf >/dev/null
           for b in target/release/sea-forge target/release/sea-forge-server \
-                   target/release/sea-forge-workload-exec target/release/sea-forge-mcp-connect; do
+                   target/release/sea-forge-workload-exec target/release/sea-forge-mcp-connect \
+                   target/release/godspeed; do
             # Target-specific loader (amd64: /lib64/ld-linux-x86-64.so.2,
             # arm64: /lib/ld-linux-aarch64.so.1 — confirmed present on the
             # ubuntu-22.04-arm runner image, matching the Jetson).
@@ -167,7 +168,8 @@ jobs:
           # (they do not fail the loader).
           max_glibc="2.35"
           for b in target/release/sea-forge target/release/sea-forge-server \
-                   target/release/sea-forge-workload-exec target/release/sea-forge-mcp-connect; do
+                   target/release/sea-forge-workload-exec target/release/sea-forge-mcp-connect \
+                   target/release/godspeed; do
             bad=$(readelf -V "$b" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -u | awk -v m="$max_glibc" 'BEGIN{split(m,a,"."); mm=a[1]*100+a[2]} {split($0,r,"_"); v=r[2]; split(v,b,"."); if (b[1]*100+b[2] > mm) print}' || true)
             if [ -n "$bad" ]; then echo "::error::$b requires GLIBC newer than $max_glibc: $bad"; exit 1; fi
           done
@@ -185,7 +187,7 @@ jobs:
           rm -rf "dist-stage"
           mkdir -p "dist-stage/${stage}"
           cp target/release/sea-forge target/release/sea-forge-server target/release/sea-forge-workload-exec \
-             target/release/sea-forge-mcp-connect LICENSE "dist-stage/${stage}/"
+             target/release/sea-forge-mcp-connect target/release/godspeed LICENSE "dist-stage/${stage}/"
           tar -C dist-stage -czf "dist/${stage}.tar.gz" "${stage}"
           rm -rf dist-stage
           ls -l dist
@@ -201,6 +203,9 @@ jobs:
           command -v sea-forge
           test "$(sea-forge --version)" = "sea-forge ${VERSION}"
           echo "install test: sea-forge --version -> $(sea-forge --version)"
+          command -v godspeed
+          test "$(godspeed --version)" = "godspeed ${VERSION}"
+          echo "install test: godspeed --version -> $(godspeed --version)"
           # Deliberate deviation from the brief: sea-forge-server takes no arguments by design
           # (it refuses them with exit 2 and points to SEA_FORGE_ROOT), so --help is refused.
           set +e
@@ -226,6 +231,7 @@ jobs:
           test ! -e /usr/bin/sea-forge-server
           test ! -e /usr/bin/sea-forge-workload-exec
           test ! -e /usr/bin/sea-forge-mcp-connect
+          test ! -e /usr/bin/godspeed
           echo "install test: removed; /usr/bin/sea-forge* gone"
 
       - name: Install test (functional smoke from a re-installed package)
@@ -304,7 +310,7 @@ jobs:
 
       - name: Build arm64 binaries
         run: |
-          devbox run -- cargo build --release --locked --target aarch64-apple-darwin -p sea-forge-cli -p sea-forge-server
+          devbox run -- cargo build --release --locked --target aarch64-apple-darwin -p sea-forge-cli -p sea-forge-server -p sea-forge-godspeed
           devbox run -- cargo build --release --locked --target aarch64-apple-darwin -p sea-forge-sandbox --bin sea-forge-jail-launcher
 
       - name: Build x86_64 binaries (cross)
@@ -314,7 +320,7 @@ jobs:
         run: |
           set -euo pipefail
           devbox run -- rustup target add x86_64-apple-darwin
-          devbox run -- cargo build --release --locked --target x86_64-apple-darwin -p sea-forge-cli -p sea-forge-server
+          devbox run -- cargo build --release --locked --target x86_64-apple-darwin -p sea-forge-cli -p sea-forge-server -p sea-forge-godspeed
           devbox run -- cargo build --release --locked --target x86_64-apple-darwin -p sea-forge-sandbox --bin sea-forge-jail-launcher
 
       # The Devbox (Nix) toolchain links /nix/store/...-libiconv/lib/libiconv.2.dylib;
@@ -326,7 +332,7 @@ jobs:
         run: |
           set -euo pipefail
           for b in target/*-apple-darwin/release/sea-forge target/*-apple-darwin/release/sea-forge-server \
-                   target/*-apple-darwin/release/sea-forge-jail-launcher; do
+                   target/*-apple-darwin/release/sea-forge-jail-launcher target/*-apple-darwin/release/godspeed; do
             changed=0
             for lib in $(otool -L "$b" | tail -n +2 | awk '{print $1}' | grep '^/nix/store/' || true); do
               case "$lib" in
@@ -338,7 +344,7 @@ jobs:
           done
           bad=0
           for b in target/*-apple-darwin/release/sea-forge target/*-apple-darwin/release/sea-forge-server \
-                   target/*-apple-darwin/release/sea-forge-jail-launcher; do
+                   target/*-apple-darwin/release/sea-forge-jail-launcher target/*-apple-darwin/release/godspeed; do
             otool -L "$b"
             if otool -L "$b" | tail -n +2 | grep -F /nix/store; then echo "::error::$b links /nix/store"; bad=1; fi
             if otool -l "$b" | grep -A2 LC_RPATH | grep -F /nix/store; then echo "::error::$b has a /nix/store rpath"; bad=1; fi
@@ -387,9 +393,11 @@ jobs:
           sudo installer -pkg "$pkg" -target /
           test "$(/usr/local/bin/sea-forge --version)" = "sea-forge ${VERSION}"
           echo "install test: /usr/local/bin/sea-forge --version -> $(/usr/local/bin/sea-forge --version)"
+          test "$(/usr/local/bin/godspeed --version)" = "godspeed ${VERSION}"
+          echo "install test: /usr/local/bin/godspeed --version -> $(/usr/local/bin/godspeed --version)"
           otool -s __TEXT __info_plist /usr/local/bin/sea-forge-jail-launcher | grep -q . || { echo "::error::jail launcher lacks its embedded Info.plist"; exit 1; }
           echo "install test: sea-forge-jail-launcher carries an embedded Info.plist"
-          for bin in sea-forge sea-forge-server sea-forge-jail-launcher; do
+          for bin in sea-forge sea-forge-server sea-forge-jail-launcher godspeed; do
             archs=$(lipo -archs "/usr/local/bin/${bin}")
             echo "install test: lipo -archs ${bin} -> ${archs}"
             for want in $EXPECT; do
@@ -434,7 +442,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          sudo rm -f /usr/local/bin/sea-forge /usr/local/bin/sea-forge-server /usr/local/bin/sea-forge-jail-launcher
+          sudo rm -f /usr/local/bin/sea-forge /usr/local/bin/sea-forge-server /usr/local/bin/sea-forge-jail-launcher /usr/local/bin/godspeed
           sudo pkgutil --forget ai.godspeed.sea-forge >/dev/null 2>&1 || true
 
       - name: Record the built commit
@@ -504,7 +512,7 @@ jobs:
 
       - name: Build release binaries
         shell: bash
-        run: cargo build --release --locked -p sea-forge-cli -p sea-forge-server
+        run: cargo build --release --locked -p sea-forge-cli -p sea-forge-server -p sea-forge-godspeed
 
       - name: Package zip and setup.exe
         shell: pwsh
@@ -531,10 +539,13 @@ jobs:
             if (Test-Path $log) { Get-Content $log | Select-Object -Last 40 }
             throw "setup.exe exited $($p.ExitCode)"
           }
-          foreach ($f in 'sea-forge.exe', 'sea-forge-server.exe', 'LICENSE') {
+          foreach ($f in 'sea-forge.exe', 'sea-forge-server.exe', 'godspeed.exe', 'LICENSE') {
             if (-not (Test-Path (Join-Path $app $f))) { throw "missing $f in $app" }
           }
           Write-Host "installed to $app"
+          $godspeedVersion = (& "$app\godspeed.exe" --version) | Out-String
+          if ($LASTEXITCODE -ne 0 -or $godspeedVersion.Trim() -ne "godspeed $($env:VERSION)") { throw "unexpected godspeed --version result: $godspeedVersion" }
+          Write-Host "godspeed --version -> $($godspeedVersion.Trim())"
 
           # Fresh process: rebuild PATH from the registry, not from this shell's environment.
           $check = Join-Path $env:RUNNER_TEMP 'check-path.ps1'

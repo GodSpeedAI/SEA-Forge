@@ -41,7 +41,7 @@ esac
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 # The isolated backend runs sea-forge-workload-exec and the MCP bridge runs
 # sea-forge-mcp-connect; both are found beside the running executable.
-bins="sea-forge sea-forge-server sea-forge-workload-exec sea-forge-mcp-connect"
+bins="sea-forge sea-forge-server sea-forge-workload-exec sea-forge-mcp-connect godspeed"
 for bin in $bins; do
     if [ ! -x "$bindir/$bin" ]; then
         echo "error: missing executable $bindir/$bin" >&2
@@ -108,7 +108,7 @@ Homepage: https://github.com/GodSpeedAI/SEA-Forge
 Description: governed capability-execution kernel (CLI and daemon)
  SEA-Forge evaluates proposed actions against declared policy before execution,
  then records the evidence and settlement of what actually ran. Ships the sea-forge
- command-line tool and the sea-forge-server daemon.
+ command-line tool, the sea-forge-server daemon, and the godspeed operator CLI.
 EOF
 chmod 0644 "$root/DEBIAN/control"
 
