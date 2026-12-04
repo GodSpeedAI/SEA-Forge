@@ -330,6 +330,14 @@ enum LedgerAction {
         #[arg(long)]
         case: String,
     },
+    /// Read-only. List past settlements that were accepted although no criterion was
+    /// evaluated (basis only `authority_allow`, `write_only` or `legacy_unattributed_criteria`).
+    /// Flags history; never rewrites a record.
+    AuditNoCriterion {
+        /// Emit a JSON array instead of text lines.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]

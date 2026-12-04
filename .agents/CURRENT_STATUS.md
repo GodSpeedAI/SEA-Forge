@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 423
+**Status revision:** 424
 
-**Stage:** SFWP: the supervisor test waits for the case.json projection it asserts
+**Stage:** #160: fail closed on no criterion
 
-**Summary:** supervisor_enabled_auto_advances_ready_sandboxed_task_without_a_client waited for case_closed in case-events.jsonl and then read case.json once. case.json is a projection written after the terminal append, so on a loaded runner the read caught the previous state and the assertion saw active instead of completed. The test now polls the projection with a deadline, so the assertion is unchanged and only the moment of the read moves.
+**Summary:** A completed or write-only run whose criteria declare nothing settles Escalated with basis no_criterion and review required; manager and template items declare a criterion; ledger audit-no-criterion lists past blank acceptances; planner warns; run view explains.
 
 **Verified:**
 
-- `cargo test -p sea-forge-server --test sfwp_supervisor`: 7 passed, 0 failed locally.
+- cargo test -p sea-forge-settlement: 23+11+3+5 passed (no_criterion 3 failed pre-fix, 5 pass post-fix)
+- cargo test -p sea-forge-planner: all pass incl. no_criterion_templates; sea-forge-cli --bin ledger 6 pass; sea-forge-server run_views 9 pass, conformance_case_episode 11 pass; clippy -D warnings clean on 5 crates
 
 **Limits:**
 
-- The projection still lags the terminal append, so the guard's documented requirement that `case.json` agree with the log is eventual, not immediate. Recorded for the owner to decide whether the projection write should be reordered before the append.
-- This revision changes test synchronisation only; the product-side guarantee is unchanged.
+- Stages and milestones exempt from the planner warning; stored template files in existing roots are not rewritten; only narrow tests run, not the full server suite
 
-**Next:** T5 (#141) consolidates remote WebAuthn ingress in Horizon and has the gateway client pass `require_hardened` on authority and settlement calls.
+**Next:** S6 flips NO_CRITERION_IS_ERROR to true after a warning release

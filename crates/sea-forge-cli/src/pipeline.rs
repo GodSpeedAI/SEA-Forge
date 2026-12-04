@@ -224,6 +224,9 @@ pub fn run_intent(options: RunOptions) -> Result<RunOutcome, ForgeError> {
             &criteria_map,
             &desired_outcome_resolver,
         )?;
+        for warning in planner::plan_criteria_warnings(&plan)? {
+            eprintln!("warning: {}: {}", warning.class, warning.message);
+        }
         let item = plan
             .items
             .first()

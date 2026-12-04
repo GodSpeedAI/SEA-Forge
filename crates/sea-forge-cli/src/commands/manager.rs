@@ -310,7 +310,11 @@ fn synthesized_proposal(
         entry_criteria: vec![],
         entry_criteria_mode: Default::default(),
         exit_criteria: vec![],
-        settlement_criteria: SettlementCriteria::default(),
+        // Manager proposals are judgments for the owner: saying so is the criterion.
+        settlement_criteria: SettlementCriteria {
+            require_approval: true,
+            ..Default::default()
+        },
         settlement_criteria_ref: None,
         item_kind: ItemKind::AgentTask,
         sandbox_class: None,
