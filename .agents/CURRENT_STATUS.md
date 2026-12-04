@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 424
+**Status revision:** 425
 
-**Stage:** #158: design records committed on the integration branch
+**Stage:** #164: paired runner
 
-**Summary:** The governing design, decision log, spec, ticket map, recon notes and the #159 baselines for verifiable improvement (spec #158) are committed, together with the artifact-native design they amend. Implementation tickets merge onto feat/158-verifiable-improvement.
+**Summary:** Python paired runner (build-tasks, run, regression-draft, score, report) and frozen rules with stub-based unittest coverage
 
 **Verified:**
 
-- Records only; no code changed
+- python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py: 26 passed
 
 **Limits:**
 
-- Baselines: live token measure not run (paid probes); sxr not installed; Cell root not located
+- submit phase not implemented; contract rows read from --tasks-dir copy pending #162 JSON
 
-**Next:** #160 fail-closed settlement and #162 contract freeze are in progress
+**Next:** reconcile with #162 JSON shape; #165
