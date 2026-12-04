@@ -1550,6 +1550,13 @@ pub struct SettlementReceipt {
     pub envelope_id: String,
     /// The digest of the residue the settlement carries (improvement operations only). Absent otherwise.
     pub residue_sha256: Option<String>,
+    /// The criteria digest the settlement was judged against (bound into the allow decision).
+    pub criteria_sha256: String,
+    /// The evidence items the settlement was judged from, in packet order. Empty for an obligation
+    /// settlement, whose evidence is RealityTrace's own ledger.
+    pub evidence_refs: Vec<String>,
+    /// The judge word: `supported`, `contradicted`, `inconsistent` or `unresolved`.
+    pub epistemic_status: String,
 }
 
 /// `world:<name>@sha256:<64 lowercase hex>`.
@@ -1793,6 +1800,25 @@ impl CepAuthorityService<'_> {
             payload_hash: entry.payload_hash.clone(),
             envelope_id: fields.envelope_id,
             residue_sha256: residue_digest_of(packet)?,
+            criteria_sha256: packet
+                .pointer("/extensions/godspeed.settlement_packet/criteria_sha256")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| allowed.criteria_sha256.clone())
+                .unwrap_or_default(),
+            evidence_refs: packet
+                .get("evidence")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.get("evidence_id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect(),
+            epistemic_status: packet
+                .pointer("/extensions/godspeed.settlement_packet/epistemic_status")
+                .and_then(Value::as_str)
+                .unwrap_or("unresolved")
+                .to_string(),
         })
     }
 }
@@ -2402,10 +2428,24 @@ impl CepAuthorityService<'_> {
         let mut settlements = Vec::new();
         let mut any_rejected = false;
         let mut all_settled = true;
+        let mut any_inconsistent = false;
+        let mut any_contradicted = false;
         let mut asked: Vec<String> = match &claims_decide {
             Some(claims) => claims.iter().map(|c| c.claim_id.clone()).collect(),
             None => items.iter().map(|i| i.question.clone()).collect(),
         };
+        // A mandatory question (the default) with no evidence is still judged: it is unresolved, so the
+        // case cannot be accepted on the strength of its other questions. With a contract, its claims are
+        // the questions (see `claims_decide`) and only its mandatory claims decide.
+        if claims_decide.is_none() {
+            for q in &questions {
+                let mandatory = q.get("mandatory").and_then(Value::as_bool).unwrap_or(true);
+                if let (true, Some(id)) = (mandatory, q.get("question_id").and_then(Value::as_str))
+                {
+                    asked.push(id.to_string());
+                }
+            }
+        }
         asked.sort();
         asked.dedup();
         // With a contract only its mandatory claims decide; at least one must exist.
@@ -2447,6 +2487,18 @@ impl CepAuthorityService<'_> {
                         && reliability_rank(&i.reliability).is_some_and(|r| r >= min_rank)
                 })
                 .count() as u32;
+            let epistemic = match (!contradicting.is_empty(), supporting > 0) {
+                (true, true) => {
+                    any_inconsistent |= decisive(question);
+                    "inconsistent"
+                }
+                (true, false) => {
+                    any_contradicted |= decisive(question);
+                    "contradicted"
+                }
+                _ if supporting >= self.criteria.min_supporting => "supported",
+                _ => "unresolved",
+            };
             let (status, missing): (&str, Vec<String>) = if !contradicting.is_empty() {
                 if decisive(question) {
                     any_rejected = true;
@@ -2470,6 +2522,7 @@ impl CepAuthorityService<'_> {
             let mut settlement = json!({
                 "settlement_id": format!("set-{operation_id}-{set_hash}-{}", sha_short(question)),
                 "settlement_status": status,
+                "epistemic_status": epistemic,
                 "transformation_ref": format!("tr-{operation_id}"),
                 "question_ref": question,
                 "evidence_refs": of.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
@@ -2496,6 +2549,15 @@ impl CepAuthorityService<'_> {
         } else {
             "unsettled"
         };
+        let overall_epistemic = if any_inconsistent {
+            "inconsistent"
+        } else if any_contradicted {
+            "contradicted"
+        } else if all_settled {
+            "supported"
+        } else {
+            "unresolved"
+        };
         let final_status = status != "unsettled";
         if require_final && !final_status {
             return Err(CepAuthorityError::Receipt(ReceiptRefusal::NonFinal));
@@ -2504,6 +2566,7 @@ impl CepAuthorityService<'_> {
             "operation_id": operation_id,
             "authority_decision_ref": allowed.decision_envelope_id,
             "criteria_sha256": bound,
+            "epistemic_status": overall_epistemic,
             "overall_status": status,
             "final": final_status,
             "declared_by": caller.actor_id,
