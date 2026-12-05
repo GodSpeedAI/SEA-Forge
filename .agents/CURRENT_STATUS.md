@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 454
+**Status revision:** 455
 
-**Stage:** #183: improve open replays
+**Stage:** #166: pilot support for the loop-1 runner
 
-**Summary:** A retried improve open (same request, any later second) now returns the stored authority decision as a replay with no new ledger entry, instead of failing with ledger_integrity_error idempotency key payload conflict; a different request for the same operation is refused. Cause: AuthorityDecision.decided_at and audit timestamps come from the engine clock, so re-evaluating wrote a different payload under cep:<op>. Fix: CepAuthorityService::decide looks up the committed decision for the operation key before evaluating and replays it when the recorded action equals the request's (request_action extracted from evaluate). First-time decision clock semantics unchanged. Carry forward: v0.6.0 published; #168 refusal landed or landing in #180; REL-01 in .agents/DEBT.md; #182 settle replay; Gauntlet shadow verdicts judged by Claude Haiku.
+**Summary:** paired_runner.py gains a pilot subcommand (baseline arm on the first N tasks not in the contract tasks.md by commit SHA, no contract, evidence in pilot-<UTC date>/pilot.json, ceilings 180x/90x highest per-run spend rounded up to 100k, capped runs counted at the cap), run --arm-max-tokens (stops arm unresolved/arm_token_ceiling before a run that could pass it, recorded in run-config.json), fail-closed usage_unknown instead of a false 0, .claude/settings.json in the default config paths, and scripts/improvement/claude-agent.sh which writes claude -p usage tokens. #166 still needs the pilot to be run for real, the ceilings recorded in the frozen prediction, the freeze, and the A/A and candidate arms.
 
 **Verified:**
 
-- remote rb job 20261205-174107-47f891 (cargo fmt --check; cargo test -p sea-forge-authority -p sea-forge-cli): all test results ok; new open-replay tests red in job 20261205-173846-fa5723 first
+- python3 -m unittest scripts/tests/test_improvement_runner.py: 54 tests OK
 
 **Limits:**
 
-- Postgres/isolation-gated tests NOT_RUN on the worker; sea-forge-server not run
+- No real model run and no real claude call; wrapper tested only with a fake claude; the pilot has not been run
 
-**Next:** Merge the #183 PR when CI is green
+**Next:** Run the pilot on 5 cognate tasks outside the contract's 30, put the ceilings in the prediction, then freeze

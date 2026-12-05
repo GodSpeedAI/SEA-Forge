@@ -379,3 +379,230 @@ class Submit(Base):
             self.assertEqual(body["repository"], os.path.basename(os.path.realpath(rep.tmp.name)))
         finally:
             rep.tmp.cleanup()
+
+
+class Pilot(GitTasks):
+    """#166 pilot: baseline only, no contract, tasks outside the contract's, ceilings from the spend."""
+
+    def pilot_setup(self):
+        rows = self.build()
+        self.tasks_file = os.path.join(self.draft, "tasks.md")
+        # The contract's tasks.md lists the first commit under a different row id: match by SHA.
+        self.excl = os.path.join(self.tmp.name, "contract-tasks.md")
+        write = dict(rows[0], task_id="T009")
+        pr.write_list_file(self.excl, "godspeed-contract-tasks", [write])
+        self.evid = os.path.join(self.tmp.name, "pilot-evid")
+        os.makedirs(os.path.join(self.tmp.name, "scratch-p"), exist_ok=True)
+        return rows
+
+    def pilot(self, *extra, **env):
+        os.environ.update({k: str(v) for k, v in env.items()})
+        return self.invoke("pilot", "--repo", self.repo, "--tasks", self.tasks_file, "--exclude-tasks", self.excl,
+                           "--agent-cmd", self.agent, "--model", "stub-model", "--test-cmd", TEST_CMD,
+                           "--evidence-dir", self.evid, "--scratch", os.path.join(self.tmp.name, "scratch-p"), *extra)
+
+    def body(self):
+        return json.load(open(os.path.join(self.evid, "pilot.json")))
+
+    def test_excludes_by_commit_sha_not_row_id_and_needs_no_contract(self):
+        rows = self.pilot_setup()
+        code, out, _ = self.pilot(STUB_TOKENS=120_000)  # no contract.json in STUB_DIR: show would fail
+        self.assertEqual(code, 0)
+        b = self.body()
+        self.assertEqual([r["commit"] for r in b["runs"]], [rows[1]["commit"]])
+        self.assertEqual(b["runs"][0]["tokens"], 120_000)
+        self.assertEqual(b["max_run_tokens"], 120_000)
+        self.assertIn("pilot.json", out + "pilot.json")
+        self.assertFalse(os.path.exists(os.path.join(self.evid, "observations.jsonl")))
+        self.assertTrue(b["not_an_arm_result"])
+
+    def test_ceilings_round_up_to_next_100k(self):
+        self.pilot_setup()
+        self.assertEqual(self.pilot(STUB_TOKENS=120_000)[0], 0)
+        c = self.body()["ceilings"]
+        self.assertEqual(c["aa"], 21_600_000)          # 180 * 120,000 = 21,600,000
+        self.assertEqual(c["candidate"], 10_800_000)   # 90 * 120,000
+        os.environ["STUB_TOKENS"] = "1001"
+        self.assertEqual(self.pilot()[0], 0)
+        c = self.body()["ceilings"]
+        self.assertEqual(c["aa"], 200_000)             # 180,180 -> 200,000
+        self.assertEqual(c["candidate"], 100_000)      # 90,090 -> 100,000
+
+    def test_run_over_the_cap_counts_at_the_cap(self):
+        self.pilot_setup()
+        self.assertEqual(self.pilot(STUB_TOKENS=200_000)[0], 0)
+        b = self.body()
+        self.assertEqual(b["runs"][0]["status"], "token_ceiling")
+        self.assertEqual(b["runs"][0]["counted_tokens"], pr.MAX_TOKENS)
+        self.assertEqual(b["max_run_tokens"], pr.MAX_TOKENS)
+        self.assertEqual(b["ceilings"]["aa"], 27_000_000)
+
+    def test_time_ceiling_counts_at_the_cap(self):
+        self.pilot_setup()
+        self.assertEqual(self.pilot("--max-seconds", "1", STUB_SLEEP=5, STUB_TOKENS=10)[0], 0)
+        b = self.body()
+        self.assertEqual(b["runs"][0]["status"], "time_ceiling")
+        self.assertEqual(b["max_run_tokens"], pr.MAX_TOKENS)
+
+    def test_count_limits_the_tasks(self):
+        self.pilot_setup()
+        os.environ["STUB_TOKENS"] = "5"
+        pr.write_list_file(self.excl, "godspeed-contract-tasks", [])
+        self.assertEqual(self.pilot("--count", "1")[0], 0)
+        self.assertEqual(len(self.body()["runs"]), 1)
+
+    def test_missing_usage_refuses_ceilings(self):
+        self.pilot_setup()
+        no_usage = os.path.join(self.tmp.name, "noop")
+        put(self.tmp.name, "noop", "#!/bin/sh\nexit 0\n")
+        os.chmod(no_usage, 0o755)
+        self.agent = no_usage
+        code, _, err = self.pilot()
+        self.assertNotEqual(code, 0)
+        b = self.body()
+        self.assertEqual(b["runs"][0]["status"], "usage_unknown")
+        self.assertIsNone(b["runs"][0]["tokens"])
+        self.assertIsNone(b["ceilings"])
+        self.assertIn("usage_unknown", err)
+
+    def test_default_evidence_path_is_a_pilot_folder(self):
+        self.pilot_setup()
+        os.environ["STUB_TOKENS"] = "5"
+        self.evid = None
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = pr.main(["--sea-forge", self.forge, "pilot", "--repo", self.repo, "--tasks", self.tasks_file,
+                            "--exclude-tasks", self.excl, "--agent-cmd", self.agent, "--model", "m",
+                            "--test-cmd", TEST_CMD, "--scratch", os.path.join(self.tmp.name, "scratch-p")])
+        self.assertEqual(code, 0)
+        d = os.path.join(self.repo, ".agents/evidence/improvement")
+        names = os.listdir(d)
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names[0], r"^pilot-\d{4}-\d{2}-\d{2}$")
+
+
+class ArmCeilingAndUsage(GitTasks):
+    def test_arm_ceiling_stops_before_the_run_that_could_exceed_it(self):
+        # per-run cap 150,000 and the arm ceiling 149,999: even the first run could exceed it.
+        (code, _, _), _ = self.start("--arm-max-tokens", "149999", STUB_TOKENS=100)
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        self.assertEqual((out["outcome"], out["basis"]), ("unresolved", "arm_token_ceiling"))
+        self.assertFalse(os.path.exists(os.path.join(self.evid, "observations.jsonl")))
+
+    def test_arm_ceiling_records_n_and_stops_after_spend(self):
+        (code, _, _), _ = self.start("--arm-max-tokens", "150100", "--max-tokens", "1000", STUB_TOKENS=100)
+        # cap 1000: runs allowed while spent + 1000 <= 150100 -> all 4 fit; nothing stops.
+        self.assertEqual(code, 0)
+        self.assertEqual(json.load(open(os.path.join(self.evid, "run-config.json")))["arm_max_tokens"], 150100)
+
+    def test_arm_ceiling_stops_mid_arm_and_is_not_raised(self):
+        (code, _, _), _ = self.start("--arm-max-tokens", "2150", "--max-tokens", "2000", STUB_TOKENS=100)
+        # run1: 0+2000<=2150 ok (spend 100); run2: 100+2000=2100<=2150 ok (200); run3: 2200>2150 stop.
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        self.assertEqual(out["basis"], "arm_token_ceiling")
+        self.assertEqual(len(self.lines()), 2)
+        self.assertEqual(json.load(open(os.path.join(self.evid, "run-config.json")))["arm_max_tokens"], 2150)
+
+    def test_arm_ceiling_off_by_default(self):
+        (code, _, _), _ = self.start()
+        self.assertEqual(code, 0)
+
+    def test_missing_usage_is_an_error_not_zero_tokens(self):
+        noop = os.path.join(self.tmp.name, "noop")
+        put(self.tmp.name, "noop", "#!/bin/sh\nexit 0\n")
+        os.chmod(noop, 0o755)
+        self.agent = noop
+        (code, _, _), _ = self.start()
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        rec = json.loads(self.lines()[0])
+        self.assertEqual(rec["status"], "usage_unknown")
+        self.assertIsNone(rec["tokens"])
+        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        self.assertEqual(out["basis"], "usage_unknown")
+
+    def test_unparsable_usage_is_an_error(self):
+        bad = os.path.join(self.tmp.name, "bad")
+        put(self.tmp.name, "bad", "#!/bin/sh\necho 'not json' > \"$IMPROVEMENT_USAGE_FILE\"\n")
+        os.chmod(bad, 0o755)
+        self.agent = bad
+        (code, _, _), _ = self.start()
+        self.assertEqual(json.loads(self.lines()[0])["status"], "usage_unknown")
+
+    def test_default_config_paths_include_claude_settings(self):
+        self.assertIn(".claude/settings.json", pr.DEFAULT_CONFIG_PATHS)
+        self.assertTrue({".agents", "AGENTS.md", "CLAUDE.md"} <= set(pr.DEFAULT_CONFIG_PATHS))
+
+    def test_claude_settings_copied_only_when_it_exists(self):
+        repo = os.path.join(self.tmp.name, "r2")
+        os.makedirs(os.path.join(repo, ".claude"))
+        sh(repo, "git", "init", "-q", "-b", "main")
+        put(repo, "a.txt", "a")
+        sh(repo, "git", "add", "."); sh(repo, "git", "commit", "-qm", "one")
+        parent = sh(repo, "git", "rev-parse", "HEAD")
+        put(os.path.join(repo, ".claude"), "settings.json", '{"permissions": {"deny": ["X"]}}')
+        sh(repo, "git", "add", "-f", "."); sh(repo, "git", "commit", "-qm", "two")
+        with_cfg = sh(repo, "git", "rev-parse", "HEAD")
+        seen = os.path.join(self.tmp.name, "seen.txt")
+        probe = os.path.join(self.tmp.name, "probe")
+        put(self.tmp.name, "probe", "#!/bin/sh\ncat .claude/settings.json >> \"$SEEN\" 2>/dev/null; echo ---  >> \"$SEEN\"\n"
+            "echo '{\"tokens\": 1}' > \"$IMPROVEMENT_USAGE_FILE\"\n")
+        os.chmod(probe, 0o755)
+        os.environ["SEEN"] = seen
+        scratch = os.path.join(self.tmp.name, "sc")
+        os.makedirs(scratch)
+
+        class A:
+            config_paths = pr.DEFAULT_CONFIG_PATHS
+            agent_cmd, model, max_seconds, max_tokens, test_cmd = probe, "m", 30, 150_000, "true"
+        task = {"task_id": "T1", "parent": parent, "commit": with_cfg, "test_files": "", "package": "."}
+        pr.one_run(A, repo, scratch, task, "base", with_cfg, 1, "do it")
+        pr.one_run(A, repo, scratch, task, "base", parent, 2, "do it")  # parent has no settings: no error
+        text = open(seen).read()
+        self.assertIn('"deny"', text.split("---")[0])
+        self.assertNotIn('"deny"', text.split("---")[1])
+
+
+class ClaudeWrapper(Base):
+    WRAPPER = os.path.join(os.path.dirname(__file__), "..", "improvement", "claude-agent.sh")
+
+    def run_wrapper(self, fake_body, **env):
+        bin_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        put(bin_dir, "claude", fake_body)
+        os.chmod(os.path.join(bin_dir, "claude"), 0o755)
+        self.usage = os.path.join(self.tmp.name, "usage.json")
+        ifile = os.path.join(self.tmp.name, "instr.txt")
+        put(self.tmp.name, "instr.txt", "fix the bug --with-dashes")
+        e = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ["PATH"], "IMPROVEMENT_USAGE_FILE": self.usage,
+             "IMPROVEMENT_INSTRUCTION_FILE": ifile, "IMPROVEMENT_MODEL": "m-1",
+             "ARGS_OUT": os.path.join(self.tmp.name, "args.txt"), **env}
+        return subprocess.run(["bash", self.WRAPPER], cwd=self.tmp.name, env=e, capture_output=True, text=True)
+
+    FAKE = ('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_OUT"\n'
+            'echo \'{"type":"result","usage":{"input_tokens":10,"output_tokens":20,'
+            '"cache_creation_input_tokens":300,"cache_read_input_tokens":4000}}\'\n')
+
+    def test_writes_total_tokens_including_cache(self):
+        p = self.run_wrapper(self.FAKE)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.load(open(self.usage)), {"tokens": 4330})
+
+    def test_passes_model_and_prompt_after_double_dash(self):
+        self.run_wrapper(self.FAKE)
+        args = open(os.path.join(self.tmp.name, "args.txt")).read().splitlines()
+        self.assertEqual(args[args.index("--model") + 1], "m-1")
+        self.assertEqual(args[args.index("--output-format") + 1], "json")
+        self.assertEqual(args[-2:], ["--", "fix the bug --with-dashes"])
+        self.assertIn("-p", args)
+
+    def test_no_usage_in_result_writes_nothing(self):
+        p = self.run_wrapper("#!/bin/sh\necho '{\"type\":\"result\"}'\n")
+        self.assertFalse(os.path.exists(self.usage))
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_claude_failure_writes_nothing(self):
+        p = self.run_wrapper("#!/bin/sh\necho garbage; exit 1\n")
+        self.assertFalse(os.path.exists(self.usage))
+        self.assertNotEqual(p.returncode, 0)

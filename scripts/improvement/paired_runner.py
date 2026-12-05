@@ -32,6 +32,9 @@ MAX_SECONDS = 900
 TASK_COLUMNS = ["task_id", "commit", "parent", "package", "test_files", "instruction_sha256"]
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$")
 EXIT_STOPPED = 3  # stopped with outcome unresolved
+DEFAULT_CONFIG_PATHS = [".agents", "AGENTS.md", "CLAUDE.md", ".claude/settings.json"]
+PILOT_COUNT = 5
+AA_RUNS, CANDIDATE_RUNS, CEILING_STEP = 180, 90, 100_000
 
 
 class Stop(Exception):
@@ -295,7 +298,11 @@ def majority(repeats):
 
 
 def total_tokens(obs, contract_sha):
-    return sum(o.get("tokens", 0) for o in obs if o["contract_sha256"] == contract_sha)
+    return sum(o.get("tokens") or 0 for o in obs if o["contract_sha256"] == contract_sha)
+
+
+def arm_tokens(obs, contract_sha, arm):
+    return sum(o.get("tokens") or 0 for o in obs if o["contract_sha256"] == contract_sha and o["arm"] == arm)
 
 
 def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
@@ -320,12 +327,14 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
         except subprocess.TimeoutExpired:
             status = "time_ceiling"
         seconds = time.monotonic() - t0
-        tokens = 0
+        tokens = None  # unknown is not zero: a missing or unparsable usage file fails closed
         if os.path.exists(usage):
             try:
-                tokens = int(json.load(open(usage)).get("tokens", 0))
-            except (ValueError, json.JSONDecodeError, AttributeError):
-                tokens = 0
+                tokens = int(json.load(open(usage))["tokens"])
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                tokens = None
+        if status == "ok" and tokens is None:
+            status = "usage_unknown"
         if status == "ok" and tokens > a.max_tokens:
             status = "token_ceiling"
         passed, digest = False, None
@@ -369,7 +378,8 @@ def cmd_run(a):
         return stop_run(store, contract_sha, s, store.observations())
     config = {"model": a.model, "agent_cmd": a.agent_cmd, "test_cmd": a.test_cmd,
               "repeats": a.repeats, "arms": dict(arms), "contract_sha256": contract_sha,
-              "max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
+              "max_tokens": a.max_tokens, "max_seconds": a.max_seconds,
+              "arm_max_tokens": a.arm_max_tokens}
     pinned = store.read_json("run-config.json")
     if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats")} != \
             {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats")}:
@@ -395,6 +405,9 @@ def cmd_run(a):
                         continue
                     if a.experiment_max_tokens and total_tokens(obs, contract_sha) >= a.experiment_max_tokens:
                         raise Stop("experiment_token_ceiling")
+                    # Never start a run that could take the arm past its ceiling; never raise it mid-arm.
+                    if a.arm_max_tokens and arm_tokens(obs, contract_sha, arm) + a.max_tokens > a.arm_max_tokens:
+                        raise Stop("arm_token_ceiling", arm=arm, ceiling=a.arm_max_tokens)
                     contract.verify(contract_sha)  # a contract changed mid-run stops the runner
                     rec = one_run(a, repo, scratch, task, arm, commit, repeat, msg)
                     rec.update(key=key, contract_sha256=contract_sha, arm=arm, arm_commit=commit,
@@ -409,6 +422,58 @@ def cmd_run(a):
     except Stop as s:
         return stop_run(store, contract_sha, s, obs)
     print(f"run complete: {len(obs)} observations")
+    return 0
+
+
+# ---- pilot ------------------------------------------------------------------------------------
+
+def round_up_ceiling(n):
+    return -(-n // CEILING_STEP) * CEILING_STEP
+
+
+def cmd_pilot(a):
+    """Baseline arm once per task, before the freeze. Evidence is `pilot-<date>/pilot.json`, a path and a
+    shape that no contract phase reads, so it can never be mistaken for an arm result."""
+    repo = os.path.abspath(a.repo)
+    with open(a.tasks) as f:
+        tasks = parse_list_file(f.read())
+    with open(a.exclude_tasks) as f:
+        excluded = {r["commit"] for r in parse_list_file(f.read())}
+    picked = [t for t in tasks if t["commit"] not in excluded][:a.count]
+    evidence = a.evidence_dir or os.path.join(repo, ".agents/evidence/improvement",
+                                              "pilot-" + time.strftime("%Y-%m-%d", time.gmtime()))
+    os.makedirs(evidence, exist_ok=True)
+    base_commit = git(repo, "rev-parse", a.baseline_commit).stdout.strip()
+    scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-pilot-")
+    runs = []
+    for task in picked:
+        msg = git(repo, "log", "-1", "--format=%B", task["commit"]).stdout
+        rec = one_run(a, repo, scratch, task, "pilot", base_commit, 1, msg)
+        capped = rec["status"] in ("token_ceiling", "time_ceiling")
+        counted = a.max_tokens if capped else rec["tokens"]
+        runs.append({"task_id": task["task_id"], "commit": task["commit"], "status": rec["status"],
+                     "tokens": rec["tokens"], "counted_tokens": counted, "seconds": rec["seconds"]})
+    unknown = [r["task_id"] for r in runs if r["counted_tokens"] is None]
+    top = max((r["counted_tokens"] for r in runs if r["counted_tokens"] is not None), default=None)
+    ceilings = None
+    if runs and not unknown:
+        ceilings = {"aa": round_up_ceiling(AA_RUNS * top), "candidate": round_up_ceiling(CANDIDATE_RUNS * top)}
+    body = {"kind": "pilot", "not_an_arm_result": True, "recorded_at": utc_now(), "model": a.model,
+            "baseline_commit": base_commit, "max_tokens_per_run": a.max_tokens,
+            "max_seconds_per_run": a.max_seconds, "runs": runs, "max_run_tokens": top,
+            "ceilings": ceilings, "ceiling_rule": {"aa_runs": AA_RUNS, "candidate_runs": CANDIDATE_RUNS,
+                                                   "round_up_to": CEILING_STEP},
+            "usage_unknown_tasks": unknown}
+    with open(os.path.join(evidence, "pilot.json"), "w") as f:
+        json.dump(body, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(json.dumps(body, indent=2, sort_keys=True))
+    if not runs:
+        print("pilot: no tasks outside the excluded set", file=sys.stderr)
+        return 2
+    if unknown:
+        print(f"pilot: usage_unknown for {unknown}; ceilings refused", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -600,9 +665,24 @@ def main(argv=None):
     r.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     r.add_argument("--max-seconds", type=int, default=MAX_SECONDS)
     r.add_argument("--experiment-max-tokens", type=int, default=0)
+    r.add_argument("--arm-max-tokens", type=int, default=0,
+                   help="per-arm token ceiling; 0 is off. Checked before each run against the per-run cap")
     r.add_argument("--aa", help="two baseline arm names, A,B: gate the candidate on their noise")
     r.add_argument("--candidate", help="arm name gated by --aa")
-    r.add_argument("--config-paths", nargs="*", default=[".agents", "AGENTS.md", "CLAUDE.md"])
+    r.add_argument("--config-paths", nargs="*", default=DEFAULT_CONFIG_PATHS)
+
+    pl = sub.add_parser("pilot", help="baseline arm once per task, no contract; sets the token ceilings (#166)")
+    common(pl, contract=False)
+    pl.add_argument("--tasks", required=True, help="tasks file from build-tasks")
+    pl.add_argument("--exclude-tasks", required=True, help="the contract's tasks.md; matched by commit SHA")
+    pl.add_argument("--count", type=int, default=PILOT_COUNT)
+    pl.add_argument("--baseline-commit", default="HEAD", help="commit the agent configuration comes from")
+    pl.add_argument("--agent-cmd", required=True)
+    pl.add_argument("--model", required=True)
+    pl.add_argument("--test-cmd", required=True)
+    pl.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
+    pl.add_argument("--max-seconds", type=int, default=MAX_SECONDS)
+    pl.add_argument("--config-paths", nargs="*", default=DEFAULT_CONFIG_PATHS)
 
     d = sub.add_parser("regression-draft")
     common(d)
@@ -634,7 +714,7 @@ def main(argv=None):
 
     a = ap.parse_args(argv)
     a.cli = shlex.split(a.sea_forge)
-    handler = {"build-tasks": cmd_build_tasks, "run": cmd_run, "regression-draft": cmd_regression_draft,
+    handler = {"build-tasks": cmd_build_tasks, "run": cmd_run, "pilot": cmd_pilot, "regression-draft": cmd_regression_draft,
                "score": cmd_score, "report": cmd_report,
                "submit": cmd_submit}[a.phase]
     return handler(a)
