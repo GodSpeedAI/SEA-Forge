@@ -1,17 +1,19 @@
 # Current status
 
-**Status revision:** 447
+**Status revision:** 450
 
-**Stage:** #162 follow-up: unique contract staging directory
+**Stage:** release: 0.6.0 instead of 1.0.0; REL-01 recorded
 
-**Summary:** make_stage_root adds a per-process counter and retries on AlreadyExists; fixes the macOS CI collision (microsecond clock, parallel tests) and a pre-created-name denial
+**Summary:** Release Please bumps minor, not major, for breaking changes before 1.0 (bump-minor-pre-major), so the pending release is 0.6.0. It ships the #160 no-criterion warning that #168 waits on. REL-01 (.agents/DEBT.md, pointer in OBSERVED_DEBT.md): interfaces still break without compatibility shims, which keeps the project below 1.0.
 
 **Verified:**
 
-- rb.sh 20261205-043632-9a79c1: sea-forge-cli --bin sea-forge contract tests x5 at 16 threads: 7 passed each; clippy clean in sea-forge-cli
+- python3 -c 'import json; json.load(open(".github/release-please-config.json"))': valid JSON
+- PR #179 CI: 18 passed, 2 skipped
 
 **Limits:**
 
-- macOS verified by CI only
+- Release Please regenerates #134 only after this merges.
+- No interface deprecation rule is written yet; that closes REL-01.
 
-**Next:** CI green on #177, mark ready
+**Next:** Merge, approve the release PR's held runs, merge the 0.6.0 release, then land #178. Owner decides public surfaces and their deprecation rule before 1.0.
