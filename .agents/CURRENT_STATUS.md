@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 461
+**Status revision:** 462
 
 **Stage:** #158 owner decisions of 2026-12-05 recorded
 
@@ -15,4 +15,4 @@
 - ADR-018 is a rule, not enforcement: no CI check yet detects an unshimmed public break.
 - Worker-environment server-test failures on the remote worker (no Postgres): conformance_m16 (5), file_effect_observation (1), security_acceptance_v1 (1); CI covers them.
 
-**Next:** #176: split into tickets.
+**Next:** In order: (1) #166: draft the 30-task contract and run the 5-task pilot, then the owner freezes the contract; (2) #137: the owner publishes @godspeedai/cognate-identity, then align Horizon and Workbench and add the exact-version gate; (3) #141: single Horizon ingress, device UV gate and bootstrap, unblocked by #188; (4) #142: CaseContext handoff and trace correlation, the joined proof; (5) #117: owner decision on a host-managed SEA service principal with peer verification, then the joined receipt proof; (6) #176: split into tickets.
