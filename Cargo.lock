@@ -2673,6 +2673,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sea-forge-godspeed"
+version = "0.6.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "sea-forge-ledger"
 version = "0.6.0"
 dependencies = [

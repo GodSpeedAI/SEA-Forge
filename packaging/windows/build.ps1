@@ -19,7 +19,7 @@ $out = (Resolve-Path $OutDir).Path
 $license = Join-Path $repo 'LICENSE'
 $base = "sea-forge-$Version-x86_64-pc-windows-msvc"
 
-$exes = @('sea-forge.exe', 'sea-forge-server.exe') | ForEach-Object { Join-Path $bin $_ }
+$exes = @('sea-forge.exe', 'sea-forge-server.exe', 'godspeed.exe') | ForEach-Object { Join-Path $bin $_ }
 foreach ($exe in $exes) {
     if (-not (Test-Path $exe)) { throw "missing executable $exe" }
 }
