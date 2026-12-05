@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.5.0...v0.6.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** Public Rust timestamp and duration types move from chrono to time. The public ledger key re-exports now use ed25519-dalek 3 types.
+
+### Features
+
+* **convergence:** increment 0 baseline and cell security profiles (T1a, T2) ([#151](https://github.com/GodSpeedAI/SEA-Forge/issues/151)) ([188a823](https://github.com/GodSpeedAI/SEA-Forge/commit/188a823b7b1494d1d45067901fa8168606be8190))
+* governed, verifiable improvement of the GodSpeed arrangement ([#158](https://github.com/GodSpeedAI/SEA-Forge/issues/158)) ([#177](https://github.com/GodSpeedAI/SEA-Forge/issues/177)) ([620288d](https://github.com/GodSpeedAI/SEA-Forge/commit/620288dc09d3599b8287e65d9131fb1c1d5bc40b))
+
+
+### Bug Fixes
+
+* **authority:** a retried improvement settle replays instead of conflicting ([#182](https://github.com/GodSpeedAI/SEA-Forge/issues/182)) ([38dd560](https://github.com/GodSpeedAI/SEA-Forge/commit/38dd560ed49b24de2b65b039dd79aae1f6921ae2))
+* **deps:** migrate timestamps and update signing dependencies ([#133](https://github.com/GodSpeedAI/SEA-Forge/issues/133)) ([9247a85](https://github.com/GodSpeedAI/SEA-Forge/commit/9247a85b104240f016c7101819cfc208f6205682))
+
 ## [0.5.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.4.1...v0.5.0) (2026-11-16)
 
 
