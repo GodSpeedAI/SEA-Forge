@@ -89,7 +89,7 @@ fn escalating_plan(dir: &Path) -> PathBuf {
                 "cwd": "."
             }],
             "entry_criteria": [], "exit_criteria": [],
-            "settlement_criteria": {"required_artifacts": [], "required_declarations": []},
+            "settlement_criteria": {"required_artifacts": [], "required_declarations": [], "require_exit_zero": true},
             "item_kind": "sandboxed_task",
             "markers": {"required": true},
             "max_instances": 1,
