@@ -44,6 +44,7 @@ UninstallDisplayName=SEA-Forge {#AppVersion}
 [Files]
 Source: "{#BinDir}\sea-forge.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\sea-forge-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\godspeed.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#LicenseFile}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
 
 [Code]

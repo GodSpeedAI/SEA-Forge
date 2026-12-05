@@ -26,6 +26,7 @@ members = [
     "crates/sea-forge-agent",
     "crates/sea-forge-realitytrace",
     "crates/sea-forge-os",
+    "crates/sea-forge-godspeed",
 ]
 
 [workspace.package]

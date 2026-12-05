@@ -26,7 +26,7 @@ case "$version" in
 esac
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
-for bin in sea-forge sea-forge-server sea-forge-jail-launcher; do
+for bin in sea-forge sea-forge-server sea-forge-jail-launcher godspeed; do
     if [ ! -x "$arm_dir/$bin" ]; then
         echo "error: missing executable $arm_dir/$bin" >&2
         exit 1
@@ -51,7 +51,7 @@ trap 'rm -rf "$work"' EXIT
 # Payload: bin/ installs to /usr/local/bin.
 stage="$work/stage"
 mkdir -p "$stage/bin"
-for bin in sea-forge sea-forge-server sea-forge-jail-launcher; do
+for bin in sea-forge sea-forge-server sea-forge-jail-launcher godspeed; do
     if [ -n "$x86_dir" ]; then
         lipo -create "$arm_dir/$bin" "$x86_dir/$bin" -output "$stage/bin/$bin"
     else
@@ -78,7 +78,7 @@ SEA-Forge ${version} for macOS (${label})
 Install
   Double-click ${pkg_name}, or from Terminal:
     sudo installer -pkg ${pkg_name} -target /
-  The commands sea-forge and sea-forge-server are placed in /usr/local/bin.
+  The commands sea-forge, sea-forge-server and godspeed are placed in /usr/local/bin.
 
 Unsigned package
   This package is NOT signed or notarized (no Apple Developer ID is used).
@@ -91,7 +91,7 @@ Unsigned package
     gh attestation verify ${pkg_name} --repo GodSpeedAI/SEA-Forge
 
 Uninstall
-  sudo rm /usr/local/bin/sea-forge /usr/local/bin/sea-forge-server /usr/local/bin/sea-forge-jail-launcher
+  sudo rm /usr/local/bin/sea-forge /usr/local/bin/sea-forge-server /usr/local/bin/sea-forge-jail-launcher /usr/local/bin/godspeed
   sudo pkgutil --forget ai.godspeed.sea-forge
 
 Licence: see LICENSE in this image.
