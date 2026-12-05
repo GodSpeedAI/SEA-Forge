@@ -18,7 +18,7 @@ the minor version.
 |---|---|
 | SFWP | Every HTTP route, request and response body, and error code the server exposes. |
 | CEP records | Every record shape written to the ledger or exchanged with another component, read and write. |
-| CLI | Every `sea-forge` subcommand, flag, exit code, and machine-readable (`--json`) output. Human-readable text is not covered. |
+| CLI | Every `sea-forge` and `godspeed` subcommand, flag, exit code, and machine-readable (`--json`) output. Both binaries ship in the release packages. Human-readable text is not covered. |
 
 **Internal interfaces.** The Rust crates are internal. Every workspace crate has `publish = false`, and
 nothing outside this repository builds against them. They may change in any release without a shim.
