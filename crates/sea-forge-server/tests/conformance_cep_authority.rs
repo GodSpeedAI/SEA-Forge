@@ -1601,3 +1601,146 @@ async fn the_same_edit_without_the_consistent_rewrite_is_caught_as_an_integrity_
     assert_eq!(got["error_class"], "receipt_integrity_failed", "{got}");
     assert_eq!(count_kind(root.path(), "settlement_packet"), packets);
 }
+
+// ---- #117: a governed attempt is not a receipt, and a receipt keeps what the committed row says ----
+
+#[tokio::test]
+async fn a_governed_attempt_without_a_settlement_is_not_a_receipt_and_the_genuine_one_is_distinguishable(
+) {
+    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = Client::connect(&socket).await;
+    let world = world_ref();
+
+    // A governed attempt: the ALLOW decision is committed, no evidence and no settlement exists.
+    let allowed = c
+        .call(verb(
+            request(&world, "op-attempt", "action", "run.start"),
+            "op-attempt",
+        ))
+        .await;
+    assert_eq!(decision(&allowed), "allow", "{allowed}");
+    let packets = count_kind(root.path(), "settlement_packet");
+    let attempt = receipt(&mut c, "op-attempt", "rc-attempt").await;
+    assert!(attempt.get("receipt").is_none(), "{attempt}");
+    assert_ne!(attempt["ok"], true, "{attempt}");
+    // No evidence at all: refused as unevidenced, with nothing appended.
+    assert_eq!(attempt["error_class"], "cep_evidence_refused", "{attempt}");
+    assert_eq!(attempt["no_side_effect"], true, "{attempt}");
+    assert_eq!(
+        count_kind(root.path(), "settlement_packet"),
+        packets,
+        "an attempt never mints a settlement row"
+    );
+
+    // The same operation, once evidence arrives, yields a genuine receipt over a committed row.
+    let acked = c
+        .call(service_call(json!({"verb": "authority_evidence",
+            "envelope": evidence_packet(&world, "op-attempt", "supports"), "request_id": "ev-attempt"})))
+        .await;
+    assert_eq!(acked["ok"], true, "{acked}");
+    let genuine = receipt(&mut c, "op-attempt", "rc-attempt-2").await;
+    assert_eq!(genuine["ok"], true, "{genuine}");
+    let r = &genuine["receipt"];
+    let row = authority_entries(root.path())
+        .into_iter()
+        .find(|e| e.entry_ulid == r["ledger_entry"].as_str().unwrap())
+        .expect("a genuine receipt names a committed row");
+    assert_eq!(row.record_kind, "settlement_packet");
+    assert_eq!(r["payload_hash"], row.payload_hash);
+    assert_eq!(count_kind(root.path(), "settlement_packet"), packets + 1);
+}
+
+#[tokio::test]
+async fn a_receipt_preserves_producer_subject_issuer_disposition_and_finality_of_the_committed_row()
+{
+    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = Client::connect(&socket).await;
+    let world = world_ref();
+    for (op, direction, status) in [
+        ("op-pres-s", "supports", "settled"),
+        ("op-pres-r", "contradicts", "rejected"),
+    ] {
+        ready(&mut c, &world, op, direction).await;
+        let got = receipt(&mut c, op, &format!("rc-{op}")).await;
+        assert_eq!(got["ok"], true, "{got}");
+        let r = &got["receipt"];
+        let row = authority_entries(root.path())
+            .into_iter()
+            .find(|e| e.entry_ulid == r["ledger_entry"].as_str().unwrap())
+            .unwrap();
+        let ext = &row.payload["extensions"]["godspeed.settlement_packet"];
+        // Producer and issuer: the committed packet, not the receipt, is the source of truth.
+        assert_eq!(
+            row.payload["provenance"][0]["producer_refs"],
+            json!(["sea-forge-authority"])
+        );
+        assert_eq!(r["issuer"], row.payload["created_by"]);
+        assert_eq!(r["issuer"], "sea-forge-authority");
+        // Subject.
+        assert_eq!(r["subject_refs"], json!(row.subject_refs));
+        assert_eq!(r["operation_id"], ext["operation_id"]);
+        // Disposition and finality.
+        assert_eq!(r["status"], ext["overall_status"]);
+        assert_eq!(r["status"], status);
+        assert_eq!(r["final"], ext["final"]);
+        assert_eq!(r["final"], true);
+        assert_eq!(r["envelope_id"], row.payload["envelope_id"]);
+    }
+}
+
+#[tokio::test]
+async fn historical_decisions_missing_fields_cannot_be_reclassified_into_a_receipt() {
+    // Each edit rewrites the stream consistently, as an old record shape would look: the chain is valid
+    // but the ALLOW decision lacks, or contradicts, a field the receipt depends on.
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit); 4] = [
+        ("world_ref_absent", |p| {
+            p["action_request"]["action"]["parameters"]
+                .as_object_mut()
+                .unwrap()
+                .remove("world_ref");
+        }),
+        ("operation_id_absent", |p| {
+            p["action_request"]["action"]["parameters"]
+                .as_object_mut()
+                .unwrap()
+                .remove("operation_id");
+        }),
+        ("disposition_absent", |p| {
+            p.as_object_mut().unwrap().remove("normalized_disposition");
+        }),
+        ("verdict_not_allow", |p| {
+            p["verdict"] = json!("deny");
+            p["outcome"] = json!("deny");
+        }),
+    ];
+    for (name, edit) in cases {
+        let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
+        let mut c = Client::connect(&socket).await;
+        let world = world_ref();
+        ready(&mut c, &world, "op-hist", "supports").await;
+        rewrite_consistently(root.path(), "authority_decision", |p| {
+            if p.pointer("/action_request/action/parameters/operation_id")
+                == Some(&json!("op-hist"))
+            {
+                edit(p);
+            }
+        });
+        let packets = count_kind(root.path(), "settlement_packet");
+        let got = receipt(&mut c, "op-hist", "rc-hist").await;
+        assert!(got.get("receipt").is_none(), "{name}: {got}");
+        assert!(
+            matches!(
+                got["error_class"].as_str(),
+                Some("receipt_reference_mismatch" | "cep_evidence_refused")
+            ),
+            "{name}: {got}"
+        );
+        assert_eq!(got["no_side_effect"], true, "{name}: {got}");
+        assert_eq!(
+            count_kind(root.path(), "settlement_packet"),
+            packets,
+            "{name}: an old observation is never settled into a receipt"
+        );
+    }
+}
