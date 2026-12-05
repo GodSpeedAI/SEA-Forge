@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 456
+**Status revision:** 458
 
-**Stage:** #152 (T15): godspeed CLI and doctor, rebased onto main
+**Stage:** #117: SEA-side receipt port audit and acceptance tests
 
-**Summary:** Current state: v0.6.0 is released; #177, #179, #181, #182, #184 are merged; #180 (#168) and #186 (owner decisions, ADR-018) are open. This change, #156 rebased onto main 559ded64, adds crates/sea-forge-godspeed: the godspeed binary with a doctor subcommand that reports the Cell authority profile, socket path, mode, group and admitted peer UIDs, Cognate SDK versions, the Tailscale HTTPS origin and rpId, and provider-key presence only, even when the store, server.sock and keys are unavailable. Exit 0/1/2 for healthy, degraded and broken. Packaged for Linux, macOS and Windows. Cargo.lock carries the crate at the 0.6.0 workspace version. It unblocks #141, #147 and #149.
+**Summary:** Current state: v0.6.0 is released; #180 (#168), #186, #187, #188 are open. This change audits the 16 receipt and replay commits on ticket/117-replay-access: 15 are already on main, 1 is superseded (12f1f28c, a draft replaced by d244b6ca's receipt_of), and 0 are missing, so no production code changes. It adds three socket tests to conformance_cep_authority.rs: a governed attempt without settlement is not a receipt, while a genuine receipt binds to a committed row; a receipt preserves producer, subject, issuer, disposition and finality; historical decisions missing fields (4 shapes) cannot be reclassified into a receipt. The RealityTrace half is already on Cognate main through Cognate #98.
 
 **Verified:**
 
-- remote job on the rebased tree: cargo test -p sea-forge-godspeed --locked: 18 passed, 0 failed; cargo clippy -p sea-forge-godspeed --all-targets --locked -D warnings ran in the same job
+- remote job 20261205-194145-342d22: cargo test -p sea-forge-server --test conformance_cep_authority, 30 passed, 0 failed
 
 **Limits:**
 
-- Doctor reads this host's Cell config and lockfiles; cross-OS install and run are the package workflow's to prove. The installer (#149) and pair --bootstrap (#141) are separate tickets.
+- Receipt acceptance in Cognate stays fail-closed: the Cognate client cannot authenticate the SEA socket peer, pending an owner decision on a host-managed SEA service principal. No joined receipt proof. The interaction-event outbox replay was not audited against the historical-missing-fields criterion.
 
-**Next:** CI green, then merge; then #141.
+**Next:** Merge after CI; audit the interaction-event outbox replay; owner decision on the SEA service principal; joined proof.
