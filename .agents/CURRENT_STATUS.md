@@ -1,17 +1,18 @@
 # Current status
 
-**Status revision:** 442
+**Status revision:** 443
 
-**Stage:** #170: circuit breaker
+**Stage:** #167: foolproof owner wizard for the insurance triage demo
 
-**Summary:** decision-class-holds stream; a for-cause rollback of a class:auto decision holds its type (owner class) until an owner-approved decision_class_hold_clear
+**Summary:** run-demo.sh wizard (build, init, freeze, open, absent/present runs, card) plus short RUNBOOK and demo input files
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test cep_decision_class: 13 passed (job 20261205-033433-621570)
+- bash -n + shellcheck run-demo.sh: clean
+- wizard refusals (v0.3.0 binary, missing --bin, wrong checkout, no tty) exercised locally; CLI flags checked via rb.sh job 20261205-034611-422fb0: pass
 
 **Limits:**
 
-- improve CLI has no --reverts/--clears-hold flag yet
+- sudo steps and real freeze not run; end-to-end wizard run is the owner's
 
-**Next:** #175
+**Next:** owner runs run-demo.sh in the integration worktree

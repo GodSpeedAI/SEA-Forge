@@ -1,0 +1,14 @@
+version: "0.1"
+rules:
+  - name: cognate_action
+    verdict: allow
+    actor_role: service
+    operation_kind: cognate_action
+  - name: evidence_mutation
+    verdict: allow
+    actor_role: service
+    operation_kind: evidence_mutation
+  - name: settlement_declaration
+    verdict: allow
+    actor_role: service
+    operation_kind: settlement_declaration
