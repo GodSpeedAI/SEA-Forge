@@ -7,6 +7,7 @@ record). Python 3, standard library plus `yaml`.
 - `rules.py`: the six frozen rules (`paired_noninferiority`, `static_ratio`, `regression_majority`,
   `reference_match`, `fields_present`, `human_judgment`) and the exact McNemar test. Pure functions.
 - `paired_runner.py`: phases `build-tasks`, `pilot`, `run`, `regression-draft`, `score`, `report`, `submit`.
+- The test command receives the task's test files in `IMPROVEMENT_TEST_FILES` (`;`-separated), so it can run just those files when `{package}` resolves to the repository root. `build-tasks --until` bounds the history window.
 - `claude-agent.sh`: an `--agent-cmd` that runs `claude -p` and writes the token usage to `$IMPROVEMENT_USAGE_FILE`: input, output and cache-creation tokens count toward the per-run cap; cache reads are recorded separately as `cache_read_tokens`. Permission mode defaults to `auto` (override with `CLAUDE_AGENT_PERMISSION_MODE`).
 
 ## What it decides and what it does not

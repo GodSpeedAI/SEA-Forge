@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "improvement"))
@@ -313,6 +314,22 @@ class ScoreReport(Base):
         self.assertNotIn("/var/lib/godspeed", src)
         self.assertNotIn("CONTRACTS_ROOT", src)
 
+
+
+class TestFilesReachTheOracle(unittest.TestCase):
+    def test_run_tests_exports_the_task_test_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "seen")
+            cmd = f"{sys.executable} -c \"import os; open({out!r}, 'w').write(os.environ['IMPROVEMENT_TEST_FILES'])\""
+            ok, _ = pr.run_tests(cmd, ".", d, 30, ["a/x.test.ts", "b/y.test.ts"])
+            self.assertTrue(ok)
+            self.assertEqual(pathlib.Path(out).read_text(), "a/x.test.ts;b/y.test.ts")
+
+    def test_build_tasks_accepts_until(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), unittest.mock.patch("sys.stdout", buf):
+            pr.main(["build-tasks", "--help"])
+        self.assertIn("--until", buf.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

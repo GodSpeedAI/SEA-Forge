@@ -219,10 +219,13 @@ def apply_commit_files(repo, wt, commit, files):
             os.remove(target)
 
 
-def run_tests(test_cmd, package, cwd, timeout):
+def run_tests(test_cmd, package, cwd, timeout, test_files=()):
     cmd = shlex.split(test_cmd.replace("{package}", package))
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout)
+        # The test files go to the command too: a task whose commit also touches non-test files
+        # resolves {package} to the repository root, which would run the whole suite.
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout,
+                           env={**os.environ, "IMPROVEMENT_TEST_FILES": ";".join(test_files)})
         return p.returncode == 0, p.stdout + p.stderr
     except subprocess.TimeoutExpired as e:
         return False, (e.stdout or b"") + b"\ntimeout"
@@ -234,7 +237,8 @@ def cmd_build_tasks(a):
     repo = os.path.abspath(a.repo)
     os.makedirs(a.out, exist_ok=True)
     scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-build-")
-    commits = git(repo, "log", "--no-merges", f"--since={a.since}", "--format=%H").stdout.split()
+    commits = git(repo, "log", "--no-merges", f"--since={a.since}",
+                  *([f"--until={a.until}"] if a.until else []), "--format=%H").stdout.split()
     rows, rejected = [], []
     for c in reversed(commits):
         parents = git(repo, "rev-parse", f"{c}^@").stdout.split()
@@ -251,12 +255,12 @@ def cmd_build_tasks(a):
         package = os.path.commonpath([os.path.dirname(s) or "." for s in src]) or "."
         with Worktree(repo, scratch, parent, "at-parent") as wt:
             apply_commit_files(repo, wt, c, tests)
-            ok_parent, _ = run_tests(a.test_cmd, package, wt, a.timeout)
+            ok_parent, _ = run_tests(a.test_cmd, package, wt, a.timeout, tests)
         if ok_parent:
             rejected.append((c, "tests_pass_at_parent"))
             continue
         with Worktree(repo, scratch, c, "at-commit") as wt:
-            ok_commit, _ = run_tests(a.test_cmd, package, wt, a.timeout)
+            ok_commit, _ = run_tests(a.test_cmd, package, wt, a.timeout, tests)
         if not ok_commit:
             rejected.append((c, "tests_fail_at_commit"))
             continue
@@ -341,7 +345,7 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
         passed, digest = False, None
         if status == "ok":
             apply_commit_files(repo, wt, task["commit"], tests)
-            passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds)
+            passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds, tests)
             digest = sha256_bytes(log)
         return {"pass": passed, "tokens": tokens, "seconds": round(seconds, 3),
                 "oracle_log_sha256": digest, "status": status}
@@ -656,6 +660,7 @@ def main(argv=None):
     b.add_argument("--test-cmd", required=True, help="test command; {package} is replaced")
     b.add_argument("--out", required=True)
     b.add_argument("--timeout", type=int, default=MAX_SECONDS)
+    b.add_argument("--until", default=None, help="only commits before this date (git log --until)")
 
     r = sub.add_parser("run")
     common(r)
