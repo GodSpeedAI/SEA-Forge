@@ -550,7 +550,7 @@ class ArmCeilingAndUsage(GitTasks):
 
     def test_default_config_paths_include_claude_settings(self):
         self.assertIn(".claude/settings.json", pr.DEFAULT_CONFIG_PATHS)
-        self.assertTrue({".agents", "AGENTS.md", "CLAUDE.md"} <= set(pr.DEFAULT_CONFIG_PATHS))
+        self.assertLessEqual({".agents", "AGENTS.md", "CLAUDE.md"}, set(pr.DEFAULT_CONFIG_PATHS))
 
     def test_claude_settings_copied_only_when_it_exists(self):
         repo = os.path.join(self.tmp.name, "r2")
