@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 447
+**Status revision:** 448
 
-**Stage:** #162 follow-up: unique contract staging directory
+**Stage:** fix: cross-domain test freeze race
 
-**Summary:** make_stage_root adds a per-process counter and retries on AlreadyExists; fixes the macOS CI collision (microsecond clock, parallel tests) and a pre-created-name denial
+**Summary:** improvement_cross_domain's two tests both copied the contract into one shared temporary root; a parallel copy truncated criteria.md while the other test read it (CI: 'criteria.md: missing frontmatter'). The draft is now installed once.
 
 **Verified:**
 
-- rb.sh 20261205-043632-9a79c1: sea-forge-cli --bin sea-forge contract tests x5 at 16 threads: 7 passed each; clippy clean in sea-forge-cli
+- remote job 20261205-154503-342c43: improvement_cross_domain 3 runs, 2 passed each
 
 **Limits:**
 
-- macOS verified by CI only
+- Test-only change.
 
-**Next:** CI green on #177, mark ready
+**Next:** Merge; release 0.6.0 (#134) after #179.
