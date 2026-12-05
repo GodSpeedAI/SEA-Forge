@@ -1,19 +1,17 @@
 # Current status
 
-**Status revision:** 450
+**Status revision:** 451
 
-**Stage:** release: 0.6.0 instead of 1.0.0; REL-01 recorded
+**Stage:** fix: improvement settle replay
 
-**Summary:** Release Please bumps minor, not major, for breaking changes before 1.0 (bump-minor-pre-major), so the pending release is 0.6.0. It ships the #160 no-criterion warning that #168 waits on. REL-01 (.agents/DEBT.md, pointer in OBSERVED_DEBT.md): interfaces still break without compatibility shims, which keeps the project below 1.0.
+**Summary:** A retried improve settle now replays: a report whose evidence packet is already stored reuses it instead of minting a new created_at; a different report on a settled operation is refused (report_refused).
 
 **Verified:**
 
-- python3 -c 'import json; json.load(open(".github/release-please-config.json"))': valid JSON
-- PR #179 CI: 18 passed, 2 skipped
+- remote job 20261205-162733-f2a055 (fmt check + cargo test -p sea-forge-authority): all pass; red run 20261205-162334-3d9749 failed the new tests before the fix
 
 **Limits:**
 
-- Release Please regenerates #134 only after this merges.
-- No interface deprecation rule is written yet; that closes REL-01.
+- Retried improve open still conflicts on the engine decided_at (lib.rs evaluate_at uses wall clock); not fixed here. Postgres-gated tests NOT_RUN.
 
-**Next:** Merge, approve the release PR's held runs, merge the 0.6.0 release, then land #178. Owner decides public surfaces and their deprecation rule before 1.0.
+**Next:** Make AuthorityDecision decided_at replay-stable on a retried open

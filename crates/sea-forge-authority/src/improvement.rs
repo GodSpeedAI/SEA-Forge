@@ -618,9 +618,33 @@ pub fn settle(
     };
     check_improvement_settle(&improvement, &caller, claims, true, Some(&contract_ref))?;
 
-    if let Some(packet) =
+    if let Some(mut packet) =
         evidence_packet(&allowed.world_ref, op, params.evaluator, &report, &mapped)
     {
+        // The packet id names the report, so an id already in the ledger is this same report
+        // coming back: reuse the stored packet instead of minting one with a new clock reading.
+        // Once the operation is settled, a report that left no packet of its own is a different
+        // report and is refused rather than replayed.
+        let key = format!(
+            "cep-evidence:{}",
+            packet["envelope_id"].as_str().unwrap_or_default()
+        );
+        let stored = entries
+            .iter()
+            .find(|e| e.idempotency_key.as_deref() == Some(key.as_str()));
+        let settled = entries.iter().any(|e| {
+            e.idempotency_key.as_deref() == Some(format!("cep-settle-final:{op}").as_str())
+        });
+        match stored {
+            Some(done) => packet = done.payload.clone(),
+            None if settled => {
+                return Err(refusal(
+                    REPORT_REFUSED,
+                    "the operation is already settled on a different report",
+                ));
+            }
+            None => {}
+        }
         service.submit_evidence(&packet, &caller)?;
     }
     let residue_sha256 = improvement
