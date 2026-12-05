@@ -614,10 +614,11 @@ impl CepAuthorityService<'_> {
                 "settlement_id": format!("set-{operation_id}-obligation"),
                 "settlement_status": status,
                 "transformation_ref": format!("tr-{operation_id}"),
-                "epistemic_status": epistemic,
-                "admissible_runs": admissible,
-                "reason": reason,
-                "threshold_basis": basis,
+                "question_ref": "obligation",
+                // The CEP settlement record is closed and its basis is a string: the structured basis,
+                // the epistemic status, the admissible-run count and the reason ride on the profile
+                // extension.
+                "threshold_basis": basis.to_string(),
             }],
             "extensions": {
                 "cep.profile": {"profile_id": "godspeed.settlement_packet", "profile_version": PROFILE_VERSION},
@@ -626,6 +627,9 @@ impl CepAuthorityService<'_> {
                     "authority_decision_ref": allowed.decision_envelope_id,
                     "modality": "obligation",
                     "epistemic_status": epistemic,
+                    "admissible_runs": admissible,
+                    "reason": reason,
+                    "basis": basis,
                     "overall_status": status,
                     "final": true,
                     "declared_by": caller.actor_id,

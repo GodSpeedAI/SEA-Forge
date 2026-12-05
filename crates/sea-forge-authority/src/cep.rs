@@ -32,6 +32,9 @@ pub use world_pin::{
 };
 
 use crate::contract_binding;
+use crate::decision_class::{
+    classify, Class, DecisionClassPolicy, CLASS_AUTO_REF, HOLD_CLEAR, OWNER_CLASS,
+};
 use crate::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::errors::ForgeError;
 use sea_forge_core::types::{
@@ -285,7 +288,7 @@ impl ParsedRequest {
     fn is_improvement(&self) -> bool {
         self.contract_ref.is_some()
             || self.operation_type == sea_forge_core::improvement_scope::LIBRARY_ACTIVATE
-            || self.operation_type == crate::decision_class::HOLD_CLEAR
+            || self.operation_type == HOLD_CLEAR
     }
 }
 
@@ -731,7 +734,7 @@ pub fn parse_request(
     {
         return Err(CepAuthorityError::Malformed("reverts"));
     }
-    if (operation_type == crate::decision_class::HOLD_CLEAR) != clears_hold.is_some() {
+    if (operation_type == HOLD_CLEAR) != clears_hold.is_some() {
         return Err(CepAuthorityError::Malformed(
             "clears_hold is required by, and only valid for, decision_class_hold_clear",
         ));
@@ -830,27 +833,27 @@ fn parse_condition_receipts(
     envelope: &Value,
     ns: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, CepAuthorityError> {
-    let bad = CepAuthorityError::Malformed(
-        "condition_receipts must map condition names to ledger entry ids",
-    );
+    let malformed_receipts = || {
+        CepAuthorityError::Malformed(
+            "condition_receipts must map condition names to ledger entry ids",
+        )
+    };
     let Some(raw) = envelope.pointer(&format!("{ns}/condition_receipts")) else {
         return Ok(Default::default());
     };
     if raw.is_null() {
         return Ok(Default::default());
     }
-    let map = raw.as_object().filter(|m| m.len() <= 32).ok_or(bad)?;
-    let bad = || {
-        CepAuthorityError::Malformed(
-            "condition_receipts must map condition names to ledger entry ids",
-        )
-    };
+    let map = raw
+        .as_object()
+        .filter(|m| m.len() <= 32)
+        .ok_or_else(malformed_receipts)?;
     map.iter()
         .map(|(k, v)| match v.as_str() {
             Some(id) if k.len() <= 96 && !id.is_empty() && id.len() <= 64 => {
                 Ok((k.clone(), id.to_string()))
             }
-            _ => Err(bad()),
+            _ => Err(malformed_receipts()),
         })
         .collect()
 }
@@ -1031,6 +1034,15 @@ fn condition_holds(
     let ext = "/extensions/godspeed.settlement_packet";
     let p = &entry.payload;
     operation_subject(entry).is_some_and(|op| op != own_operation)
+        // Only an improvement settlement is evidence for a condition: its allow bound a contract and
+        // its packet carries the residue. A throwaway operation's packet may name any question.
+        && p.pointer(&format!("{ext}/residue")).is_some_and(|r| !r.is_null())
+        && operation_subject(entry)
+            .and_then(|op| allowed_operation(entries, op))
+            .is_some_and(|a| {
+                a.contract_sha256.is_some()
+                    && crate::improvement::is_improvement_operation(a.claims.as_ref())
+            })
         && entry
             .idempotency_key
             .as_deref()
@@ -1070,11 +1082,11 @@ fn approvable(decision: &AuthorityDecision) -> bool {
         && decision
             .reason_codes
             .iter()
-            .any(|c| c == "policy_escalate" || c == crate::decision_class::OWNER_CLASS)
+            .any(|c| c == "policy_escalate" || c == OWNER_CLASS)
         && decision.reason_codes.iter().all(|c| {
             matches!(
                 c.as_str(),
-                "policy_escalate" | "candidate_resolution" | crate::decision_class::OWNER_CLASS
+                "policy_escalate" | "candidate_resolution" | OWNER_CLASS
             )
         })
 }
@@ -1355,11 +1367,21 @@ impl CepAuthorityService<'_> {
         if decision.verdict == Verdict::Deny {
             return;
         }
-        let evidence: Vec<_> = request
-            .condition_receipts
-            .values()
-            .filter_map(|id| receipt_scope(entries, id))
-            .collect();
+        // A cited receipt that is missing or has an unparsable scope is visible nowhere: deny.
+        let mut evidence = Vec::new();
+        for (name, id) in &request.condition_receipts {
+            match receipt_scope(entries, id) {
+                Some(scope) => evidence.push(scope),
+                None => {
+                    deny(
+                        decision,
+                        "scope_violation",
+                        format!("scope_violation: receipt {id} cited for {name} is missing or has no readable scope"),
+                    );
+                    return;
+                }
+            }
+        }
         if let Err(d) = sea_forge_core::improvement_scope::check_operation(
             &request.operation_type,
             &request.scope,
@@ -1387,8 +1409,8 @@ impl CepAuthorityService<'_> {
         // A stream that cannot be read holds every type: holds only raise, so fail closed.
         let holds = crate::decision_holds::active(self.root)
             .unwrap_or_else(|_| std::iter::once(request.operation_type.clone()).collect());
-        let policy = crate::decision_class::DecisionClassPolicy::load().ok();
-        let class = crate::decision_class::classify(
+        let policy = DecisionClassPolicy::load().ok();
+        let class = classify(
             policy.as_ref(),
             &request.operation_type,
             request.stated_class.as_deref(),
@@ -1400,20 +1422,18 @@ impl CepAuthorityService<'_> {
             },
         );
         match class {
-            crate::decision_class::Class::Auto => {
-                decision
-                    .policy_refs
-                    .push(crate::decision_class::CLASS_AUTO_REF.into());
+            Class::Auto => {
+                decision.policy_refs.push(CLASS_AUTO_REF.into());
                 if let Some(p) = &policy {
                     decision.policy_refs.push(p.policy_ref());
                 }
             }
-            crate::decision_class::Class::Owner(why) => {
+            Class::Owner(why) => {
                 decision.verdict = Verdict::Escalate;
                 decision.outcome = Verdict::Escalate;
                 decision.normalized_disposition = NormalizedDisposition::Escalate;
-                decision.reason_codes = vec![crate::decision_class::OWNER_CLASS.into()];
-                decision.reason = format!("{}: {why}", crate::decision_class::OWNER_CLASS);
+                decision.reason_codes = vec![OWNER_CLASS.into()];
+                decision.reason = format!("{}: {why}", OWNER_CLASS);
                 decision.required_next_steps = vec!["approve_owner_class".into()];
                 decision.approval_request_id = Some(approval_id_for(&request.operation_id));
                 decision.boundary_constraints.clear();
@@ -1588,9 +1608,7 @@ impl CepAuthorityService<'_> {
                 decision.reason_codes = vec!["approved_escalation".into()];
                 decision.reason = "approved_escalation".into();
                 // An owner's approval is not an automatic decision.
-                decision
-                    .policy_refs
-                    .retain(|r| r != crate::decision_class::CLASS_AUTO_REF);
+                decision.policy_refs.retain(|r| r != CLASS_AUTO_REF);
                 decision.required_next_steps.clear();
                 decision.approval_request_id = None;
                 // An approved allow on a boundary rule is still bound by its constraints (an execution-profile
@@ -1617,7 +1635,7 @@ impl CepAuthorityService<'_> {
                 if let Some(held) = request
                     .clears_hold
                     .as_deref()
-                    .filter(|_| request.operation_type == crate::decision_class::HOLD_CLEAR)
+                    .filter(|_| request.operation_type == HOLD_CLEAR)
                 {
                     crate::decision_holds::append_clear(
                         self.root,
@@ -2677,6 +2695,14 @@ impl CepAuthorityService<'_> {
                 ))
             })?;
             bound_claims = Some(resolved.contract.criteria);
+        }
+        if improvement.is_none()
+            && crate::improvement::is_improvement_operation(allowed.claims.as_ref())
+        {
+            return Err(CepAuthorityError::Evidence(format!(
+                "{}: {operation_id} was opened by improve open; settle it with settle_improvement",
+                crate::improvement::REQUIRES_IMPROVE_SETTLE
+            )));
         }
         if let Some(improvement) = improvement {
             crate::improvement::check_improvement_settle(

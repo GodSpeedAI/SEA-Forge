@@ -183,3 +183,43 @@ fn the_digest_writes_one_file_per_week_even_when_the_week_is_empty() {
     ]);
     assert!(!bad.status.success());
 }
+
+#[test]
+fn open_takes_the_rollback_and_hold_clear_flags_and_validates_them() {
+    let cell = Cell::new();
+    let base = [
+        "open",
+        "--contract",
+        "c",
+        "--proposer",
+        "p",
+        "--verifier-sha256",
+        RUNNER,
+    ];
+    let with = |extra: &[&str]| {
+        let mut a = base.to_vec();
+        a.extend_from_slice(extra);
+        cell.improve(&a)
+    };
+    // A revert names its cause, and the cause is one of the three.
+    let said = text(&with(&["--reverts", "op-1"]));
+    assert!(said.contains("--reverts-cause"), "{said}");
+    let said = text(&with(&["--reverts", "op-1", "--reverts-cause", "because"]));
+    assert!(said.contains("invalid value"), "{said}");
+    let said = text(&with(&["--reverts-cause", "regression"]));
+    assert!(said.contains("--reverts"), "{said}");
+    // Valid flags are accepted: the binary gets as far as contract resolution and refuses there.
+    for extra in [
+        &["--reverts", "op-1", "--reverts-cause", "owner_objection"][..],
+        &[
+            "--operation-type",
+            "decision_class_hold_clear",
+            "--clears-hold",
+            "tool_pruning",
+        ][..],
+    ] {
+        let out = with(extra);
+        assert!(!out.status.success());
+        assert!(text(&out).contains("contract_unbound"), "{}", text(&out));
+    }
+}

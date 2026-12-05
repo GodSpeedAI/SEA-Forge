@@ -8,12 +8,15 @@ adapters over shared kernel libraries so the SFWP server calls the same
 governed implementation in-process (approve, case, mediated, task).
 
 ## Interface
-- Module tree ([mod.rs]): `agent`, `approve`, `artifact`, `ask`, `case`, `env`, `federation`, `inspect`, `ledger`, `manager`, `mediated`, `memory`, `migrate`, `project`, `recall`, `resume`, `run`, `runs`, `self_model`, `task`, `validate`.
+- Module tree ([mod.rs]): `agent`, `approve`, `artifact`, `ask`, `case`, `contract`, `disposition`, `env`, `federation`, `improve`, `inspect`, `ledger`, `manager`, `mediated`, `memory`, `migrate`, `project`, `recall`, `resume`, `run`, `runs`, `self_model`, `task`, `validate`.
 - Agent orchestration ([agent.rs]): `list`, `probe`, `delegate`, `cancel`.
 - Approvals ([approve.rs]): `ApproveOptions`, `approve`, `reject` — thin surface over `sea_forge_case_runner::case_ops::resolve_approval` [approve.rs:module docs].
 - Artifact/IP ([artifact.rs]): `transition_command`, `AttestOptions`, `attest_command` (M8 transitions; the token is committed last) [artifact.rs:module docs].
 - Thoth ask ([ask.rs]): `run` — exit codes: 0 answered, 4 denied (governance success), 2 usage, 1 error [ask.rs:module docs].
 - Case mutations ([case.rs]): `reopen`, `add_task`, `propose_item` — thin surface over `sea_forge_case_runner::case_ops` [case.rs:module docs].
+- Contracts ([contract.rs]): `init`, `freeze`, `freeze_policy`, `show`, `show_json`, `verify` — freeze a contract into a directory the improving agent cannot write (the `Privileged` boundary) [contract.rs:module docs].
+- Disposition ([disposition.rs]): `card`, `digest` — read improvement settlements back as one page per operation and one file per ISO week; read-only on the ledger.
+- Improve ([improve.rs]): `OpenOptions`, `open` (incl. `--reverts`, `--reverts-cause`, `--clears-hold`), `SettleOptions`, `settle` — drive one improvement operation through the CEP authority on the local Cell root.
 - Environments ([env.rs]): `list`, `show` (§7.6 EnvironmentSpecs).
 - Federation ([federation.rs]): `ExportOptions`/`export`, `ImportOptions`/`import`, `AdoptOptions`/`adopt` — thin wrappers around `sea_forge_cell` with authority approval [federation.rs:module docs].
 - Inspection and ledger ([inspect.rs]: `execute`; [ledger.rs]: `execute` with `LedgerAction`).

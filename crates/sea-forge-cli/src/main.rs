@@ -366,6 +366,15 @@ enum ImproveCommand {
         /// `<condition>=<settlement ledger entry>`: a settled claim of that name, in this scope (repeatable).
         #[arg(long = "condition-receipt")]
         condition_receipt: Vec<String>,
+        /// A rollback: the operation this one reverts. Needs `--reverts-cause`.
+        #[arg(long, requires = "reverts_cause")]
+        reverts: Option<String>,
+        /// Why the reverted operation is rolled back.
+        #[arg(long, requires = "reverts", value_parser = ["regression", "rollback_check_failed", "owner_objection"])]
+        reverts_cause: Option<String>,
+        /// A `decision_class_hold_clear` operation: the operation type whose circuit-breaker hold it releases.
+        #[arg(long)]
+        clears_hold: Option<String>,
     },
     /// Submit a runner report as evidence and settle with a residue.
     Settle {
@@ -1137,6 +1146,9 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                     operation_type,
                     stated_class,
                     condition_receipt,
+                    reverts,
+                    reverts_cause,
+                    clears_hold,
                 } => commands::improve::open(
                     &cell,
                     &commands::improve::OpenOptions {
@@ -1148,6 +1160,8 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                         operation_type: &operation_type,
                         stated_class: stated_class.as_deref(),
                         condition_receipts: &condition_receipt,
+                        reverts: reverts.as_deref().zip(reverts_cause.as_deref()),
+                        clears_hold: clears_hold.as_deref(),
                     },
                 ),
                 ImproveCommand::Settle {

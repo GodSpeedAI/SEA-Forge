@@ -47,7 +47,7 @@ fn input(message: impl Into<String>) -> ForgeError {
     ForgeError::Input(message.into())
 }
 
-fn cerr(e: ContractError) -> ForgeError {
+fn contract_error(e: ContractError) -> ForgeError {
     input(e.to_string())
 }
 
@@ -179,7 +179,7 @@ fn freeze_inner(
     scope: &str,
     id: Option<&str>,
 ) -> Result<String, ForgeError> {
-    let scope = Scope::parse(scope).map_err(cerr)?;
+    let scope = Scope::parse(scope).map_err(contract_error)?;
     let draft = fs::canonicalize(draft)
         .map_err(|e| ForgeError::io(format!("resolve draft {}", draft.display()), e))?;
     let id = match id {
@@ -196,9 +196,10 @@ fn freeze_inner(
     let _cleanup = RemoveOnDrop(stage_root.clone());
     let stage = stage_root.join(&id);
     stage_copy(&draft, &stage)?;
-    let contract: Contract = contract::load_contract(&stage, scope.clone()).map_err(cerr)?;
-    contract.check_freezable().map_err(cerr)?;
-    let manifest = contract::manifest(&stage).map_err(cerr)?;
+    let contract: Contract =
+        contract::load_contract(&stage, scope.clone()).map_err(contract_error)?;
+    contract.check_freezable().map_err(contract_error)?;
+    let manifest = contract::manifest(&stage).map_err(contract_error)?;
     let text = manifest.text();
     let digest = manifest.digest();
     write_world_readable(&stage.join(MANIFEST_FILE), text.as_bytes())?;
@@ -217,7 +218,7 @@ fn freeze_inner(
 
     let installed = install_all(host, root, &scope, &dest, &stage, &contract);
     let verified = installed.and_then(|()| {
-        let got = contract::verify_frozen(&dest, None).map_err(cerr)?;
+        let got = contract::verify_frozen(&dest, None).map_err(contract_error)?;
         if got == digest {
             Ok(())
         } else {
@@ -260,7 +261,7 @@ fn freeze_policy_inner(
     use sea_forge_authority::decision_class::{parse_rows, POLICY_DIR, POLICY_FILE};
     let draft = fs::canonicalize(draft)
         .map_err(|e| ForgeError::io(format!("resolve draft {}", draft.display()), e))?;
-    let man = contract::manifest(&draft).map_err(cerr)?;
+    let man = contract::manifest(&draft).map_err(contract_error)?;
     if man.entries.len() != 1 || man.entries[0].0 != POLICY_FILE {
         return Err(input(format!(
             "a policy draft holds exactly {POLICY_FILE} and nothing else"
@@ -268,7 +269,7 @@ fn freeze_policy_inner(
     }
     let text = fs::read_to_string(draft.join(POLICY_FILE))
         .map_err(|e| ForgeError::io(format!("read {POLICY_FILE}"), e))?;
-    parse_rows(&text).map_err(cerr)?;
+    parse_rows(&text).map_err(contract_error)?;
     let dest = root.join(POLICY_DIR);
     if !root.is_dir() {
         return Err(input(format!(
@@ -286,7 +287,7 @@ fn freeze_policy_inner(
     let _cleanup = RemoveOnDrop(stage_root.clone());
     let stage = stage_root.join(POLICY_DIR);
     stage_copy(&draft, &stage)?;
-    let manifest = contract::manifest(&stage).map_err(cerr)?;
+    let manifest = contract::manifest(&stage).map_err(contract_error)?;
     let digest = manifest.digest();
     write_world_readable(&stage.join(MANIFEST_FILE), manifest.text().as_bytes())?;
 
@@ -322,7 +323,7 @@ fn freeze_policy_inner(
         Ok(())
     })
     .and_then(|()| {
-        let got = contract::verify_frozen(&dest, None).map_err(cerr)?;
+        let got = contract::verify_frozen(&dest, None).map_err(contract_error)?;
         if got == digest {
             Ok(())
         } else {
@@ -412,7 +413,7 @@ impl Drop for RemoveOnDrop {
 }
 
 fn stage_copy(draft: &Path, stage: &Path) -> Result<(), ForgeError> {
-    let man = contract::manifest(draft).map_err(cerr)?; // refuses symlinks and subdirectories
+    let man = contract::manifest(draft).map_err(contract_error)?; // refuses symlinks and subdirectories
     fs::create_dir(stage).map_err(|e| ForgeError::io("create staging directory", e))?;
     set_mode(stage, 0o755)?;
     for (name, _) in man.entries {
@@ -445,16 +446,18 @@ fn set_mode(_: &Path, _: u32) -> Result<(), ForgeError> {
 /// The parsed contract with its digest and file owners, as JSON. Fails if the directory does not
 /// match its manifest.
 pub fn show_json(root: &Path, id: &str, scope: &str) -> Result<serde_json::Value, ForgeError> {
-    let scope = Scope::parse(scope).map_err(cerr)?;
+    let scope = Scope::parse(scope).map_err(contract_error)?;
     let dir = dir_for(root, &scope, id)?;
-    let digest = contract::verify_frozen(&dir, None).map_err(cerr)?;
-    let loaded = contract::load_contract(&dir, scope).map_err(cerr)?;
-    let files = contract::file_owners(&dir).map_err(cerr)?;
+    let digest = contract::verify_frozen(&dir, None).map_err(contract_error)?;
+    let loaded = contract::load_contract(&dir, scope).map_err(contract_error)?;
+    let files = contract::file_owners(&dir).map_err(contract_error)?;
     // Rows come from the files the digest was just verified against, so a reader needs no copy.
     let rows = |name: &str| -> Result<Vec<_>, ForgeError> {
         let text = std::fs::read_to_string(dir.join(name))
             .map_err(|e| ForgeError::io(format!("read {name}"), e))?;
-        Ok(contract::parse_list_file(&text).map_err(cerr)?.rows)
+        Ok(contract::parse_list_file(&text)
+            .map_err(contract_error)?
+            .rows)
     };
     Ok(serde_json::json!({
         "contract_ref": contract::contract_ref(&digest),
@@ -499,10 +502,10 @@ pub fn verify(
     scope: &str,
     expected_owner: Option<u32>,
 ) -> Result<String, ForgeError> {
-    let scope = Scope::parse(scope).map_err(cerr)?;
+    let scope = Scope::parse(scope).map_err(contract_error)?;
     let dir = dir_for(root, &scope, id)?;
-    let digest = contract::verify_frozen(&dir, expected_owner).map_err(cerr)?;
-    contract::load_contract(&dir, scope).map_err(cerr)?;
+    let digest = contract::verify_frozen(&dir, expected_owner).map_err(contract_error)?;
+    contract::load_contract(&dir, scope).map_err(contract_error)?;
     Ok(contract::contract_ref(&digest))
 }
 

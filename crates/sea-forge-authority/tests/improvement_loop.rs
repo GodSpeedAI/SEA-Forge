@@ -503,6 +503,35 @@ fn an_operation_not_opened_against_a_contract_cannot_be_settled_as_an_improvemen
 }
 
 #[test]
+fn an_improvement_operation_cannot_be_settled_on_plain_evidence() {
+    let c = cell();
+    freeze("loop-plain-settle", &["C1", "C2"]);
+    open_op(&c, "loop-plain-settle", "op-plain-settle");
+    let evaluator = Actor {
+        actor_id: "evaluator-1".into(),
+        role: ActorRole::Service,
+    };
+    with(&c, &full_policy(), SettlementCriteria::default(), |s| {
+        for r in [
+            s.settle("op-plain-settle", &evaluator).map(|_| ()),
+            s.settle_with("op-plain-settle", &evaluator, None)
+                .map(|_| ()),
+            s.settle_for_receipt("op-plain-settle", &evaluator, None)
+                .map(|_| ()),
+        ] {
+            match r {
+                Err(CepAuthorityError::Evidence(m)) => assert!(
+                    m.starts_with("improvement_requires_improve_settle"),
+                    "got {m}"
+                ),
+                other => panic!("plain settle of an improvement operation: {other:?}"),
+            }
+        }
+    });
+    assert_eq!(evidence_rows(&c, "op-plain-settle"), 0);
+}
+
+#[test]
 fn a_settled_operation_settles_again_as_a_replay_without_a_second_receipt() {
     let c = cell();
     let digest = freeze("loop-twice", &["C1", "C2"]);

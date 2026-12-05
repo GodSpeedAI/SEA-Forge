@@ -7,7 +7,7 @@
 //! lets the caller override.
 
 use sea_forge_authority::cep::{CepAuthorityService, SettlementCriteria};
-use sea_forge_authority::improvement::{self, OpenParams, SettleParams};
+use sea_forge_authority::improvement::{self, OpenExtra, OpenParams, SettleParams};
 use sea_forge_authority::{AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::contract::Scope;
 use sea_forge_core::errors::ForgeError;
@@ -58,6 +58,10 @@ pub struct OpenOptions<'a> {
     pub stated_class: Option<&'a str>,
     /// `<condition>=<ledger entry>` pairs.
     pub condition_receipts: &'a [String],
+    /// A rollback: the operation it reverts and the cause.
+    pub reverts: Option<(&'a str, &'a str)>,
+    /// The operation type whose circuit-breaker hold a `decision_class_hold_clear` releases.
+    pub clears_hold: Option<&'a str>,
 }
 
 /// `improve open`: prints `operation=<id>` and the decision. Exit 1 unless the decision is allow.
@@ -85,7 +89,7 @@ pub fn open(cell: &CellOptions<'_>, opts: &OpenOptions<'_>) -> Result<u8, ForgeE
         receipts.insert(name.to_string(), entry.to_string());
     }
     let decision = with_service(cell, |service, world_ref| {
-        improvement::open(
+        improvement::open_with(
             service,
             &OpenParams {
                 world_ref,
@@ -97,6 +101,10 @@ pub fn open(cell: &CellOptions<'_>, opts: &OpenOptions<'_>) -> Result<u8, ForgeE
                 condition_receipts: &receipts,
                 proposer: opts.proposer,
                 verifier_sha256: opts.verifier_sha256,
+            },
+            &OpenExtra {
+                reverts: opts.reverts,
+                clears_hold: opts.clears_hold,
             },
         )
         .map_err(|e| input(format!("improve open refused: {e}")))

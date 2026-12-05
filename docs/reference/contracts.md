@@ -109,6 +109,12 @@ Refusals, all before any evidence is committed: `verifier_digest_mismatch` (the 
 not the one recorded at open), `evaluator_not_independent` (evaluator is the proposer), `report_refused` (wrong
 contract, unknown claim or outcome, residue scope differs), `not_an_improvement_operation`,
 `contract_digest_mismatch` (the contract changed).
+A plain `settle` of an operation `improve open` allowed is refused with `improvement_requires_improve_settle`;
+only `improve settle` judges it.
+
+`--proposer` and `--evaluator` are recorded, not authenticated. Independence (`evaluator_not_independent`) is a
+string comparison between the two names the caller typed, so it stops an honest mistake, not a caller who
+lies. It becomes a real check only when the actor identity comes from the transport rather than a flag.
 
 Residue: an optional `residue` object on the settlement packet (`extensions.godspeed.settlement_packet.residue`,
 with `residue_sha256` beside it): `problem_key`, `cause_hypothesis`, `candidate_digest`, `prediction` (the frozen
@@ -134,13 +140,17 @@ request that carries `contract_ref`, or operation type `library_activate`) and o
 - a condition (closed set: `disposition_supported`, `regression_passed`, `rollback_ref_present`, `lab_only`,
   `tests_not_weakened`, `lockfile_patch_minor`, `zero_callers_on_main`, `reversible_toggle`, `scope_narrowing`,
   `within_spend_ceiling`, `ci_green`, `standing_authorization:<name>`) holds when the request cites, in
-  `condition_receipts: {"<condition>": "<ledger entry>"}`, the final settled packet of another operation that
-  settled a claim of that name as supported, in the request's scope.
+  `condition_receipts: {"<condition>": "<ledger entry>"}`, the final settled packet of another operation, which
+  must itself be an improvement settlement (bound to a contract, residue on the packet), that settled a claim of
+  that name as supported, in the request's scope. A receipt that does not exist or has no readable scope denies
+  the request `scope_violation`.
 
 Scope: `scope` in the request (default: the contract's, else `owner`). `client:<id>` is denied
 `client_scope_unavailable`; `library_activate` outside `global` scope, or citing client evidence, is denied
 `scope_violation`. `improve open` takes `--operation-type`, `--stated-class` and repeated
-`--condition-receipt <condition>=<ledger entry>`.
+`--condition-receipt <condition>=<ledger entry>`; a rollback adds `--reverts <operation_id> --reverts-cause
+regression|rollback_check_failed|owner_objection`, and a hold clear `--operation-type decision_class_hold_clear
+--clears-hold <operation_type>`.
 
 ### Owner runbook: freeze the real policy
 

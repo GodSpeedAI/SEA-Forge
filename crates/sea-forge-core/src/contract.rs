@@ -152,6 +152,11 @@ impl<'de> serde::Deserialize<'de> for Scope {
     }
 }
 
+/// A sha256 as 64 hex digits, either case. Callers lowercase it before comparing or recording.
+pub fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// A single path component: ASCII letters, digits, `.`, `_`, `-`; no leading dot.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -394,7 +399,7 @@ impl Rule {
             },
             "reference_match" => {
                 let source = p.take("source")?;
-                if source.len() != 64 || !source.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if !is_sha256_hex(&source) {
                     return Err(ContractError::invalid(
                         "rule reference_match: `source` must be a 64-hex-digit sha256",
                     ));

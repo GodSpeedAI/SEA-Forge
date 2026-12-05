@@ -7,11 +7,12 @@ domain type vocabulary ([types.rs]), the approvals journal ([approvals.rs]),
 the single canonical-JSON primitive ([canonical.rs]), error taxonomy
 ([errors.rs]), ID grammar ([ids.rs]), workspace path validation ([path.rs]),
 Windows named-pipe naming ([pipe_name.rs]), sandbox workload image identity
-([workload_image.rs]), and the strict YAML boundary ([yaml.rs] with
+([workload_image.rs]), frozen improvement contracts ([contract.rs]), improvement scope rules
+([improvement_scope.rs]), the improvement residue ([residue.rs]), and the strict YAML boundary ([yaml.rs] with
 [yaml/README.md]).
 
 ## Interface
-- Module tree, declared in [lib.rs]: `approvals`, `canonical`, `errors`, `ids`, `path`, `pipe_name`, `types`, `workload_image`, `yaml`.
+- Module tree, declared in [lib.rs]: `approvals`, `canonical`, `contract`, `errors`, `ids`, `improvement_scope`, `path`, `pipe_name`, `residue`, `types`, `workload_image`, `yaml`.
 - Root re-exports ([lib.rs]): `pipe_name_for` [pipe_name.rs], `RECORD_VERSION = "0.1"` [lib.rs:RECORD_VERSION], `ForgeError` [errors.rs:ForgeError].
 - Domain types ([types.rs], ~99 public structs/enums): `Intent`, `Case`, `CasePlan`, `PlanItem`, `Operation`, `AuthorityAction`, `Actor`, `ActorRole`, `AuthorityDecision`, `Verdict`, `NormalizedDisposition`, `ExecutionRequest`, `ExecutionResult`, `TraceEvent`, `EvidenceRecord`, `SettlementCriteria(Record)`, `SettlementDeclaration`, `ApprovalRequest`, `CapabilityRecord`, `CapabilityPromotionPolicy`, `SemanticEnvelope`, `MemoryItem`, `ExtensionDescriptor`, `ProjectionRecord`, `SpecPipelineRun`, `BundleManifest`, `TranscriptSummary`, and the full case/evidence/settlement/capability/projection vocabulary.
 - Approvals journal ([approvals.rs]): `approvals_path`, `append`, `load_all`, `latest_by_id`, `latest_status`, `pending`, `pending_for_case`, `check_expiry`.
@@ -19,6 +20,9 @@ Windows named-pipe naming ([pipe_name.rs]), sandbox workload image identity
 - IDs ([ids.rs]): `cell_id`, `bundle_id`, `run_id`, `case_id`, `snapshot_id`, `random_id`, `seq_id`, `valid_run_id`.
 - Paths ([path.rs]): `validate_relative_path`, `normalize_relative_path`, `path_prefix_matches`, `valid_id_segment`.
 - Pipe name ([pipe_name.rs]): `pipe_name_for`.
+- Contract ([contract.rs]): `Scope`, `Contract`, `ContractClaim`, `parse_list_file`, `manifest`, `digest_of_manifest_text`, `contract_ref`, `verify_frozen`, `load_contract`, `is_sha256_hex` — the one list-file parser and contract digest for the CLI, authority and runner.
+- Improvement scope ([improvement_scope.rs]): `read_scope`, `visible_in`, `check_operation`, `ScopeDenial` — how a record's scope is read and which scopes may see which records.
+- Residue ([residue.rs]): `Residue`, `ResidueCost`, `ResidueApplicability`, `residue_value_digest` — what a settled improvement attempt leaves behind.
 - Workload image ([workload_image.rs]): `WorkloadImage`, `InvalidWorkloadImage`.
 - YAML ([yaml.rs]): `from_str`, `from_slice`, `check_syntax`, `to_string`, `YamlError`, `MAX_INPUT_BYTES = 4 MiB`; strict adapter in [yaml/README.md].
 

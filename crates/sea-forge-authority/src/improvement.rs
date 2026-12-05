@@ -31,6 +31,8 @@ pub const VERIFIER_DIGEST_MISMATCH: &str = "verifier_digest_mismatch";
 pub const EVALUATOR_NOT_INDEPENDENT: &str = "evaluator_not_independent";
 pub const NOT_AN_IMPROVEMENT: &str = "not_an_improvement_operation";
 pub const REPORT_REFUSED: &str = "report_refused";
+/// A plain settlement of an operation `improve open` allowed: only `settle_improvement` judges it.
+pub const REQUIRES_IMPROVE_SETTLE: &str = "improvement_requires_improve_settle";
 
 /// What `settle_improvement` takes beyond the operation: the residue to record and the runner digest the
 /// report states.
@@ -42,6 +44,11 @@ pub struct ImprovementSettle {
 
 fn refusal(prefix: &str, why: impl std::fmt::Display) -> CepAuthorityError {
     CepAuthorityError::Evidence(format!("{prefix}: {why}"))
+}
+
+/// Whether an allow's claims mark the operation as one `improve open` opened.
+pub(crate) fn is_improvement_operation(claims: Option<&Map<String, Value>>) -> bool {
+    claims.is_some_and(|c| c.contains_key(CLAIM_IMPROVEMENT))
 }
 
 /// The checks that make a settlement an improvement settlement. They run before any evidence is

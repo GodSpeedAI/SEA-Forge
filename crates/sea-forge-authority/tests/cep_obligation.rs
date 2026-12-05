@@ -399,6 +399,34 @@ fn known_zero_is_supported_and_settled_once() {
 }
 
 #[test]
+fn the_settlement_record_is_closed_and_the_obligation_detail_rides_on_the_extension() {
+    let s = scenario(W, 30);
+    let ids = s.standard(&[s.run(Some(0))]);
+    s.wait_close();
+    s.close(&ids).unwrap();
+    let done = s.settle().unwrap();
+    // The CEP settlement record's own fields, none of ours.
+    const CLOSED: [&str; 4] = [
+        "settlement_id",
+        "settlement_status",
+        "transformation_ref",
+        "question_ref",
+    ];
+    let record = done.envelope["settlements"][0].as_object().unwrap();
+    for key in record.keys() {
+        assert!(
+            CLOSED.contains(&key.as_str()) || key == "threshold_basis",
+            "{key} is not a field of the closed CEP settlement record"
+        );
+    }
+    assert!(record["threshold_basis"].is_string());
+    let ext = &done.envelope["extensions"]["godspeed.settlement_packet"];
+    assert_eq!(ext["epistemic_status"], "supported");
+    assert_eq!(ext["admissible_runs"], 1);
+    assert!(ext["basis"]["expectation_digest"].is_string());
+}
+
+#[test]
 fn known_nonzero_is_contradicted_and_rejected() {
     let s = scenario(W, 30);
     assert_eq!(

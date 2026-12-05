@@ -419,14 +419,85 @@ fn a_receipt_from_another_scope_or_the_requests_own_operation_does_not_hold() {
     // The contract_ref is owner scope, so a global request is malformed rather than silently owner.
     let res = with(&c, OPEN, |s| s.decide(&req, &svc()));
     assert!(res.is_err(), "{res:?}");
-    // A bogus entry id holds nothing.
+    // A cited receipt that does not exist has no scope, so it is visible nowhere: deny, not escalate.
     let req = request(
         &c,
         "op-bogus",
         "test_addition",
         json!({"condition_receipts": {"ci_green": "01NOSUCHENTRY"}}),
     );
+    let d = decide(&c, OPEN, &req);
+    assert_eq!(d.decision.verdict, Verdict::Deny);
+    assert_eq!(reasons(&d), vec!["scope_violation".to_string()]);
+}
+
+/// A plain (non-improvement) operation settled with a question named like the condition.
+fn throwaway_packet(c: &Cell, op: &str, question: &str) -> String {
+    root();
+    let mut req = request(c, op, "improve.open", json!({}));
+    let ext = req["extensions"]["godspeed.authority_request"]
+        .as_object_mut()
+        .unwrap();
+    ext.remove("contract_ref");
+    ext.remove("operation_type");
+    let d = decide(c, OPEN, &req);
+    assert_eq!(
+        d.decision.verdict,
+        Verdict::Allow,
+        "{:?}",
+        d.decision.reason
+    );
+    let packet = json!({
+        "envelope_id": format!("env-evidence_packet-{op}"),
+        "cep_version": "1.0.0", "envelope_version": "1.0", "envelope_kind": "evidence_packet",
+        "created_at": "2026-10-04T12:05:00Z", "created_by": "cognate-realitytrace-adapter",
+        "scope": {"evaluation_context": "godspeed-evidence_packet", "world_ref": c.world},
+        "boundary_record": {"scope": "evidence for one operation", "included_sections": ["evidence", "questions"],
+            "excluded_sections": [], "known_omissions": ["only RealityTrace-recorded evidence"], "unknowns": [],
+            "redactions": [], "compression_notes": [], "out_of_scope_entities": [], "classification": "internal", "limitations": []},
+        "completeness_status": "partial", "omission_status": "marked",
+        "provenance_refs": [format!("prov-{op}-ev")], "validation_status": "valid",
+        "lineage_refs": [format!("env-execution_trace-{op}")],
+        "provenance": [{"provenance_id": format!("prov-{op}-ev"), "source_system_refs": ["realitytrace"],
+            "producer_refs": ["cognate-realitytrace-adapter"], "production_method": "evidence_packaging", "created_at": "2026-10-04T12:05:00Z"}],
+        "questions": [{"question_id": question, "question_form": "Is it green?"}],
+        "evidence": [{"evidence_id": "ev-1", "evidence_type": "test_result", "question_ref": question,
+            "target_entity_ref": "concept:runtime_execution", "direction": "supports", "reliability": "high"}],
+        "extensions": {
+            "cep.profile": {"profile_id": "godspeed.evidence_packet", "profile_version": "1.0.0"},
+            "godspeed.evidence_packet": {"operation_id": op,
+                "authority_decision_ref": format!("env-authority_decision-{op}"),
+                "execution_trace_ref": format!("env-execution_trace-{op}")}
+        }
+    });
+    with(c, OPEN, |s| {
+        s.submit_evidence(&packet, &svc()).unwrap();
+        let done = s.settle(op, &svc()).unwrap();
+        assert_eq!(done.status, "settled");
+        done.committed.entry_ulid().to_string()
+    })
+}
+
+#[test]
+fn a_throwaway_settlement_with_a_question_named_like_the_condition_does_not_hold() {
+    let c = cell();
+    let fake = throwaway_packet(&c, "op-throwaway", "ci_green");
+    let req = request(
+        &c,
+        "op-fake-auto",
+        "test_addition",
+        json!({"condition_receipts": {"ci_green": fake}}),
+    );
     assert_eq!(decide(&c, OPEN, &req).decision.verdict, Verdict::Escalate);
+    // The same cell accepts a real improvement settlement for the same condition.
+    let real = settled_packet(&c, "proof-real", &["ci_green"], "op-proof-real");
+    let req = request(
+        &c,
+        "op-real-auto",
+        "test_addition",
+        json!({"condition_receipts": {"ci_green": real}}),
+    );
+    assert_eq!(decide(&c, OPEN, &req).decision.verdict, Verdict::Allow);
 }
 
 #[test]

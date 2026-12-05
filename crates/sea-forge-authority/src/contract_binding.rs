@@ -64,17 +64,21 @@ pub struct ContractClaim {
 
 impl ContractClaim {
     pub fn parse(value: &Value) -> Result<Self, ContractBindError> {
-        let bad = |m: &str| ContractBindError::Malformed(m.into());
-        let obj = value.as_object().ok_or_else(|| bad("must be an object"))?;
+        let malformed = |m: &str| ContractBindError::Malformed(m.into());
+        let obj = value
+            .as_object()
+            .ok_or_else(|| malformed("must be an object"))?;
         let field = |k: &str| obj.get(k).and_then(Value::as_str);
-        let id = field("id").ok_or_else(|| bad("id must be a string"))?;
+        let id = field("id").ok_or_else(|| malformed("id must be a string"))?;
         if id.is_empty()
             || id.starts_with('.')
             || !id
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         {
-            return Err(bad("id must be a plain name (letters, digits, - _ .)"));
+            return Err(malformed(
+                "id must be a plain name (letters, digits, - _ .)",
+            ));
         }
         let scope = match field("scope") {
             None => Scope::Owner,
@@ -82,11 +86,11 @@ impl ContractClaim {
         };
         // DR-2: no client-scoped contract is allowed before S7.
         if matches!(scope, Scope::Client(_)) {
-            return Err(bad("client_scope_unavailable"));
+            return Err(malformed("client_scope_unavailable"));
         }
-        let sha256 = field("sha256").ok_or_else(|| bad("sha256 must be a string"))?;
-        if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(bad("sha256 must be 64 hex characters"));
+        let sha256 = field("sha256").ok_or_else(|| malformed("sha256 must be a string"))?;
+        if !sea_forge_core::contract::is_sha256_hex(sha256) {
+            return Err(malformed("sha256 must be 64 hex characters"));
         }
         Ok(Self {
             id: id.to_string(),

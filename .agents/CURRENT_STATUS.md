@@ -1,17 +1,18 @@
 # Current status
 
-**Status revision:** 442
+**Status revision:** 443
 
-**Stage:** #170: circuit breaker
+**Stage:** #158 review fixes (laneB)
 
-**Summary:** decision-class-holds stream; a for-cause rollback of a class:auto decision holds its type (owner class) until an owner-approved decision_class_hold_clear
+**Summary:** Improvement checks cannot be bypassed by plain settle; triage conditions need real improvement settlements; unresolvable receipts deny; CLI --reverts/--reverts-cause/--clears-hold; obligation settlement record closed; READMEs, is_sha256_hex, renames, docs; server fixtures declare criteria
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test cep_decision_class: 13 passed (job 20261205-033433-621570)
+- cargo test sea-forge-authority (11 suites + lib, 275 tests): pass
+- cargo test core --lib, cli improve_loop/conformance_m13/contract, case-runner case_guard_writers: pass
 
 **Limits:**
 
-- improve CLI has no --reverts/--clears-hold flag yet
+- CEP validator (uv) not on worker: NOT_RUN; obligation packet still lacks evidence/questions required by the profile
 
-**Next:** #175
+**Next:** lead review and push
