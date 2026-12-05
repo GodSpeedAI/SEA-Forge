@@ -1,23 +1,18 @@
 # Current status
 
-**Status revision:** 462
+**Status revision:** 466
 
-**Stage:** #168: refuse planning with no criterion (CLI and server)
+**Stage:** #158 owner decisions of 2026-12-05 recorded
 
-**Summary:** v0.6.0 is published (release PR #134, merge 4086ccfe) and ships the #160 no-criterion warning, so #168 lands: planning an item that declares no criterion fails with no_criterion and allocates no run, on both the CLI and the server path (the refusal now lives in the shared validate_proposal, so a criterion-less submit is refused before any case state is written or run allocated, with the same error code and message); the message says how to fix it. Fixtures that planned criterion-less items now declare require_exit_zero (process items) or require_approval (a human task). Carried forward: #177 merged (620288dc; #159-#165, #167, #169-#171 closed); make_stage_root uses a per-process counter and retries on AlreadyExists; Release Please bumps minor before 1.0 (#179); REL-01 in .agents/DEBT.md (pointer in OBSERVED_DEBT.md): interfaces break without compatibility shims; retried improve settle (#182) and retried CEP decisions including improve open (#184, closes #183) replay the stored record instead of conflicting; improvement_cross_domain installs its contract once (#181); Gauntlet 0.1.4 tagged with model-rung shadow verdicts and labels, judged by Claude Haiku on the verifier role (owner decision on #173); #166 token ceiling rule recorded on the issue (lowest sufficient amount).
+**Summary:** Current state of #158: v0.6.0 is released. Merged: #177 (verifiable improvement), #179 (bump-minor-pre-major, REL-01 entry), #181 (cross-domain test race), #182 (improve settle reuses the stored evidence packet), #184 (closes #183: a retried improve open with an identical request_action replays the stored decision, while a different one returns ledger_integrity_error; its test failed before the fix and passed after), #188 (closes #152: the godspeed CLI and doctor) and #189 (#117 receipt audit and acceptance tests; 15 of 16 old-branch receipt commits were already on main, 1 superseded). Open: #180 (#168, the CLI and the server both refuse a plan with no criterion), #187 (#166 pilot support). This change records the owner's 2026-12-05 decisions in DECISION-LOG.md (OD-5-1 to OD-5-7): the #166 ceiling and pilot order, Haiku as the shadow judge, the #176 rulings on Other, Demote and SFWP routes, and REL-01's rule as ADR-018. Under ADR-018, SFWP, CEP records and the CLI (both the sea-forge and godspeed binaries) are public and keep a shim for at least one minor release; removing a shim in its announced release is not itself a break; the Rust crates are internal; 1.0.0 follows one minor release under the rule. REL-01's close step matches ADR-018 and REL-01 stays open until 1.0.0 ships under the rule. Cognate #100 renamed the identity package to @godspeedai/cognate-identity; its first npm publish is the owner's step.
 
 **Verified:**
 
-- remote job 20261205-142144-285d8c: cargo test -p sea-forge-planner -p sea-forge-cli: 32 targets ok (before the server-path change)
-- #184 remote job 20261205-174107-47f891: sea-forge-authority and sea-forge-cli tests ok
-- server-path fix, remote job 20261205-202842-f82261: cargo test --no-fail-fast -p sea-forge-planner -p sea-forge-server -p sea-forge-cli -p sea-forge-case-runner: only the seven worker-environment failures remained (conformance_m16: t16_6_portable_swe_seed_artifacts_are_hashed_and_run_correlated, t16_6_swe_seed_commit_mismatch_rejects_but_preserves_transcript, t16_8_late_swe_seed_declaration_reconciles_at_read_time, t16_8_late_swe_seed_declaration_reconciles_on_server_startup, t16_8_server_owned_swe_seed_declaration_is_refused_without_an_external_gate; file_effect_observation: file_claims_require_scoped_resource_evidence_even_with_forged_witnesses; security_acceptance_v1: security_v1_a_sec12_resource_rejection_cannot_settle_as_success), plus sfwp_supervisor which job 20261205-204243-896435 then fixed and passed with conformance_case_episode
-- the seven worker-environment server-test failures (no Postgres on the worker) are the same ones that fail on main without this change; CI covers them
+- docs-only change; no code touched
 
 **Limits:**
 
-- macOS staging fix verified by CI only.
-- No interface deprecation rule yet (REL-01).
-- Postgres- and isolation-gated tests NOT_RUN on the ARM64 worker; CI runs them.
-- Remote clippy for sea-forge-sandbox fails on the aarch64 worker with dead-code errors in socket_policy.rs, a file this change does not touch; clippy for planner and server was not confirmed clean.
+- ADR-018 is a rule, not enforcement: no CI check yet detects an unshimmed public break.
+- Worker-environment server-test failures on the remote worker (no Postgres): conformance_m16 (5), file_effect_observation (1), security_acceptance_v1 (1); CI covers them.
 
-**Next:** Gauntlet 0.1.4 release build, then the Haiku shadow config check; #173 waits for about 20 labelled verdicts; #166 needs the owner's contract freeze.
+**Next:** In order: (1) #166: draft the 30-task contract and run the 5-task pilot, then the owner freezes the contract; (2) #137: the owner publishes @godspeedai/cognate-identity, then align Horizon and Workbench and add the exact-version gate; (3) #141: single Horizon ingress, device UV gate and bootstrap, unblocked by #188; (4) #142: CaseContext handoff and trace correlation, the joined proof; (5) #117: owner decision on a host-managed SEA service principal with peer verification, then the joined receipt proof; (6) #176: split into tickets.
