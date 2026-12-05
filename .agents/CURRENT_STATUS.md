@@ -1,20 +1,17 @@
 # Current status
 
-**Status revision:** 436
+**Status revision:** 437
 
-**Stage:** #165: improve open/settle, residue, card, digest
+**Stage:** #167: cross-domain insurance triage demonstration
 
-**Summary:** Improvement operations on the CEP path: improve open/settle, residue on the settlement packet with its digest on the receipt, disposition card and weekly digest, runner submit phase
+**Summary:** Synthetic policy and triage note, draft contract (reference_match, fields_present, human_judgment), end-to-end test settling reviewer-absent (escalated) then present (accepted), runbook for the owner
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test improvement_loop --test cep_contract_binding --test cep_authority --lib: pass
-- cargo test -p sea-forge-cli --test improve_loop: 5 pass
-- scripts python3 -m unittest tests/test_improvement_runner.py: 19 pass
-- cargo clippy -p sea-forge-core -p sea-forge-authority -p sea-forge-cli --lib --bins --tests -D warnings: clean
+- rb.sh job 20261205-031304-cb1973 cargo test -p sea-forge-authority --test improvement_cross_domain: 2 passed
 
 **Limits:**
 
-- CLI uses one --world file and default settlement criteria; no RealityTrace corroboration on the CLI path
+- Real freeze (sudo) and the real reviewer's judgment are owner-only; results/ is a dry run in a temp contracts root
 
-**Next:** #167/#169/#173 read residue from the settlement packet
+**Next:** Owner runs RUNBOOK.md
