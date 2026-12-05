@@ -545,6 +545,42 @@ fn a_settled_operation_settles_again_as_a_replay_without_a_second_receipt() {
 }
 
 #[test]
+fn a_settle_retried_after_the_clock_moves_on_still_replays() {
+    let c = cell();
+    let digest = freeze("loop-late", &["C1", "C2"]);
+    open_op(&c, "loop-late", "op-late");
+    let bytes = report(&digest, RUNNER, &[("C1", "supported"), ("C2", "supported")]);
+    settle_report(&c, "op-late", "evaluator-1", &bytes).unwrap();
+    let rows = evidence_rows(&c, "op-late");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let again = settle_report(&c, "op-late", "evaluator-1", &bytes).unwrap();
+    assert!(again.outcome.replayed);
+    assert!(again.receipt.is_none());
+    assert_eq!(again.disposition, "accepted");
+    assert_eq!(evidence_rows(&c, "op-late"), rows);
+}
+
+#[test]
+fn a_different_report_for_a_settled_operation_is_refused_not_replayed() {
+    let c = cell();
+    let digest = freeze("loop-diff", &["C1", "C2"]);
+    open_op(&c, "loop-diff", "op-diff");
+    let bytes = report(&digest, RUNNER, &[("C1", "supported"), ("C2", "supported")]);
+    settle_report(&c, "op-diff", "evaluator-1", &bytes).unwrap();
+    let rows = evidence_rows(&c, "op-diff");
+    let other = report(
+        &digest,
+        RUNNER,
+        &[("C1", "contradicted"), ("C2", "supported")],
+    );
+    refused(
+        settle_report(&c, "op-diff", "evaluator-1", &other),
+        "report_refused",
+    );
+    assert_eq!(evidence_rows(&c, "op-diff"), rows);
+}
+
+#[test]
 fn a_settlement_without_residue_is_unchanged_for_readers_that_do_not_know_the_field() {
     let c = cell();
     // No improvement: a plain operation settles through the unchanged path.
