@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 454
+**Status revision:** 455
 
-**Stage:** #183: improve open replays
+**Stage:** #117: SEA-side receipt replay port
 
-**Summary:** A retried improve open (same request, any later second) now returns the stored authority decision as a replay with no new ledger entry, instead of failing with ledger_integrity_error idempotency key payload conflict; a different request for the same operation is refused. Cause: AuthorityDecision.decided_at and audit timestamps come from the engine clock, so re-evaluating wrote a different payload under cep:<op>. Fix: CepAuthorityService::decide looks up the committed decision for the operation key before evaluating and replays it when the recorded action equals the request's (request_action extracted from evaluate). First-time decision clock semantics unchanged. Carry forward: v0.6.0 published; #168 refusal landed or landing in #180; REL-01 in .agents/DEBT.md; #182 settle replay; Gauntlet shadow verdicts judged by Claude Haiku.
+**Summary:** Audit of 16 receipt/replay commits on ticket/117-replay-access: 15 already on main, 1 superseded, 0 missing. Added three socket tests to conformance_cep_authority.rs proving attempt-vs-receipt, producer/subject/issuer/disposition/finality preservation, and historical missing fields not reclassifying. No production code changed.
 
 **Verified:**
 
-- remote rb job 20261205-174107-47f891 (cargo fmt --check; cargo test -p sea-forge-authority -p sea-forge-cli): all test results ok; new open-replay tests red in job 20261205-173846-fa5723 first
+- remote job 20261205-194145-342d22: cargo test -p sea-forge-server --test conformance_cep_authority, 30 passed 0 failed
 
 **Limits:**
 
-- Postgres/isolation-gated tests NOT_RUN on the worker; sea-forge-server not run
+- RealityTrace ingestion is Cognate PR #97; Cognate client does not authenticate the SEA socket peer; no joined receipt proof claimed.
 
-**Next:** Merge the #183 PR when CI is green
+**Next:** Merge after CI; Cognate side and joined proof remain for #117.
