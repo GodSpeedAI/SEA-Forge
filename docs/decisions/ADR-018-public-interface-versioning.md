@@ -26,7 +26,8 @@ nothing outside this repository builds against them. They may change in any rele
 **Deprecation rule.** A breaking change to a public interface ships with a compatibility shim. The shim
 keeps the old form working for at least one minor release and warns each time the old form is used.
 It is removed in a later minor release. The change's commit names the shim and the release that removes
-it. Stored evidence is never broken: a record shape that has been written keeps a reader forever,
+it. Removing a shim in the release its commit named, or later, is not itself a breaking change that needs
+another shim: the compatibility period is what the rule promises. Stored evidence is never broken: a record shape that has been written keeps a reader forever,
 even after writers stop producing it (for example `ArtifactType::Other`, #176).
 
 **1.0.0.** Release 1.0.0 (a `Release-As: 1.0.0` footer) after one minor release has shipped under this
