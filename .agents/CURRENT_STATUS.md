@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 454
+**Status revision:** 455
 
-**Stage:** #183: improve open replays
+**Stage:** #158 owner decisions of 2026-12-05 recorded
 
-**Summary:** A retried improve open (same request, any later second) now returns the stored authority decision as a replay with no new ledger entry, instead of failing with ledger_integrity_error idempotency key payload conflict; a different request for the same operation is refused. Cause: AuthorityDecision.decided_at and audit timestamps come from the engine clock, so re-evaluating wrote a different payload under cep:<op>. Fix: CepAuthorityService::decide looks up the committed decision for the operation key before evaluating and replays it when the recorded action equals the request's (request_action extracted from evaluate). First-time decision clock semantics unchanged. Carry forward: v0.6.0 published; #168 refusal landed or landing in #180; REL-01 in .agents/DEBT.md; #182 settle replay; Gauntlet shadow verdicts judged by Claude Haiku.
+**Summary:** Current state of #158: v0.6.0 is released. #177, #179, #181, #182 and #184 are merged. #180 (#168, refuse planning with no criterion) is open with auto-merge on. This change records the owner's 2026-12-05 decisions in DECISION-LOG.md (OD-5-1 to OD-5-7): the #166 ceiling and pilot order, Haiku as the shadow judge, the #176 rulings on Other, Demote and SFWP routes, and REL-01's versioning rule as ADR-018 (SFWP, CEP records and CLI public; Rust crates internal; shim for at least one minor release; 1.0.0 after one minor release under the rule). REL-01 stays open until 1.0.0 ships under the rule.
 
 **Verified:**
 
-- remote rb job 20261205-174107-47f891 (cargo fmt --check; cargo test -p sea-forge-authority -p sea-forge-cli): all test results ok; new open-replay tests red in job 20261205-173846-fa5723 first
+- docs-only change; no code touched
 
 **Limits:**
 
-- Postgres/isolation-gated tests NOT_RUN on the worker; sea-forge-server not run
+- ADR-018 is a rule, not enforcement: no CI check yet detects an unshimmed public break.
 
-**Next:** Merge the #183 PR when CI is green
+**Next:** #166 pilot on 5 tasks outside the contract; blocker tickets #137, #141, #142, #117 in dependency order; #176 split into tickets.

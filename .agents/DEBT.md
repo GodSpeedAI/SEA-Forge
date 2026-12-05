@@ -1948,7 +1948,7 @@ honest. IDs are `M-nn` (migration) to avoid colliding with the repository's own 
 - **Next:** read the first few nightly artifacts and either recalibrate per environment or move to a self-hosted runner.
 
 ## REL-01: interfaces still break without compatibility shims (blocks 1.0)
-- **Status:** open. **Observed** (2026-12-05).
+- **Status:** open; rule adopted 2026-12-05 (ADR-018). Closes when 1.0.0 ships under the rule. **Observed** (2026-12-05).
 - **What:** public interfaces change with no shim or deprecation period. The owner addendum of 2026-11-16 allows it ("break interfaces freely"). Recent examples: #133 moved the public Rust timestamp types from chrono to time and the ledger key re-exports to ed25519-dalek 3. #158 closed the CEP settlement record and moved per-question epistemic status into `extensions.godspeed.settlement_packet`.
 - **Impact:** a 1.0.0 version would promise a stability the project does not keep. Release Please proposed 1.0.0 because #133 is marked breaking. PR #179 sets `bump-minor-pre-major`, so breaking changes bump the minor version until this is closed.
 - **Close:** decide which interfaces are public: the Rust crates, SFWP, CEP records, the CLI. Give each a versioning and deprecation rule (shim for at least one minor release, then remove). Then release 1.0.0 with a `Release-As: 1.0.0` footer.
