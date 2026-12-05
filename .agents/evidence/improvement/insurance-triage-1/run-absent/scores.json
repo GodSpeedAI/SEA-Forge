@@ -1,0 +1,35 @@
+{
+  "baseline": "A",
+  "candidate": "B",
+  "claims": {
+    "C1": {
+      "mandatory": true,
+      "outcome": "supported",
+      "rule": "reference_match",
+      "source": "c538d2144de3aa0909338cbbacf43652b3bd4850ccd55dc01d6224f28050ca9d"
+    },
+    "C2": {
+      "fields": [
+        "claim_ref",
+        "policy_ref",
+        "loss_type",
+        "date_of_loss",
+        "cited_clause",
+        "coverage_conclusion",
+        "recommended_action"
+      ],
+      "mandatory": true,
+      "missing": [],
+      "outcome": "supported",
+      "rule": "fields_present"
+    },
+    "C3": {
+      "basis": "no_attestation",
+      "mandatory": true,
+      "outcome": "unresolved",
+      "rule": "human_judgment"
+    }
+  },
+  "contract_sha256": "af91f444786603e664a9534e98c6c54d60c73f96a93d968effd232b5b104ca06",
+  "seed": 158
+}

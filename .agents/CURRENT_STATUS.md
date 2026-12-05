@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 444
+**Status revision:** 445
 
-**Stage:** #167: wizard runs only useradd/install sudo commands
+**Stage:** #167: owner ran the insurance triage demonstration
 
-**Summary:** run-demo.sh refuses any command from contract init other than sudo useradd / sudo install
+**Summary:** Owner froze contract af91f444… and ran run-demo.sh: reviewer absent escalated (C3 unresolved, no_attestation); reviewer present accepted with receipt and residue
 
 **Verified:**
 
-- bash -n + shellcheck run-demo.sh: clean
+- owner run 2026-12-05T04:14Z: absent card escalated, present card accepted (ledger 01M926JTSATBFTBT9Y8W038KWW)
 
 **Limits:**
 
-- wizard end-to-end run is the owner's (needs sudo)
+- synthetic document; claim limited to this one triage note
 
-**Next:** owner runs run-demo.sh from the integration worktree
+**Next:** none for #167
