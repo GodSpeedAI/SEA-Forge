@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import pathlib
 import os
 import re
 import shlex
@@ -213,7 +214,7 @@ def apply_commit_files(repo, wt, commit, files):
         target = os.path.join(wt, f)
         if show.returncode == 0:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            open(target, "wb").write(show.stdout)
+            pathlib.Path(target).write_bytes(show.stdout)
         elif os.path.exists(target):
             os.remove(target)
 
@@ -316,7 +317,7 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
                 subprocess.run(["tar", "-x", "-C", wt], input=tar.stdout, capture_output=True)
         usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
         ifile = os.path.join(scratch, f"instruction-{arm}-{task['task_id']}-{repeat}.txt")
-        open(ifile, "w").write(instruction)
+        pathlib.Path(ifile).write_text(instruction)
         env = {**os.environ, "IMPROVEMENT_INSTRUCTION_FILE": ifile, "IMPROVEMENT_USAGE_FILE": usage,
                "IMPROVEMENT_MODEL": a.model, "IMPROVEMENT_WORKTREE": wt}
         cmd = shlex.split(a.agent_cmd.replace("{model}", a.model))
@@ -330,7 +331,7 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
         tokens = None  # unknown is not zero: a missing or unparsable usage file fails closed
         if os.path.exists(usage):
             try:
-                tokens = int(json.load(open(usage))["tokens"])
+                tokens = int(json.loads(pathlib.Path(usage).read_text())["tokens"])
             except (ValueError, TypeError, KeyError, json.JSONDecodeError):
                 tokens = None
         if status == "ok" and tokens is None:
@@ -512,8 +513,8 @@ def score_claims(a, show, contract_sha, store):
     reg_rows = rows_from_show(show, "regression")
     obs = store.observations()
     stop = store.read_json("outcome.json")
-    inputs = json.load(open(a.claim_inputs)) if a.claim_inputs else {}
-    static = json.load(open(a.static_estimates)) if a.static_estimates else {}
+    inputs = json.loads(pathlib.Path(a.claim_inputs).read_text()) if a.claim_inputs else {}
+    static = json.loads(pathlib.Path(a.static_estimates).read_text()) if a.static_estimates else {}
     mj = majority(a.repeats)
     base = arm_results(obs, contract_sha, a.baseline)
     cand = arm_results(obs, contract_sha, a.candidate)
@@ -539,7 +540,7 @@ def score_claims(a, show, contract_sha, store):
             res = rules.static_ratio(static.get("before"), static.get("after"), p["max"])
         elif p["rule"] == "reference_match":
             i = inputs.get(cid, {})
-            doc = open(i["document_path"], "rb").read() if i.get("document_path") else None
+            doc = pathlib.Path(i["document_path"]).read_bytes() if i.get("document_path") else None
             res = rules.reference_match(i.get("quote"), doc, p["source"])
         elif p["rule"] == "fields_present":
             res = rules.fields_present(inputs.get(cid, {}).get("document"), p["fields"])
@@ -600,7 +601,7 @@ def cmd_report(a):
         "runner_version": VERSION, "verifier_sha256": verifier_sha256(),
     }
     store.write_json("report.json", report)
-    print(f"report.json digest {sha256_bytes(open(os.path.join(store.dir, 'report.json'), 'rb').read())}")
+    print(f"report.json digest {sha256_bytes(pathlib.Path(os.path.join(store.dir, 'report.json')).read_bytes())}")
     return 0
 
 

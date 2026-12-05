@@ -3,6 +3,7 @@ Run: python3 -m unittest scripts/tests/test_improvement_runner.py"""
 import hashlib
 import io
 import json
+import pathlib
 import os
 import stat
 import subprocess
@@ -124,13 +125,13 @@ class GitTasks(Base):
                                  "--test-cmd", TEST_CMD, "--out", self.draft,
                                  "--scratch", os.path.join(self.tmp.name, "scratch-b"))
         self.assertEqual(code, 0)
-        return pr.parse_list_file(open(os.path.join(self.draft, "tasks.md")).read())
+        return pr.parse_list_file(pathlib.Path(os.path.join(self.draft, "tasks.md")).read_text())
 
     def test_build_tasks_filters_and_logs_rejections(self):
         rows = self.build()
         self.assertEqual([r["task_id"] for r in rows], ["T001", "T002"])
         self.assertEqual(rows[0]["test_files"], "test_x.py")
-        rejected = dict(l.split("\t")[::-1] for l in open(os.path.join(self.draft, "rejected-commits.log")).read().splitlines())
+        rejected = dict(l.split("\t")[::-1] for l in pathlib.Path(os.path.join(self.draft, "rejected-commits.log")).read_text().splitlines())
         self.assertEqual(sorted(rejected), ["no_single_parent", "no_test_changes", "tests_pass_at_parent"])
 
     def start(self, *extra, tokens=None, **env):
@@ -146,7 +147,7 @@ class GitTasks(Base):
         return self.invoke(*args), args
 
     def lines(self):
-        return open(os.path.join(self.evid, "observations.jsonl")).read().splitlines()
+        return pathlib.Path(os.path.join(self.evid, "observations.jsonl")).read_text().splitlines()
 
     def test_run_records_and_stopped_run_resumes_without_repeats(self):
         (code, _, _), args = self.start()
@@ -156,7 +157,7 @@ class GitTasks(Base):
         self.assertTrue(all(json.loads(l)["pass"] for l in first))
         # Simulate a stop after two finished lines (plus a torn partial line), then resume.
         p = os.path.join(self.evid, "observations.jsonl")
-        open(p, "w").write("\n".join(first[:2]) + '\n{"key": "torn')
+        pathlib.Path(p).write_text("\n".join(first[:2]) + '\n{"key": "torn')
         code, _, _ = self.invoke(*args)
         self.assertEqual(code, 0)
         after = self.lines()
@@ -171,7 +172,7 @@ class GitTasks(Base):
     def test_token_ceiling_stops_unresolved_and_records_cost(self):
         (code, _, err), _ = self.start(STUB_TOKENS=200_000)
         self.assertEqual(code, pr.EXIT_STOPPED)
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual((out["outcome"], out["basis"]), ("unresolved", "token_ceiling"))
         self.assertEqual(out["tokens_total"], 200_000)
         self.assertEqual(len(self.lines()), 1)
@@ -180,19 +181,19 @@ class GitTasks(Base):
     def test_time_ceiling_stops_unresolved(self):
         (code, _, _), _ = self.start("--max-seconds", "1", STUB_SLEEP=5)
         self.assertEqual(code, pr.EXIT_STOPPED)
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual(out["basis"], "time_ceiling")
         self.assertGreater(out["seconds_total"], 0)
 
     def test_experiment_ceiling(self):
         (code, _, _), _ = self.start("--experiment-max-tokens", "150", STUB_TOKENS=100)
         self.assertEqual(code, pr.EXIT_STOPPED)
-        self.assertEqual(json.load(open(os.path.join(self.evid, "outcome.json")))["basis"], "experiment_token_ceiling")
+        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())["basis"], "experiment_token_ceiling")
 
     def test_contract_changed_mid_run_stops_runner(self):
         (code, _, _), _ = self.start(STUB_TAMPER_AFTER_FIRST=1)
         self.assertEqual(code, pr.EXIT_STOPPED)
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual((out["outcome"], out["basis"]), ("unresolved", "contract_digest_mismatch"))
         self.assertEqual(len(self.lines()), 1)
 
@@ -208,7 +209,7 @@ class GitTasks(Base):
         os.remove(os.path.join(self.evid, "run-config.json"))
         code, _, _ = self.invoke(*args)
         self.assertEqual(code, pr.EXIT_STOPPED)
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual(out["basis"], "aa_noise_too_large")
         self.assertFalse(any(json.loads(l)["arm"] == "cand" for l in self.lines()))
 
@@ -253,11 +254,11 @@ class ScoreReport(Base):
         code, out, _ = self.invoke("score", "--contract", "c-1",
                                    "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
         self.assertEqual((code, out.strip()), (0, "C1: supported"))
-        scores = json.load(open(os.path.join(self.evid, "scores.json")))
+        scores = json.loads(pathlib.Path(os.path.join(self.evid, "scores.json")).read_text())
         self.assertEqual(scores["claims"]["C1"]["mcnemar_reported_only"]["p_value"], 1.0)
         code, _, _ = self.invoke("report", "--contract", "c-1", "--evidence-dir", self.evid)
         self.assertEqual(code, 0)
-        rep = json.load(open(os.path.join(self.evid, "report.json")))
+        rep = json.loads(pathlib.Path(os.path.join(self.evid, "report.json")).read_text())
         self.assertEqual(rep["contract_sha256"], sha)
         self.assertEqual(rep["verifier_sha256"], pr.verifier_sha256())
         self.assertEqual(len(rep["verifier_sha256"]), 64)
@@ -285,12 +286,12 @@ class ScoreReport(Base):
         code, _, _ = self.invoke("score", "--contract", "c-1",
                                  "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
         self.assertEqual(code, pr.EXIT_STOPPED)
-        self.assertEqual(json.load(open(os.path.join(self.evid, "outcome.json")))["basis"], "contract_digest_mismatch")
+        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())["basis"], "contract_digest_mismatch")
 
     def test_rows_come_from_show_json(self):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
         self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
-        show = json.load(open(os.path.join(self.d, "contract.json")))
+        show = json.loads(pathlib.Path(os.path.join(self.d, "contract.json")).read_text())
         self.assertEqual(len(pr.rows_from_show(show, "tasks")), 30)
         self.assertEqual(len(pr.rows_from_show(show, "regression")), 5)
         with self.assertRaises(pr.Stop):
@@ -308,7 +309,7 @@ class ScoreReport(Base):
         self.assertEqual(cm.exception.basis, "aa_noise_too_large")
 
     def test_runner_never_writes_to_contracts_root(self):
-        src = open(os.path.join(pr.HERE, "paired_runner.py")).read()
+        src = pathlib.Path(os.path.join(pr.HERE, "paired_runner.py")).read_text()
         self.assertNotIn("/var/lib/godspeed", src)
         self.assertNotIn("CONTRACTS_ROOT", src)
 
@@ -346,7 +347,7 @@ class Submit(Base):
     def test_submit_forwards_the_report_and_the_cli_decides(self):
         code, out, _ = self.submit("--policy", "/p.yaml", "--owner-minutes", "3")
         self.assertEqual((code, out.strip()), (0, "disposition=accepted"))
-        argv = json.load(open(self.args_file))
+        argv = json.loads(pathlib.Path(self.args_file).read_text())
         self.assertEqual(argv[:6], ["improve", "--root", "/cell", "--world", "w=/x/w.sea", "--policy"])
         self.assertIn("settle", argv)
         self.assertEqual(argv[argv.index("--report") + 1], os.path.join(self.evid, "report.json"))
@@ -374,7 +375,7 @@ class Submit(Base):
             rep.observe(sha, "base"); rep.observe(sha, "cand")
             rep.invoke("score", "--contract", "c-1", "--evidence-dir", rep.evid, "--baseline", "base", "--candidate", "cand")
             rep.invoke("report", "--contract", "c-1", "--evidence-dir", rep.evid, "--repo", rep.tmp.name)
-            body = json.load(open(os.path.join(rep.evid, "report.json")))
+            body = json.loads(pathlib.Path(os.path.join(rep.evid, "report.json")).read_text())
             self.assertEqual((body["baseline"], body["candidate"]), ("base", "cand"))
             self.assertEqual(body["repository"], os.path.basename(os.path.realpath(rep.tmp.name)))
         finally:
@@ -402,7 +403,7 @@ class Pilot(GitTasks):
                            "--evidence-dir", self.evid, "--scratch", os.path.join(self.tmp.name, "scratch-p"), *extra)
 
     def body(self):
-        return json.load(open(os.path.join(self.evid, "pilot.json")))
+        return json.loads(pathlib.Path(os.path.join(self.evid, "pilot.json")).read_text())
 
     def test_excludes_by_commit_sha_not_row_id_and_needs_no_contract(self):
         rows = self.pilot_setup()
@@ -486,7 +487,7 @@ class ArmCeilingAndUsage(GitTasks):
         # per-run cap 150,000 and the arm ceiling 149,999: even the first run could exceed it.
         (code, _, _), _ = self.start("--arm-max-tokens", "149999", STUB_TOKENS=100)
         self.assertEqual(code, pr.EXIT_STOPPED)
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual((out["outcome"], out["basis"]), ("unresolved", "arm_token_ceiling"))
         self.assertFalse(os.path.exists(os.path.join(self.evid, "observations.jsonl")))
 
@@ -494,16 +495,16 @@ class ArmCeilingAndUsage(GitTasks):
         (code, _, _), _ = self.start("--arm-max-tokens", "150100", "--max-tokens", "1000", STUB_TOKENS=100)
         # cap 1000: runs allowed while spent + 1000 <= 150100 -> all 4 fit; nothing stops.
         self.assertEqual(code, 0)
-        self.assertEqual(json.load(open(os.path.join(self.evid, "run-config.json")))["arm_max_tokens"], 150100)
+        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "run-config.json")).read_text())["arm_max_tokens"], 150100)
 
     def test_arm_ceiling_stops_mid_arm_and_is_not_raised(self):
         (code, _, _), _ = self.start("--arm-max-tokens", "2150", "--max-tokens", "2000", STUB_TOKENS=100)
         # run1: 0+2000<=2150 ok (spend 100); run2: 100+2000=2100<=2150 ok (200); run3: 2200>2150 stop.
         self.assertEqual(code, pr.EXIT_STOPPED)
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual(out["basis"], "arm_token_ceiling")
         self.assertEqual(len(self.lines()), 2)
-        self.assertEqual(json.load(open(os.path.join(self.evid, "run-config.json")))["arm_max_tokens"], 2150)
+        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "run-config.json")).read_text())["arm_max_tokens"], 2150)
 
     def test_arm_ceiling_off_by_default(self):
         (code, _, _), _ = self.start()
@@ -519,7 +520,7 @@ class ArmCeilingAndUsage(GitTasks):
         rec = json.loads(self.lines()[0])
         self.assertEqual(rec["status"], "usage_unknown")
         self.assertIsNone(rec["tokens"])
-        out = json.load(open(os.path.join(self.evid, "outcome.json")))
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual(out["basis"], "usage_unknown")
 
     def test_unparsable_usage_is_an_error(self):
@@ -559,7 +560,7 @@ class ArmCeilingAndUsage(GitTasks):
         task = {"task_id": "T1", "parent": parent, "commit": with_cfg, "test_files": "", "package": "."}
         pr.one_run(A, repo, scratch, task, "base", with_cfg, 1, "do it")
         pr.one_run(A, repo, scratch, task, "base", parent, 2, "do it")  # parent has no settings: no error
-        text = open(seen).read()
+        text = pathlib.Path(seen).read_text()
         self.assertIn('"deny"', text.split("---")[0])
         self.assertNotIn('"deny"', text.split("---")[1])
 
@@ -587,16 +588,16 @@ class ClaudeWrapper(Base):
     def test_counts_cache_creation_but_records_cache_reads_separately(self):
         p = self.run_wrapper(self.FAKE)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.load(open(self.usage)), {"tokens": 330, "cache_read_tokens": 4000})
+        self.assertEqual(json.loads(pathlib.Path(self.usage).read_text()), {"tokens": 330, "cache_read_tokens": 4000})
 
     def test_default_permission_mode_is_auto_not_bypass(self):
         self.run_wrapper(self.FAKE)
-        args = open(os.path.join(self.tmp.name, "args.txt")).read().splitlines()
+        args = pathlib.Path(os.path.join(self.tmp.name, "args.txt")).read_text().splitlines()
         self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
 
     def test_passes_model_and_prompt_after_double_dash(self):
         self.run_wrapper(self.FAKE)
-        args = open(os.path.join(self.tmp.name, "args.txt")).read().splitlines()
+        args = pathlib.Path(os.path.join(self.tmp.name, "args.txt")).read_text().splitlines()
         self.assertEqual(args[args.index("--model") + 1], "m-1")
         self.assertEqual(args[args.index("--output-format") + 1], "json")
         self.assertEqual(args[-2:], ["--", "fix the bug --with-dashes"])
