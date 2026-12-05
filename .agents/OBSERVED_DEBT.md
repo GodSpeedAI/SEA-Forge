@@ -1446,3 +1446,9 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
   contract change to the status request and its schema, so it needs its own work packet.
 - Scope: deliberately not done in the receipt hardening branch; the existing owner binding still
   refuses any cross-actor reuse, which is fail-closed.
+
+## Open: Interfaces still break without compatibility shims (blocks 1.0)
+
+- Observed: 2026-12-05.
+- Details and close condition: `.agents/DEBT.md` REL-01. The owner asked for the full entry to live there.
+- Impact: releases stay below 1.0 (`bump-minor-pre-major`, PR #179) until the public surfaces have a deprecation rule.
