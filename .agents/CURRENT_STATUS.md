@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 455
+**Status revision:** 456
 
 **Stage:** #168: refuse planning with no criterion (after 0.6.0)
 

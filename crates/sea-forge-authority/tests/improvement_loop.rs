@@ -207,6 +207,15 @@ fn proposer() -> Actor {
 }
 
 fn open_op(c: &Cell, contract: &str, op: &str) -> sea_forge_authority::cep::CepDecision {
+    open_with_verifier(c, contract, op, RUNNER).unwrap()
+}
+
+fn open_with_verifier(
+    c: &Cell,
+    contract: &str,
+    op: &str,
+    verifier: &str,
+) -> Result<sea_forge_authority::cep::CepDecision, CepAuthorityError> {
     root();
     with(c, &full_policy(), SettlementCriteria::default(), |s| {
         improvement::open(
@@ -220,11 +229,22 @@ fn open_op(c: &Cell, contract: &str, op: &str) -> sea_forge_authority::cep::CepD
                 stated_class: None,
                 condition_receipts: &Default::default(),
                 proposer: &proposer().actor_id,
-                verifier_sha256: RUNNER,
+                verifier_sha256: verifier,
             },
         )
-        .unwrap()
     })
+}
+
+fn decision_rows(c: &Cell) -> usize {
+    sea_forge_ledger::LedgerStream::open(
+        c.root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "sea-forge-cep-authority",
+    )
+    .unwrap()
+    .read_entries()
+    .unwrap()
+    .len()
 }
 
 fn report(contract_sha: &str, verifier: &str, outcomes: &[(&str, &str)]) -> Vec<u8> {
@@ -694,4 +714,29 @@ fn the_digest_collects_the_weeks_cards_and_nothing_from_other_weeks() {
     assert!(improvement::render_digest("2020-W01", &other).contains("No improvement operation"));
     assert!(improvement::parse_iso_week("2026-W54").is_err());
     assert!(improvement::parse_iso_week("nonsense").is_err());
+}
+
+#[test]
+fn an_open_retried_after_the_clock_moves_on_replays_the_original_allow() {
+    let c = cell();
+    freeze("open-late", &["C1"]);
+    let first = open_op(&c, "open-late", "op-open-late");
+    let rows = decision_rows(&c);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let again = open_op(&c, "open-late", "op-open-late");
+    assert_eq!(again.decision, first.decision);
+    assert_eq!(again.committed, first.committed);
+    assert_eq!(decision_rows(&c), rows);
+}
+
+#[test]
+fn a_different_open_for_the_same_operation_is_refused_not_replayed() {
+    let c = cell();
+    freeze("open-diff", &["C1"]);
+    open_op(&c, "open-diff", "op-open-diff");
+    let rows = decision_rows(&c);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let other = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
+    assert!(open_with_verifier(&c, "open-diff", "op-open-diff", other).is_err());
+    assert_eq!(decision_rows(&c), rows);
 }

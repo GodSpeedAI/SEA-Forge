@@ -963,6 +963,47 @@ fn approval_id_for(operation_id: &str) -> String {
     format!("apr-{operation_id}")
 }
 
+/// The action a request asks for, as the decision records it. It is also what a retry is compared against.
+fn request_action(request: &ParsedRequest) -> AuthorityAction {
+    let mut parameters = json!({
+        "operation_name": request.operation_name,
+        "operation_id": request.operation_id,
+        "world_ref": request.world_ref,
+        "subject_actor_ref": request.subject_actor_ref,
+        "request_envelope_id": request.envelope_id,
+    });
+    if let Some(t) = &request.transition {
+        // The verified facts travel in the committed decision, so the ledger alone can answer what moved.
+        parameters["transition"] = t.record(None);
+    }
+    if let Some(claims) = &request.claims {
+        // Recorded with the decision, so the ledger alone shows what the requester asserted when it asked.
+        parameters["claims"] = Value::Object(claims.clone());
+    }
+    if let Some(c) = &request.contract_ref {
+        // Recorded with the decision so settlement can resolve the same contract again.
+        parameters["contract_ref"] = c.clone();
+    }
+    if request.is_improvement() {
+        // The triage inputs, so the ledger alone shows which class table row and scope applied.
+        parameters["operation_type"] = json!(request.operation_type);
+        parameters["scope"] = json!(request.scope.to_string());
+    }
+    if let (Some(reverts), Some(cause)) = (&request.reverts, &request.cause) {
+        // What a rollback reverts and why, read back when it settles (the circuit breaker).
+        parameters["reverts"] = json!(reverts);
+        parameters["cause"] = json!(cause);
+    }
+    if let Some(t) = &request.clears_hold {
+        parameters["clears_hold"] = json!(t);
+    }
+    AuthorityAction::Reserved {
+        resource_type: request.kind.resource_type().to_string(),
+        resource_id: request.resource_id.clone(),
+        parameters,
+    }
+}
+
 fn escalation_key(operation_id: &str) -> String {
     format!("cep:{operation_id}")
 }
@@ -1450,43 +1491,7 @@ impl CepAuthorityService<'_> {
         request: &ParsedRequest,
         caller: &Actor,
     ) -> Result<AuthorityDecision, CepAuthorityError> {
-        let mut parameters = json!({
-            "operation_name": request.operation_name,
-            "operation_id": request.operation_id,
-            "world_ref": request.world_ref,
-            "subject_actor_ref": request.subject_actor_ref,
-            "request_envelope_id": request.envelope_id,
-        });
-        if let Some(t) = &request.transition {
-            // The verified facts travel in the committed decision, so the ledger alone can answer what moved.
-            parameters["transition"] = t.record(None);
-        }
-        if let Some(claims) = &request.claims {
-            // Recorded with the decision, so the ledger alone shows what the requester asserted when it asked.
-            parameters["claims"] = Value::Object(claims.clone());
-        }
-        if let Some(c) = &request.contract_ref {
-            // Recorded with the decision so settlement can resolve the same contract again.
-            parameters["contract_ref"] = c.clone();
-        }
-        if request.is_improvement() {
-            // The triage inputs, so the ledger alone shows which class table row and scope applied.
-            parameters["operation_type"] = json!(request.operation_type);
-            parameters["scope"] = json!(request.scope.to_string());
-        }
-        if let (Some(reverts), Some(cause)) = (&request.reverts, &request.cause) {
-            // What a rollback reverts and why, read back when it settles (the circuit breaker).
-            parameters["reverts"] = json!(reverts);
-            parameters["cause"] = json!(cause);
-        }
-        if let Some(t) = &request.clears_hold {
-            parameters["clears_hold"] = json!(t);
-        }
-        let action = AuthorityAction::Reserved {
-            resource_type: request.kind.resource_type().to_string(),
-            resource_id: request.resource_id.clone(),
-            parameters,
-        };
+        let action = request_action(request);
         let binding = self
             .bundle
             .resolve_identity(&caller.actor_id, caller.role.clone());
@@ -1508,6 +1513,47 @@ impl CepAuthorityService<'_> {
         })?)
     }
 
+    /// A request whose operation already has a committed decision is a retry: the decision's clock readings
+    /// are not the request's, so evaluating again would write a different payload under the same key. Return
+    /// the stored decision unchanged when it answered this same request, refuse when it answered another.
+    fn replay_decision(
+        &self,
+        ledger: &LedgerStream,
+        envelope: &Value,
+        request: &ParsedRequest,
+    ) -> Result<Option<CepDecision>, CepAuthorityError> {
+        let key = escalation_key(&request.operation_id);
+        let entries = ledger.read_entries()?;
+        let Some(entry) = entries.iter().find(|e| {
+            e.record_kind == "authority_decision"
+                && e.idempotency_key.as_deref() == Some(key.as_str())
+        }) else {
+            return Ok(None);
+        };
+        let stored: AuthorityDecision = serde_json::from_value(entry.payload.clone())
+            .map_err(|e| CepAuthorityError::Internal(format!("stored decision unreadable: {e}")))?;
+        if stored.operation != request_action(request) {
+            return Err(CepAuthorityError::Internal(format!(
+                "ledger_integrity_error: operation {} already has a decision for a different request",
+                request.operation_id
+            )));
+        }
+        let mut note = ApprovalNote::default();
+        if approvable(&stored) {
+            note.approval_id = Some(approval_id_for(&request.operation_id));
+            note.issued_expires_at = Some(sea_forge_core::timefmt::to_rfc3339_secs_z(
+                sea_forge_core::timefmt::now() + self.approval_ttl,
+            ));
+        }
+        let committed = committed_ref(entry);
+        let out = decision_envelope(envelope, request, &stored, &committed, &note)?;
+        Ok(Some(CepDecision {
+            envelope: out,
+            decision: stored,
+            committed,
+        }))
+    }
+
     /// Decide one request as the verified `caller`. The decision is committed
     /// before it is returned. A request that carries an `approval_id` revalidates
     /// an earlier escalation: the approval must exist, be approved, unexpired,
@@ -1519,9 +1565,14 @@ impl CepAuthorityService<'_> {
     ) -> Result<CepDecision, CepAuthorityError> {
         let request = parse_request(envelope, self.worlds)?;
         self.check_lineage_worlds(&request)?;
+        let ledger = self.ledger()?;
+        if request.approval_ref.is_none() {
+            if let Some(replay) = self.replay_decision(&ledger, envelope, &request)? {
+                return Ok(replay);
+            }
+        }
         let mut decision = self.evaluate(&request, caller)?;
         self.bind_contract(&request, &mut decision);
-        let ledger = self.ledger()?;
         let mut note = ApprovalNote::default();
         {
             let entries = ledger.read_entries()?;
