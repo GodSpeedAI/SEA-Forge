@@ -68,6 +68,21 @@ fn contracts_root() -> &'static PathBuf {
         let uid = std::fs::metadata(&dir).unwrap().uid();
         std::env::set_var(CONTRACTS_ROOT_ENV, &dir);
         std::env::set_var(CONTRACTS_UID_ENV, uid.to_string());
+        // The frozen decision-class policy (#169): this operation type is two-way with no conditions.
+        use std::os::unix::fs::PermissionsExt;
+        let policy = dir.join("policy");
+        std::fs::create_dir_all(&policy).unwrap();
+        std::fs::write(
+            policy.join("decision-classes.md"),
+            "---\ntype: godspeed-decision-classes\n---\n\n| operation | blast_radius | automatic_when | owner_when |\n|---|---|---|---|\n| improve.open | contained | none | never |\n",
+        )
+        .unwrap();
+        std::fs::write(policy.join(MANIFEST_FILE), manifest(&policy).unwrap().text()).unwrap();
+        for entry in std::fs::read_dir(&policy).unwrap() {
+            std::fs::set_permissions(entry.unwrap().path(), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir
     })
 }
@@ -221,6 +236,9 @@ fn a_triage_note_is_deferred_without_the_reviewer_and_decided_with_one() {
             operation_id: "op-triage-1",
             contract_id: CONTRACT_ID,
             scope: &Scope::Owner,
+            operation_type: "improve.open",
+            stated_class: None,
+            condition_receipts: &Default::default(),
             proposer: "triage-agent",
             verifier_sha256: &verifier,
         },
