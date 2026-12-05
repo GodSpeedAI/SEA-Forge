@@ -149,12 +149,31 @@ fn is_hex64(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Fields of `open` that most operations leave out.
+#[derive(Debug, Clone, Default)]
+pub struct OpenExtra<'a> {
+    /// A rollback: the operation it reverts and the cause (`regression`, `rollback_check_failed`,
+    /// `owner_objection`). Both or neither.
+    pub reverts: Option<(&'a str, &'a str)>,
+    /// `decision_class_hold_clear`: the operation type whose circuit-breaker hold is cleared.
+    pub clears_hold: Option<&'a str>,
+}
+
 /// Open an improvement operation: resolve the contract (digest from the verified directory), send the
 /// CEP `authority_request` and return the decision. The decider checks the contract again; a deny is an
 /// `Ok` decision whose verdict is deny.
 pub fn open(
     service: &CepAuthorityService<'_>,
     params: &OpenParams<'_>,
+) -> Result<CepDecision, CepAuthorityError> {
+    open_with(service, params, &OpenExtra::default())
+}
+
+/// `open`, naming what a rollback reverts or which hold a clear releases.
+pub fn open_with(
+    service: &CepAuthorityService<'_>,
+    params: &OpenParams<'_>,
+    extra: &OpenExtra<'_>,
 ) -> Result<CepDecision, CepAuthorityError> {
     if !is_hex64(params.verifier_sha256) {
         return Err(refusal(
@@ -199,6 +218,9 @@ pub fn open(
                 "scope": params.scope.to_string(),
                 "stated_class": params.stated_class,
                 "condition_receipts": params.condition_receipts,
+                "reverts": extra.reverts.map(|(r, _)| r),
+                "cause": extra.reverts.map(|(_, c)| c),
+                "clears_hold": extra.clears_hold,
                 "resource_id": params.contract_id,
                 "claims": {
                     CLAIM_IMPROVEMENT: "1",

@@ -272,6 +272,21 @@ pub struct ParsedRequest {
     pub stated_class: Option<String>,
     /// Condition name to the ledger entry of a settlement packet the requester cites for it (DR-6).
     pub condition_receipts: std::collections::BTreeMap<String, String>,
+    /// A rollback names the operation it reverts and why (`regression`, `rollback_check_failed`,
+    /// `owner_objection`); both or neither (#170).
+    pub reverts: Option<String>,
+    pub cause: Option<String>,
+    /// For `decision_class_hold_clear`: the operation type whose hold is cleared.
+    pub clears_hold: Option<String>,
+}
+
+impl ParsedRequest {
+    /// Triage, and the circuit breaker's records, apply to improvement operations only.
+    fn is_improvement(&self) -> bool {
+        self.contract_ref.is_some()
+            || self.operation_type == sea_forge_core::improvement_scope::LIBRARY_ACTIVATE
+            || self.operation_type == crate::decision_class::HOLD_CLEAR
+    }
 }
 
 /// Most claims one request may carry, and the longest claim string (mirrors Cognate's bounds).
@@ -686,7 +701,45 @@ pub fn parse_request(
         Some(_) => Some(text(envelope, &format!("{ns}/stated_class"), "stated_class")?.to_string()),
     };
     let condition_receipts = parse_condition_receipts(envelope, ns)?;
+    let optional = |key: &'static str| -> Result<Option<String>, CepAuthorityError> {
+        match envelope.pointer(&format!("{ns}/{key}")) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => Ok(Some(
+                text(envelope, &format!("{ns}/{key}"), key)?.to_string(),
+            )),
+        }
+    };
+    let reverts = optional("reverts")?;
+    let cause = optional("cause")?;
+    let clears_hold = optional("clears_hold")?;
+    if reverts.is_some() != cause.is_some() {
+        return Err(CepAuthorityError::Malformed(
+            "a rollback names both what it reverts and its cause",
+        ));
+    }
+    if cause
+        .as_deref()
+        .is_some_and(|c| !crate::decision_holds::CAUSES.contains(&c))
+    {
+        return Err(CepAuthorityError::Malformed(
+            "cause must be regression, rollback_check_failed or owner_objection",
+        ));
+    }
+    if reverts
+        .as_ref()
+        .is_some_and(|r| r.len() > MAX_OPERATION_ID_BYTES)
+    {
+        return Err(CepAuthorityError::Malformed("reverts"));
+    }
+    if (operation_type == crate::decision_class::HOLD_CLEAR) != clears_hold.is_some() {
+        return Err(CepAuthorityError::Malformed(
+            "clears_hold is required by, and only valid for, decision_class_hold_clear",
+        ));
+    }
     Ok(ParsedRequest {
+        reverts,
+        cause,
+        clears_hold,
         scope,
         operation_type,
         stated_class,
@@ -1328,17 +1381,18 @@ impl CepAuthorityService<'_> {
         if decision.verdict != Verdict::Allow {
             return;
         }
-        let improvement = request.contract_ref.is_some()
-            || request.operation_type == sea_forge_core::improvement_scope::LIBRARY_ACTIVATE;
-        if !improvement {
+        if !request.is_improvement() {
             return;
         }
+        // A stream that cannot be read holds every type: holds only raise, so fail closed.
+        let holds = crate::decision_holds::active(self.root)
+            .unwrap_or_else(|_| std::iter::once(request.operation_type.clone()).collect());
         let policy = crate::decision_class::DecisionClassPolicy::load().ok();
         let class = crate::decision_class::classify(
             policy.as_ref(),
             &request.operation_type,
             request.stated_class.as_deref(),
-            &self.active_holds(),
+            &holds,
             |name| {
                 request.condition_receipts.get(name).is_some_and(|id| {
                     condition_holds(entries, name, id, &request.scope, &request.operation_id)
@@ -1371,11 +1425,6 @@ impl CepAuthorityService<'_> {
         }
     }
 
-    /// Operation types under a circuit-breaker hold. The breaker (#170) fills this in; until then none.
-    fn active_holds(&self) -> std::collections::BTreeSet<String> {
-        Default::default()
-    }
-
     fn evaluate(
         &self,
         request: &ParsedRequest,
@@ -1399,9 +1448,19 @@ impl CepAuthorityService<'_> {
         if let Some(c) = &request.contract_ref {
             // Recorded with the decision so settlement can resolve the same contract again.
             parameters["contract_ref"] = c.clone();
+        }
+        if request.is_improvement() {
             // The triage inputs, so the ledger alone shows which class table row and scope applied.
             parameters["operation_type"] = json!(request.operation_type);
             parameters["scope"] = json!(request.scope.to_string());
+        }
+        if let (Some(reverts), Some(cause)) = (&request.reverts, &request.cause) {
+            // What a rollback reverts and why, read back when it settles (the circuit breaker).
+            parameters["reverts"] = json!(reverts);
+            parameters["cause"] = json!(cause);
+        }
+        if let Some(t) = &request.clears_hold {
+            parameters["clears_hold"] = json!(t);
         }
         let action = AuthorityAction::Reserved {
             resource_type: request.kind.resource_type().to_string(),
@@ -1554,6 +1613,19 @@ impl CepAuthorityService<'_> {
                         CepAuthorityError::Approval(format!("{approval_id} was already used"))
                     })?;
                 note.consumed = true;
+                // The owner's approval of a clear is the clear (#170); it is spent exactly once.
+                if let Some(held) = request
+                    .clears_hold
+                    .as_deref()
+                    .filter(|_| request.operation_type == crate::decision_class::HOLD_CLEAR)
+                {
+                    crate::decision_holds::append_clear(
+                        self.root,
+                        held,
+                        &request.operation_id,
+                        approval_id,
+                    )?;
+                }
                 let out = decision_envelope(envelope, &request, &decision, &committed, &note)?;
                 return Ok(CepDecision {
                     envelope: out,
@@ -2205,6 +2277,8 @@ pub(crate) struct AllowedOperation {
     pub(crate) contract_ref: Option<Value>,
     pub(crate) decision_envelope_id: String,
     pub(crate) claims: Option<serde_json::Map<String, Value>>,
+    /// A rollback's reverted operation and cause, as recorded with its allow (#170).
+    pub(crate) rollback: Option<(String, String)>,
 }
 
 /// The operation a record is about: the second subject of a `["cognate", <operation>, ..]` record. Lookups
@@ -2255,6 +2329,11 @@ pub(crate) fn allowed_operation(
                 .find_map(|r| r.strip_prefix("contract:"))
                 .map(str::to_string),
             contract_ref: action.pointer("/parameters/contract_ref").cloned(),
+            rollback: action
+                .pointer("/parameters/reverts")
+                .and_then(Value::as_str)
+                .zip(action.pointer("/parameters/cause").and_then(Value::as_str))
+                .map(|(r, c)| (r.to_string(), c.to_string())),
             decision_envelope_id: format!("env-authority_decision-{operation_id}"),
             claims: action
                 .pointer("/parameters/claims")
@@ -2629,6 +2708,8 @@ impl CepAuthorityService<'_> {
             )?;
             self.gate_settlement_declaration(&ledger, operation_id, &ingress)?;
             let status = settlement_status_of(&done.payload);
+            // Idempotent, so a settle that failed after committing the packet is repaired by the next one.
+            self.record_rollback(&entries, operation_id, &allowed)?;
             return Ok(SettlementOutcome {
                 status,
                 final_status: true,
@@ -2962,6 +3043,9 @@ impl CepAuthorityService<'_> {
             }
             ledger.commit_typed_once("settlement_packet", key, subjects, &envelope, vec![])?
         };
+        if final_status {
+            self.record_rollback(&entries, operation_id, &allowed)?;
+        }
         Ok(SettlementOutcome {
             status,
             final_status,
@@ -2969,6 +3053,26 @@ impl CepAuthorityService<'_> {
             committed,
             replayed: false,
         })
+    }
+
+    /// Circuit breaker (#170): a settled rollback of an automatic decision, for cause, holds that
+    /// decision's operation type. A rollback of an owner-approved decision holds nothing.
+    fn record_rollback(
+        &self,
+        entries: &[LedgerEntry],
+        operation_id: &str,
+        allowed: &AllowedOperation,
+    ) -> Result<(), CepAuthorityError> {
+        if let Some((reverts, cause)) = &allowed.rollback {
+            crate::decision_holds::on_rollback_settled(
+                self.root,
+                entries,
+                operation_id,
+                reverts,
+                cause,
+            )?;
+        }
+        Ok(())
     }
 }
 

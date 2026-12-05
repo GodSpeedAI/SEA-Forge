@@ -23,6 +23,8 @@ pub const POLICY_TYPE: &str = "godspeed-decision-classes";
 /// Reason code of an escalation raised by triage.
 pub const OWNER_CLASS: &str = "owner_class";
 /// `policy_refs` entry of an automatic decision.
+/// The operation type that clears a circuit-breaker hold. Always owner class, whatever the policy says.
+pub const HOLD_CLEAR: &str = "decision_class_hold_clear";
 pub const CLASS_AUTO_REF: &str = "class:auto";
 /// `policy_refs` prefix recording the policy digest.
 pub const POLICY_REF_PREFIX: &str = "decision-classes:";
@@ -195,6 +197,9 @@ pub fn classify(
     holds: &BTreeSet<String>,
     holds_condition: impl Fn(&str) -> bool,
 ) -> Class {
+    if operation_type == HOLD_CLEAR {
+        return Class::Owner("clearing a hold is the owner's decision".into());
+    }
     let Some(policy) = policy else {
         return Class::Owner("no verified decision-class policy".into());
     };

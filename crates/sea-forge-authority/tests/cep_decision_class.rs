@@ -6,7 +6,7 @@
 
 use sea_forge_authority::cep::{CepAuthorityService, CepDecision, SettlementCriteria};
 use sea_forge_authority::contract_binding::CONTRACTS_UID_ENV;
-use sea_forge_authority::improvement::{self, OpenParams, SettleParams};
+use sea_forge_authority::improvement::{self, OpenExtra, OpenParams, SettleParams};
 use sea_forge_authority::{AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::contract::{manifest, Scope, CONTRACTS_ROOT_ENV, MANIFEST_FILE};
 use sea_forge_core::types::{Actor, ActorRole};
@@ -181,11 +181,21 @@ fn freeze(id: &str, claims: &[&str]) -> String {
 
 /// Settle an improvement operation whose claims are `claims`, all supported; returns its packet's ledger entry.
 fn settled_packet(c: &Cell, contract: &str, claims: &[&str], op: &str) -> String {
+    settled_packet_with(c, contract, claims, op, &OpenExtra::default())
+}
+
+fn settled_packet_with(
+    c: &Cell,
+    contract: &str,
+    claims: &[&str],
+    op: &str,
+    extra: &OpenExtra<'_>,
+) -> String {
     root();
     let digest = freeze(contract, claims);
     let proposer = "proposer-1";
     let d = with(c, OPEN, |s| {
-        improvement::open(
+        improvement::open_with(
             s,
             &OpenParams {
                 world_ref: &c.world,
@@ -198,6 +208,7 @@ fn settled_packet(c: &Cell, contract: &str, claims: &[&str], op: &str) -> String
                 proposer,
                 verifier_sha256: RUNNER,
             },
+            extra,
         )
         .unwrap()
     });
@@ -518,4 +529,222 @@ fn improve_open_refuses_client_scope_and_library_activation_outside_global() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("scope_violation"), "{e}");
+}
+
+// ---- circuit breaker (#170) ---------------------------------------------------------------------
+
+fn held(c: &Cell) -> Vec<String> {
+    sea_forge_authority::decision_holds::active(c.root.path())
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+/// An automatic `test_addition` decision `op`, its ci_green receipt returned.
+fn automatic(c: &Cell, op: &str, proof: &str) -> String {
+    let e = settled_packet(c, proof, &["ci_green"], &format!("op-{proof}"));
+    let d = decide(
+        c,
+        OPEN,
+        &request(
+            c,
+            op,
+            "test_addition",
+            json!({"condition_receipts": {"ci_green": e}}),
+        ),
+    );
+    assert_eq!(
+        d.decision.verdict,
+        Verdict::Allow,
+        "{:?}",
+        d.decision.reason
+    );
+    assert!(d.decision.policy_refs.contains(&"class:auto".to_string()));
+    e
+}
+
+fn next_test_addition(c: &Cell, op: &str, receipt: &str) -> CepDecision {
+    decide(
+        c,
+        OPEN,
+        &request(
+            c,
+            op,
+            "test_addition",
+            json!({"condition_receipts": {"ci_green": receipt}}),
+        ),
+    )
+}
+
+#[test]
+fn a_for_cause_rollback_of_an_automatic_decision_holds_its_type_and_the_next_one_escalates() {
+    let c = cell();
+    let e = automatic(&c, "op-auto", "proof-h1");
+    assert!(held(&c).is_empty());
+    // The rollback is opened and settled; only then does the breaker act.
+    settled_packet_with(
+        &c,
+        "proof-h1rb",
+        &["ci_green"],
+        "op-rb",
+        &OpenExtra {
+            reverts: Some(("op-auto", "regression")),
+            clears_hold: None,
+        },
+    );
+    assert_eq!(held(&c), vec!["test_addition"]);
+    let d = next_test_addition(&c, "op-next", &e);
+    assert_eq!(d.decision.verdict, Verdict::Escalate);
+    assert_eq!(reasons(&d), vec!["owner_class"]);
+    assert!(d.decision.reason.contains("hold"), "{}", d.decision.reason);
+    // A deny stays a deny; a hold never turns anything into an allow.
+    let d = decide(
+        &c,
+        NO_RULES,
+        &request(&c, "op-denied", "test_addition", json!({})),
+    );
+    assert_eq!(d.decision.verdict, Verdict::Deny);
+}
+
+#[test]
+fn a_hold_raises_only_the_held_type() {
+    let c = cell();
+    automatic(&c, "op-auto", "proof-h2");
+    settled_packet_with(
+        &c,
+        "proof-h2rb",
+        &["ci_green"],
+        "op-rb",
+        &OpenExtra {
+            reverts: Some(("op-auto", "owner_objection")),
+            clears_hold: None,
+        },
+    );
+    assert_eq!(held(&c), vec!["test_addition"]);
+    // `improve.open` (contained, no conditions) is another type and stays automatic.
+    let d = decide(
+        &c,
+        OPEN,
+        &request(&c, "op-other", "improve.open", json!({})),
+    );
+    assert_eq!(d.decision.verdict, Verdict::Allow);
+}
+
+#[test]
+fn a_rollback_of_an_owner_approved_decision_adds_no_hold() {
+    let c = cell();
+    let first = decide(&c, OPEN, &request(&c, "op-owner", "mystery", json!({})));
+    assert_eq!(first.decision.verdict, Verdict::Escalate);
+    let op = Actor {
+        actor_id: "op-alice".into(),
+        role: ActorRole::Operator,
+    };
+    with(&c, OPEN, |s| s.resolve_approval("apr-op-owner", true, &op)).unwrap();
+    let approved = decide(
+        &c,
+        OPEN,
+        &request(
+            &c,
+            "op-owner2",
+            "mystery",
+            json!({"approval_id": "apr-op-owner", "lineage": ["env-authority_request-op-owner"]}),
+        ),
+    );
+    assert_eq!(approved.decision.verdict, Verdict::Allow);
+    assert!(!approved
+        .decision
+        .policy_refs
+        .contains(&"class:auto".to_string()));
+    settled_packet_with(
+        &c,
+        "proof-h3rb",
+        &["ci_green"],
+        "op-rb",
+        &OpenExtra {
+            reverts: Some(("op-owner2", "regression")),
+            clears_hold: None,
+        },
+    );
+    assert!(held(&c).is_empty());
+    // Reverting something that never existed holds nothing either.
+    settled_packet_with(
+        &c,
+        "proof-h3rb2",
+        &["ci_green"],
+        "op-rb2",
+        &OpenExtra {
+            reverts: Some(("op-nothing", "regression")),
+            clears_hold: None,
+        },
+    );
+    assert!(held(&c).is_empty());
+}
+
+#[test]
+fn clearing_a_hold_is_owner_class_and_takes_effect_on_approval() {
+    let c = cell();
+    let e = automatic(&c, "op-auto", "proof-h4");
+    settled_packet_with(
+        &c,
+        "proof-h4rb",
+        &["ci_green"],
+        "op-rb",
+        &OpenExtra {
+            reverts: Some(("op-auto", "rollback_check_failed")),
+            clears_hold: None,
+        },
+    );
+    assert_eq!(held(&c), vec!["test_addition"]);
+    let clear = |op: &str, extra: Value| {
+        let mut x = json!({"clears_hold": "test_addition"});
+        for (k, v) in extra.as_object().unwrap() {
+            x[k] = v.clone();
+        }
+        request(&c, op, "decision_class_hold_clear", x)
+    };
+    // Without the owner it escalates, whatever the policy rows say, and the hold stands.
+    let d = decide(&c, OPEN, &clear("op-clear", json!({})));
+    assert_eq!(d.decision.verdict, Verdict::Escalate);
+    assert_eq!(reasons(&d), vec!["owner_class"]);
+    assert_eq!(held(&c), vec!["test_addition"]);
+    assert_eq!(
+        next_test_addition(&c, "op-n1", &e).decision.verdict,
+        Verdict::Escalate
+    );
+    // An unapproved or malformed clear changes nothing.
+    let res = with(&c, OPEN, |s| {
+        s.decide(
+            &request(&c, "op-bad", "decision_class_hold_clear", json!({})),
+            &svc(),
+        )
+    });
+    assert!(res.is_err());
+    // The owner approves; spending the approval clears the hold.
+    let owner = Actor {
+        actor_id: "op-alice".into(),
+        role: ActorRole::Operator,
+    };
+    with(&c, OPEN, |s| {
+        s.resolve_approval("apr-op-clear", true, &owner)
+    })
+    .unwrap();
+    let d = decide(
+        &c,
+        OPEN,
+        &clear(
+            "op-clear2",
+            json!({"approval_id": "apr-op-clear", "lineage": ["env-authority_request-op-clear"]}),
+        ),
+    );
+    assert_eq!(
+        d.decision.verdict,
+        Verdict::Allow,
+        "{:?}",
+        d.decision.reason
+    );
+    assert!(held(&c).is_empty());
+    assert_eq!(
+        next_test_addition(&c, "op-n2", &e).decision.verdict,
+        Verdict::Allow
+    );
 }
