@@ -216,8 +216,10 @@ fn t10_4_tampered_builtin_template_is_rejected_before_authority_no_side_effects(
     let _ = fs::remove_dir_all(&parent);
 }
 
+/// #168: an item that declares no settlement criterion is refused at planning
+/// with `no_criterion`, before any run is allocated.
 #[test]
-fn no_criterion_warning_is_recorded_in_case_events_and_stderr_stays_clean() {
+fn no_criterion_is_refused_before_any_run_is_allocated() {
     let parent = temp_root();
     let root = parent.join("state");
     let policy = write_policy(&parent);
@@ -227,6 +229,11 @@ fn no_criterion_warning_is_recorded_in_case_events_and_stderr_stays_clean() {
     fs::write(&plan, serde_json::to_vec(&doc).unwrap()).unwrap();
 
     let (code, stdout, stderr) = run_plan(&root, &plan, &policy);
+    assert_ne!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stderr.contains("no_criterion") || stdout.contains("no_criterion"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
     assert!(
         !stderr.contains("warning:"),
         "planner warning leaked to stderr: {stderr}"
@@ -235,29 +242,14 @@ fn no_criterion_warning_is_recorded_in_case_events_and_stderr_stays_clean() {
         serde_json::from_str::<serde_json::Value>(line)
             .unwrap_or_else(|_| panic!("stderr not JSON (code {code}): {stderr}\n{stdout}"));
     }
-    let mut found = None;
-    let mut stack = vec![root.join("cases")];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "jsonl") {
-                for line in fs::read_to_string(&path).unwrap().lines() {
-                    let event: serde_json::Value = serde_json::from_str(line).unwrap();
-                    if event["kind"] == "case_created" {
-                        found = Some(event["payload"]["warnings"].clone());
-                    }
-                }
-            }
+    if let Ok(cases) = fs::read_dir(root.join("cases")) {
+        for case in cases {
+            let runs_dir = case.unwrap().path().join("runs");
+            assert!(
+                !runs_dir.exists() || fs::read_dir(&runs_dir).unwrap().next().is_none(),
+                "a refused plan must leave no allocated run"
+            );
         }
     }
-    let warnings = found.expect("case_created event");
-    assert_eq!(warnings[0]["class"], "no_criterion");
-    assert_eq!(warnings[0]["plan_item_id"], "A");
-    assert!(warnings[0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("no settlement criterion"));
-    fs::remove_dir_all(parent).unwrap();
+    let _ = fs::remove_dir_all(&parent);
 }

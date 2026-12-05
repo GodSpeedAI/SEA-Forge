@@ -151,7 +151,7 @@ fn conformance_m2_human_task_parks_without_failure() {
             "items":[{
                 "plan_item_id":"review","name":"review","operations":[],
                 "entry_criteria":[],"exit_criteria":[],
-                "settlement_criteria":{"require_exit_zero":false,"required_artifacts":[],"stdout_must_contain":null,"require_approval":false},
+                "settlement_criteria":{"require_exit_zero":false,"required_artifacts":[],"stdout_must_contain":null,"require_approval":true},
                 "item_kind":"human_task","sandbox_class":null,"parent_stage":null,
                 "markers":{"required":true,"repetition":false,"manual_activation":false},
                 "max_instances":1,"depends_on":[]

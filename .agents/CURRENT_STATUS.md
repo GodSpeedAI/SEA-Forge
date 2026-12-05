@@ -1,17 +1,18 @@
 # Current status
 
-**Status revision:** 447
+**Status revision:** 448
 
-**Stage:** #162 follow-up: unique contract staging directory
+**Stage:** #168: refuse planning with no criterion
 
-**Summary:** make_stage_root adds a per-process counter and retries on AlreadyExists; fixes the macOS CI collision (microsecond clock, parallel tests) and a pre-created-name denial
+**Summary:** NO_CRITERION_IS_ERROR is on: planning an item that declares no criterion fails with no_criterion and allocates no run. The refusal message says how to fix it. Test fixtures that planned criterion-less items now declare require_exit_zero (process items) or require_approval (human task), as the design asks of producers.
 
 **Verified:**
 
-- rb.sh 20261205-043632-9a79c1: sea-forge-cli --bin sea-forge contract tests x5 at 16 threads: 7 passed each; clippy clean in sea-forge-cli
+- remote job 20261205-142144-285d8c: cargo test --no-fail-fast -p sea-forge-planner -p sea-forge-cli: 32 targets ok, 0 failed
+- remote job (sfmain) on origin/main: conformance_m16 (5), file_effect_observation (1), security_acceptance_v1 (1) fail identically without this change (worker environment); CI covers them
 
 **Limits:**
 
-- macOS verified by CI only
+- Must not merge before a release containing the #160 warning ships (0.6.0).
 
-**Next:** CI green on #177, mark ready
+**Next:** Merge after the 0.6.0 release is published.
