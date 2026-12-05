@@ -88,7 +88,14 @@ fn contracts_root() -> &'static PathBuf {
 }
 
 /// Install the committed draft as the frozen contract (the test root stands in for `contract freeze`).
+/// Runs once: the tests share one root and run in parallel, so a second copy could truncate a file
+/// another test is reading.
 fn freeze_draft() -> String {
+    static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(install_draft).clone()
+}
+
+fn install_draft() -> String {
     let dir = contracts_root().join("owner").join(CONTRACT_ID);
     std::fs::create_dir_all(&dir).unwrap();
     for name in ["criteria.md", "tasks.md", "regression.md", "prediction.md"] {
