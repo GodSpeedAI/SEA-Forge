@@ -31,6 +31,10 @@ pub use world_pin::{
     CLAIM_REPIN_DIGEST, PIN_ATTEMPT_KIND, PIN_DECLINED_KIND, PIN_KIND,
 };
 
+use crate::contract_binding;
+use crate::decision_class::{
+    classify, Class, DecisionClassPolicy, CLASS_AUTO_REF, HOLD_CLEAR, OWNER_CLASS,
+};
 use crate::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::errors::ForgeError;
 use sea_forge_core::types::{
@@ -260,6 +264,32 @@ pub struct ParsedRequest {
     /// The requester's assertions about this operation (`claims` in the request profile), recorded verbatim
     /// with the decision. Never an input to the verdict.
     pub claims: Option<serde_json::Map<String, Value>>,
+    /// The frozen contract this operation names (`{id, scope?, sha256}`), as sent. Checked by `bind_contract`,
+    /// never trusted: a malformed value is a deny, not a parse error.
+    pub contract_ref: Option<Value>,
+    /// The scope the operation runs in (`owner`, `global`, `client:<id>`): stated, else the contract's, else owner.
+    pub scope: sea_forge_core::contract::Scope,
+    /// What kind of improvement operation this is (a row of the decision-class policy). Defaults to the operation name.
+    pub operation_type: String,
+    /// The class the proposer states. Triage uses the higher of this and the policy's.
+    pub stated_class: Option<String>,
+    /// Condition name to the ledger entry of a settlement packet the requester cites for it (DR-6).
+    pub condition_receipts: std::collections::BTreeMap<String, String>,
+    /// A rollback names the operation it reverts and why (`regression`, `rollback_check_failed`,
+    /// `owner_objection`); both or neither (#170).
+    pub reverts: Option<String>,
+    pub cause: Option<String>,
+    /// For `decision_class_hold_clear`: the operation type whose hold is cleared.
+    pub clears_hold: Option<String>,
+}
+
+impl ParsedRequest {
+    /// Triage, and the circuit breaker's records, apply to improvement operations only.
+    fn is_improvement(&self) -> bool {
+        self.contract_ref.is_some()
+            || self.operation_type == sea_forge_core::improvement_scope::LIBRARY_ACTIVATE
+            || self.operation_type == HOLD_CLEAR
+    }
 }
 
 /// Most claims one request may carry, and the longest claim string (mirrors Cognate's bounds).
@@ -658,7 +688,65 @@ pub fn parse_request(
     } else {
         None
     };
+    let contract_ref = match envelope.pointer(&format!("{ns}/contract_ref")) {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.clone()),
+    };
+    let scope = parse_scope(envelope, ns, contract_ref.as_ref())?;
+    let operation_name =
+        text(envelope, &format!("{ns}/operation_name"), "operation_name")?.to_string();
+    let operation_type = match envelope.pointer(&format!("{ns}/operation_type")) {
+        None | Some(Value::Null) => operation_name.clone(),
+        Some(_) => text(envelope, &format!("{ns}/operation_type"), "operation_type")?.to_string(),
+    };
+    let stated_class = match envelope.pointer(&format!("{ns}/stated_class")) {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(text(envelope, &format!("{ns}/stated_class"), "stated_class")?.to_string()),
+    };
+    let condition_receipts = parse_condition_receipts(envelope, ns)?;
+    let optional = |key: &'static str| -> Result<Option<String>, CepAuthorityError> {
+        match envelope.pointer(&format!("{ns}/{key}")) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => Ok(Some(
+                text(envelope, &format!("{ns}/{key}"), key)?.to_string(),
+            )),
+        }
+    };
+    let reverts = optional("reverts")?;
+    let cause = optional("cause")?;
+    let clears_hold = optional("clears_hold")?;
+    if reverts.is_some() != cause.is_some() {
+        return Err(CepAuthorityError::Malformed(
+            "a rollback names both what it reverts and its cause",
+        ));
+    }
+    if cause
+        .as_deref()
+        .is_some_and(|c| !crate::decision_holds::CAUSES.contains(&c))
+    {
+        return Err(CepAuthorityError::Malformed(
+            "cause must be regression, rollback_check_failed or owner_objection",
+        ));
+    }
+    if reverts
+        .as_ref()
+        .is_some_and(|r| r.len() > MAX_OPERATION_ID_BYTES)
+    {
+        return Err(CepAuthorityError::Malformed("reverts"));
+    }
+    if (operation_type == HOLD_CLEAR) != clears_hold.is_some() {
+        return Err(CepAuthorityError::Malformed(
+            "clears_hold is required by, and only valid for, decision_class_hold_clear",
+        ));
+    }
     Ok(ParsedRequest {
+        reverts,
+        cause,
+        clears_hold,
+        scope,
+        operation_type,
+        stated_class,
+        condition_receipts,
         envelope_id: text(envelope, "/envelope_id", "envelope_id")?.to_string(),
         world_ref: world.to_string(),
         operation_id: {
@@ -704,7 +792,70 @@ pub fn parse_request(
         },
         transition,
         claims: parse_claims(envelope, ns)?,
+        contract_ref,
     })
+}
+
+/// The operation's scope: `scope` if stated, else the contract_ref's, else owner. A stated scope that
+/// disagrees with the contract's is malformed.
+fn parse_scope(
+    envelope: &Value,
+    ns: &str,
+    contract_ref: Option<&Value>,
+) -> Result<sea_forge_core::contract::Scope, CepAuthorityError> {
+    use sea_forge_core::contract::Scope;
+    let parse = |t: &str| {
+        Scope::parse(t)
+            .map_err(|_| CepAuthorityError::Malformed("scope must be owner, global or client:<id>"))
+    };
+    let stated = match envelope.pointer(&format!("{ns}/scope")) {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(parse(
+            v.as_str().ok_or(CepAuthorityError::Malformed("scope"))?,
+        )?),
+    };
+    // A contract_ref without a scope names an owner contract; a malformed scope is the binder's to deny.
+    let from_contract = contract_ref.and_then(|c| match c.get("scope") {
+        None | Some(Value::Null) => Some(Scope::Owner),
+        Some(v) => v.as_str().and_then(|t| Scope::parse(t).ok()),
+    });
+    match (stated, from_contract) {
+        (Some(a), Some(b)) if a != b => Err(CepAuthorityError::Malformed(
+            "scope differs from the contract_ref scope",
+        )),
+        (Some(a), _) => Ok(a),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Ok(Scope::Owner),
+    }
+}
+
+fn parse_condition_receipts(
+    envelope: &Value,
+    ns: &str,
+) -> Result<std::collections::BTreeMap<String, String>, CepAuthorityError> {
+    let malformed_receipts = || {
+        CepAuthorityError::Malformed(
+            "condition_receipts must map condition names to ledger entry ids",
+        )
+    };
+    let Some(raw) = envelope.pointer(&format!("{ns}/condition_receipts")) else {
+        return Ok(Default::default());
+    };
+    if raw.is_null() {
+        return Ok(Default::default());
+    }
+    let map = raw
+        .as_object()
+        .filter(|m| m.len() <= 32)
+        .ok_or_else(malformed_receipts)?;
+    map.iter()
+        .map(|(k, v)| match v.as_str() {
+            Some(id) if k.len() <= 96 && !id.is_empty() && id.len() <= 64 => {
+                Ok((k.clone(), id.to_string()))
+            }
+            _ => Err(malformed_receipts()),
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -816,6 +967,106 @@ fn escalation_key(operation_id: &str) -> String {
     format!("cep:{operation_id}")
 }
 
+/// Turn `decision` into a deny with one reason code, clearing everything an allow or escalate carried.
+fn deny(decision: &mut AuthorityDecision, code: &str, reason: String) {
+    decision.verdict = Verdict::Deny;
+    decision.outcome = Verdict::Deny;
+    decision.normalized_disposition = NormalizedDisposition::Deny;
+    decision.reason_codes = vec![code.into()];
+    decision.reason = reason;
+    decision.required_next_steps.clear();
+    decision.approval_request_id = None;
+    decision.boundary_constraints.clear();
+    decision.compensating_controls.clear();
+}
+
+/// The settlement packet ledger entry `entry_id`, if it is one.
+fn packet_entry<'a>(entries: &'a [LedgerEntry], entry_id: &str) -> Option<&'a LedgerEntry> {
+    entries
+        .iter()
+        .find(|e| e.entry_ulid == entry_id && e.record_kind == "settlement_packet")
+}
+
+/// The scope a settled operation ran in: its residue's, else its contract's, else owner.
+fn packet_scope(
+    entries: &[LedgerEntry],
+    entry: &LedgerEntry,
+) -> Option<sea_forge_core::contract::Scope> {
+    use sea_forge_core::contract::Scope;
+    let ext = "/extensions/godspeed.settlement_packet";
+    if let Some(s) = entry
+        .payload
+        .pointer(&format!("{ext}/residue/scope"))
+        .and_then(Value::as_str)
+    {
+        return Scope::parse(s).ok();
+    }
+    let op = operation_subject(entry)?;
+    match allowed_operation(entries, op)?
+        .contract_ref
+        .as_ref()
+        .and_then(|c| c.get("scope"))
+    {
+        None | Some(Value::Null) => Some(Scope::Owner),
+        Some(v) => Scope::parse(v.as_str()?).ok(),
+    }
+}
+
+fn receipt_scope(
+    entries: &[LedgerEntry],
+    entry_id: &str,
+) -> Option<sea_forge_core::contract::Scope> {
+    packet_scope(entries, packet_entry(entries, entry_id)?)
+}
+
+/// DR-6: a condition holds when the request cites the final, settled packet of another operation
+/// that settled a claim of this name as supported, in the request's scope.
+fn condition_holds(
+    entries: &[LedgerEntry],
+    name: &str,
+    entry_id: &str,
+    scope: &sea_forge_core::contract::Scope,
+    own_operation: &str,
+) -> bool {
+    let Some(entry) = packet_entry(entries, entry_id) else {
+        return false;
+    };
+    let ext = "/extensions/godspeed.settlement_packet";
+    let p = &entry.payload;
+    operation_subject(entry).is_some_and(|op| op != own_operation)
+        // Only an improvement settlement is evidence for a condition: its allow bound a contract and
+        // its packet carries the residue. A throwaway operation's packet may name any question.
+        && p.pointer(&format!("{ext}/residue")).is_some_and(|r| !r.is_null())
+        && operation_subject(entry)
+            .and_then(|op| allowed_operation(entries, op))
+            .is_some_and(|a| {
+                a.contract_sha256.is_some()
+                    && crate::improvement::is_improvement_operation(a.claims.as_ref())
+            })
+        && entry
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(SETTLE_SUFFIX_FINAL))
+        && p.pointer(&format!("{ext}/overall_status"))
+            .and_then(Value::as_str)
+            == Some("settled")
+        && p.get("settlements")
+            .and_then(Value::as_array)
+            .is_some_and(|all| {
+                all.iter().any(|s| {
+                    s.get("question_ref").and_then(Value::as_str) == Some(name)
+                        && s.get("settlement_status").and_then(Value::as_str) == Some("settled")
+                })
+            })
+        // The CEP settlement record is closed: the per-question epistemic status lives in the
+        // profile extension, keyed by question.
+        && p.pointer(&format!("{ext}/question_epistemic"))
+            .and_then(|q| q.get(name))
+            .and_then(Value::as_str)
+            == Some("supported")
+        && packet_scope(entries, entry).as_ref() == Some(scope)
+}
+
 fn resolve_key(approval_id: &str) -> String {
     format!("cep-approval-resolve:{approval_id}")
 }
@@ -828,11 +1079,16 @@ fn use_key(approval_id: &str) -> String {
 /// caused by unresolved identity, an active opaque constraint, or an unavailable engine cannot.
 fn approvable(decision: &AuthorityDecision) -> bool {
     decision.verdict == Verdict::Escalate
-        && decision.reason_codes.iter().any(|c| c == "policy_escalate")
         && decision
             .reason_codes
             .iter()
-            .all(|c| matches!(c.as_str(), "policy_escalate" | "candidate_resolution"))
+            .any(|c| c == "policy_escalate" || c == OWNER_CLASS)
+        && decision.reason_codes.iter().all(|c| {
+            matches!(
+                c.as_str(),
+                "policy_escalate" | "candidate_resolution" | OWNER_CLASS
+            )
+        })
 }
 
 fn text_at(value: &Value, pointer: &str) -> String {
@@ -1078,6 +1334,117 @@ impl CepAuthorityService<'_> {
         }
     }
 
+    /// An operation that names a contract is allowed only if SEA-Forge itself resolves it: under the contracts
+    /// root, owned by the contracts account, hashing to the claimed digest. Any failure denies it
+    /// (`contract_unbound`), whatever policy said, and an allow carries `contract:<sha256>`.
+    fn bind_contract(&self, request: &ParsedRequest, decision: &mut AuthorityDecision) {
+        let Some(claimed) = &request.contract_ref else {
+            return;
+        };
+        match contract_binding::resolve_bound_contract(claimed) {
+            Ok(digest) => {
+                let r = sea_forge_core::contract::contract_ref(&digest);
+                if decision.verdict == Verdict::Allow && !decision.policy_refs.contains(&r) {
+                    decision.policy_refs.push(r);
+                }
+            }
+            Err(e) => deny(
+                decision,
+                contract_binding::CONTRACT_UNBOUND,
+                format!("{}: {e}", contract_binding::CONTRACT_UNBOUND),
+            ),
+        }
+    }
+
+    /// Scope rules (#171): a client-scoped operation is `client_scope_unavailable`; `library_activate`
+    /// needs global scope and no client evidence (`scope_violation`). Either denies, whatever policy said.
+    fn check_scope(
+        &self,
+        request: &ParsedRequest,
+        entries: &[LedgerEntry],
+        decision: &mut AuthorityDecision,
+    ) {
+        if decision.verdict == Verdict::Deny {
+            return;
+        }
+        // A cited receipt that is missing or has an unparsable scope is visible nowhere: deny.
+        let mut evidence = Vec::new();
+        for (name, id) in &request.condition_receipts {
+            match receipt_scope(entries, id) {
+                Some(scope) => evidence.push(scope),
+                None => {
+                    deny(
+                        decision,
+                        "scope_violation",
+                        format!("scope_violation: receipt {id} cited for {name} is missing or has no readable scope"),
+                    );
+                    return;
+                }
+            }
+        }
+        if let Err(d) = sea_forge_core::improvement_scope::check_operation(
+            &request.operation_type,
+            &request.scope,
+            &evidence,
+        ) {
+            deny(decision, d.reason(), d.to_string());
+        }
+    }
+
+    /// Decision triage (#169): on an allow of an improvement operation, raise to the owner unless the
+    /// policy classes it two-way and every automatic condition has a settled claim in this scope.
+    /// Never touches a deny or an escalate.
+    fn triage(
+        &self,
+        request: &ParsedRequest,
+        entries: &[LedgerEntry],
+        decision: &mut AuthorityDecision,
+    ) {
+        if decision.verdict != Verdict::Allow {
+            return;
+        }
+        if !request.is_improvement() {
+            return;
+        }
+        // A stream that cannot be read holds every type: holds only raise, so fail closed.
+        let holds = crate::decision_holds::active(self.root)
+            .unwrap_or_else(|_| std::iter::once(request.operation_type.clone()).collect());
+        let policy = DecisionClassPolicy::load().ok();
+        let class = classify(
+            policy.as_ref(),
+            &request.operation_type,
+            request.stated_class.as_deref(),
+            &holds,
+            |name| {
+                request.condition_receipts.get(name).is_some_and(|id| {
+                    condition_holds(entries, name, id, &request.scope, &request.operation_id)
+                })
+            },
+        );
+        match class {
+            Class::Auto => {
+                decision.policy_refs.push(CLASS_AUTO_REF.into());
+                if let Some(p) = &policy {
+                    decision.policy_refs.push(p.policy_ref());
+                }
+            }
+            Class::Owner(why) => {
+                decision.verdict = Verdict::Escalate;
+                decision.outcome = Verdict::Escalate;
+                decision.normalized_disposition = NormalizedDisposition::Escalate;
+                decision.reason_codes = vec![OWNER_CLASS.into()];
+                decision.reason = format!("{}: {why}", OWNER_CLASS);
+                decision.required_next_steps = vec!["approve_owner_class".into()];
+                decision.approval_request_id = Some(approval_id_for(&request.operation_id));
+                decision.boundary_constraints.clear();
+                decision.compensating_controls.clear();
+                if let Some(p) = &policy {
+                    decision.policy_refs.push(p.policy_ref());
+                }
+            }
+        }
+    }
+
     fn evaluate(
         &self,
         request: &ParsedRequest,
@@ -1097,6 +1464,23 @@ impl CepAuthorityService<'_> {
         if let Some(claims) = &request.claims {
             // Recorded with the decision, so the ledger alone shows what the requester asserted when it asked.
             parameters["claims"] = Value::Object(claims.clone());
+        }
+        if let Some(c) = &request.contract_ref {
+            // Recorded with the decision so settlement can resolve the same contract again.
+            parameters["contract_ref"] = c.clone();
+        }
+        if request.is_improvement() {
+            // The triage inputs, so the ledger alone shows which class table row and scope applied.
+            parameters["operation_type"] = json!(request.operation_type);
+            parameters["scope"] = json!(request.scope.to_string());
+        }
+        if let (Some(reverts), Some(cause)) = (&request.reverts, &request.cause) {
+            // What a rollback reverts and why, read back when it settles (the circuit breaker).
+            parameters["reverts"] = json!(reverts);
+            parameters["cause"] = json!(cause);
+        }
+        if let Some(t) = &request.clears_hold {
+            parameters["clears_hold"] = json!(t);
         }
         let action = AuthorityAction::Reserved {
             resource_type: request.kind.resource_type().to_string(),
@@ -1136,8 +1520,13 @@ impl CepAuthorityService<'_> {
         let request = parse_request(envelope, self.worlds)?;
         self.check_lineage_worlds(&request)?;
         let mut decision = self.evaluate(&request, caller)?;
+        self.bind_contract(&request, &mut decision);
         let ledger = self.ledger()?;
         let mut note = ApprovalNote::default();
+        {
+            let entries = ledger.read_entries()?;
+            self.check_scope(&request, &entries, &mut decision);
+        }
 
         // Floor: a move across a semantic change needs a human whatever policy says. A policy allow becomes an
         // approvable escalation; a deny stays a deny.
@@ -1159,6 +1548,11 @@ impl CepAuthorityService<'_> {
             decision
                 .policy_refs
                 .push("floor:semantic_closure_differs".into());
+        }
+
+        {
+            let entries = ledger.read_entries()?;
+            self.triage(&request, &entries, &mut decision);
         }
 
         if let Some(approval_id) = &request.approval_ref {
@@ -1213,6 +1607,8 @@ impl CepAuthorityService<'_> {
                 decision.normalized_disposition = NormalizedDisposition::Allow;
                 decision.reason_codes = vec!["approved_escalation".into()];
                 decision.reason = "approved_escalation".into();
+                // An owner's approval is not an automatic decision.
+                decision.policy_refs.retain(|r| r != CLASS_AUTO_REF);
                 decision.required_next_steps.clear();
                 decision.approval_request_id = None;
                 // An approved allow on a boundary rule is still bound by its constraints (an execution-profile
@@ -1221,6 +1617,7 @@ impl CepAuthorityService<'_> {
                     decision.normalized_disposition = NormalizedDisposition::Boundary;
                 }
                 decision.policy_refs.push(format!("approval:{approval_id}"));
+                self.bind_contract(&request, &mut decision);
                 self.bind_criteria(&mut decision);
                 let committed = ledger
                     .commit_typed_new(
@@ -1234,6 +1631,19 @@ impl CepAuthorityService<'_> {
                         CepAuthorityError::Approval(format!("{approval_id} was already used"))
                     })?;
                 note.consumed = true;
+                // The owner's approval of a clear is the clear (#170); it is spent exactly once.
+                if let Some(held) = request
+                    .clears_hold
+                    .as_deref()
+                    .filter(|_| request.operation_type == HOLD_CLEAR)
+                {
+                    crate::decision_holds::append_clear(
+                        self.root,
+                        held,
+                        &request.operation_id,
+                        approval_id,
+                    )?;
+                }
                 let out = decision_envelope(envelope, &request, &decision, &committed, &note)?;
                 return Ok(CepDecision {
                     envelope: out,
@@ -1506,6 +1916,15 @@ pub struct SettlementReceipt {
     pub ledger_entry: String,
     pub payload_hash: String,
     pub envelope_id: String,
+    /// The digest of the residue the settlement carries (improvement operations only). Absent otherwise.
+    pub residue_sha256: Option<String>,
+    /// The criteria digest the settlement was judged against (bound into the allow decision).
+    pub criteria_sha256: String,
+    /// The evidence items the settlement was judged from, in packet order. Empty for an obligation
+    /// settlement, whose evidence is RealityTrace's own ledger.
+    pub evidence_refs: Vec<String>,
+    /// The judge word: `supported`, `contradicted`, `inconsistent` or `unresolved`.
+    pub epistemic_status: String,
 }
 
 /// `world:<name>@sha256:<64 lowercase hex>`.
@@ -1748,7 +2167,53 @@ impl CepAuthorityService<'_> {
             ledger_entry: entry.entry_ulid.clone(),
             payload_hash: entry.payload_hash.clone(),
             envelope_id: fields.envelope_id,
+            residue_sha256: residue_digest_of(packet)?,
+            criteria_sha256: packet
+                .pointer("/extensions/godspeed.settlement_packet/criteria_sha256")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| allowed.criteria_sha256.clone())
+                .unwrap_or_default(),
+            evidence_refs: packet
+                .get("evidence")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.get("evidence_id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect(),
+            epistemic_status: packet
+                .pointer("/extensions/godspeed.settlement_packet/epistemic_status")
+                .and_then(Value::as_str)
+                .unwrap_or("unresolved")
+                .to_string(),
         })
+    }
+}
+
+/// The residue digest a settlement packet carries, after recomputing it from the residue body: a packet
+/// whose stated digest is not the digest of its residue is not projected.
+fn residue_digest_of(packet: &Value) -> Result<Option<String>, CepAuthorityError> {
+    let ext = "/extensions/godspeed.settlement_packet";
+    let stated = packet
+        .pointer(&format!("{ext}/residue_sha256"))
+        .and_then(Value::as_str);
+    let body = packet.pointer(&format!("{ext}/residue"));
+    match (stated, body) {
+        (None, None) => Ok(None),
+        (Some(stated), Some(body)) => {
+            let actual = sea_forge_core::residue::residue_value_digest(body)?;
+            if actual == stated {
+                Ok(Some(actual))
+            } else {
+                Err(CepAuthorityError::Receipt(
+                    ReceiptRefusal::ReferenceMismatch,
+                ))
+            }
+        }
+        _ => Err(CepAuthorityError::Receipt(
+            ReceiptRefusal::ReferenceMismatch,
+        )),
     }
 }
 
@@ -1763,7 +2228,7 @@ pub struct SettlementOutcome {
     pub replayed: bool,
 }
 
-const SETTLE_SUFFIX_FINAL: &str = "cep-settle-final:";
+pub(crate) const SETTLE_SUFFIX_FINAL: &str = "cep-settle-final:";
 
 fn id_text(value: &Value, pointer: &str, what: &'static str) -> Result<String, CepAuthorityError> {
     let s = value
@@ -1822,11 +2287,16 @@ fn parse_items(packet: &Value) -> Result<Vec<EvidenceItem>, CepAuthorityError> {
 }
 
 /// A committed ALLOW decision for `operation_id`: the only thing evidence may hang from.
-struct AllowedOperation {
-    world_ref: String,
-    criteria_sha256: Option<String>,
-    decision_envelope_id: String,
-    claims: Option<serde_json::Map<String, Value>>,
+pub(crate) struct AllowedOperation {
+    pub(crate) world_ref: String,
+    pub(crate) criteria_sha256: Option<String>,
+    /// The `contract:<sha256>` bound at allow, and the `contract_ref` it was resolved from.
+    pub(crate) contract_sha256: Option<String>,
+    pub(crate) contract_ref: Option<Value>,
+    pub(crate) decision_envelope_id: String,
+    pub(crate) claims: Option<serde_json::Map<String, Value>>,
+    /// A rollback's reverted operation and cause, as recorded with its allow (#170).
+    pub(crate) rollback: Option<(String, String)>,
 }
 
 /// The operation a record is about: the second subject of a `["cognate", <operation>, ..]` record. Lookups
@@ -1839,7 +2309,10 @@ pub(crate) fn operation_subject(entry: &LedgerEntry) -> Option<&str> {
     }
 }
 
-fn allowed_operation(entries: &[LedgerEntry], operation_id: &str) -> Option<AllowedOperation> {
+pub(crate) fn allowed_operation(
+    entries: &[LedgerEntry],
+    operation_id: &str,
+) -> Option<AllowedOperation> {
     entries.iter().find_map(|entry| {
         let key = entry.idempotency_key.as_deref()?;
         if entry.record_kind != "authority_decision"
@@ -1868,6 +2341,17 @@ fn allowed_operation(entries: &[LedgerEntry], operation_id: &str) -> Option<Allo
                 .iter()
                 .find_map(|r| r.strip_prefix("settlement-criteria:"))
                 .map(str::to_string),
+            contract_sha256: decision
+                .policy_refs
+                .iter()
+                .find_map(|r| r.strip_prefix("contract:"))
+                .map(str::to_string),
+            contract_ref: action.pointer("/parameters/contract_ref").cloned(),
+            rollback: action
+                .pointer("/parameters/reverts")
+                .and_then(Value::as_str)
+                .zip(action.pointer("/parameters/cause").and_then(Value::as_str))
+                .map(|(r, c)| (r.to_string(), c.to_string())),
             decision_envelope_id: format!("env-authority_decision-{operation_id}"),
             claims: action
                 .pointer("/parameters/claims")
@@ -2130,7 +2614,7 @@ impl CepAuthorityService<'_> {
         caller: &Actor,
         required_source: Option<&str>,
     ) -> Result<SettlementOutcome, CepAuthorityError> {
-        self.settle_inner(operation_id, caller, required_source, false)
+        self.settle_inner(operation_id, caller, required_source, false, None)
     }
 
     /// The first-call settlement a receipt may be projected from. A nonfinal evaluation is refused AFTER the
@@ -2143,7 +2627,7 @@ impl CepAuthorityService<'_> {
         caller: &Actor,
         required_source: Option<&str>,
     ) -> Result<SettlementReceipt, CepAuthorityError> {
-        let outcome = self.settle_inner(operation_id, caller, required_source, true)?;
+        let outcome = self.settle_inner(operation_id, caller, required_source, true, None)?;
         self.receipt_of(operation_id, &outcome)
     }
 
@@ -2158,12 +2642,31 @@ impl CepAuthorityService<'_> {
         self.receipt_of(operation_id, &outcome)
     }
 
+    /// Settle an improvement operation: its claims are the bound contract's claims, judged from the
+    /// evidence the runner report was mapped to, and the residue rides on the settlement packet. A final
+    /// settlement is also projected as a receipt carrying the residue's digest (none on a replay).
+    pub fn settle_improvement(
+        &self,
+        operation_id: &str,
+        caller: &Actor,
+        improvement: &crate::improvement::ImprovementSettle,
+    ) -> Result<(SettlementOutcome, Option<SettlementReceipt>), CepAuthorityError> {
+        let outcome = self.settle_inner(operation_id, caller, None, false, Some(improvement))?;
+        let receipt = if outcome.final_status && !outcome.replayed {
+            Some(self.receipt_of(operation_id, &outcome)?)
+        } else {
+            None
+        };
+        Ok((outcome, receipt))
+    }
+
     fn settle_inner(
         &self,
         operation_id: &str,
         caller: &Actor,
         required_source: Option<&str>,
         require_final: bool,
+        improvement: Option<&crate::improvement::ImprovementSettle>,
     ) -> Result<SettlementOutcome, CepAuthorityError> {
         let corroborated = required_source.map(|s| format!("corroborated:{s}"));
         let ledger = self.ledger()?;
@@ -2180,6 +2683,43 @@ impl CepAuthorityService<'_> {
                 "settlement criteria changed since this operation was allowed; refusing to judge it against different criteria".into(),
             ));
         }
+        // A contract bound at allow must still be exactly that contract.
+        let mut bound_claims: Option<Vec<sea_forge_core::contract::ContractClaim>> = None;
+        if let Some(bound_contract) = &allowed.contract_sha256 {
+            let mut claim = allowed.contract_ref.clone().unwrap_or(Value::Null);
+            claim["sha256"] = Value::String(bound_contract.clone());
+            let resolved = contract_binding::resolve_bound_contract_full(&claim).map_err(|e| {
+                CepAuthorityError::Evidence(format!(
+                    "{}: {e}",
+                    contract_binding::CONTRACT_DIGEST_MISMATCH
+                ))
+            })?;
+            bound_claims = Some(resolved.contract.criteria);
+        }
+        if improvement.is_none()
+            && crate::improvement::is_improvement_operation(allowed.claims.as_ref())
+        {
+            return Err(CepAuthorityError::Evidence(format!(
+                "{}: {operation_id} was opened by improve open; settle it with settle_improvement",
+                crate::improvement::REQUIRES_IMPROVE_SETTLE
+            )));
+        }
+        if let Some(improvement) = improvement {
+            crate::improvement::check_improvement_settle(
+                improvement,
+                caller,
+                allowed.claims.as_ref(),
+                bound_claims.is_some(),
+                allowed.contract_ref.as_ref(),
+            )?;
+        }
+        // Only an improvement settlement is judged claim by claim against the contract; any other
+        // operation bound to a contract keeps the evidence-driven questions.
+        let claims_decide = if improvement.is_some() {
+            bound_claims.clone()
+        } else {
+            None
+        };
         // A final settlement is not made twice.
         if let Some(done) = entries.iter().find(|e| {
             e.idempotency_key.as_deref()
@@ -2194,6 +2734,8 @@ impl CepAuthorityService<'_> {
             )?;
             self.gate_settlement_declaration(&ledger, operation_id, &ingress)?;
             let status = settlement_status_of(&done.payload);
+            // Idempotent, so a settle that failed after committing the packet is repaired by the next one.
+            self.record_rollback(&entries, operation_id, &allowed)?;
             return Ok(SettlementOutcome {
                 status,
                 final_status: true,
@@ -2212,7 +2754,9 @@ impl CepAuthorityService<'_> {
                         .is_none_or(|c| e.subject_refs.iter().any(|s| s == c))
             })
             .collect();
-        if packets.is_empty() {
+        // A contract's claims are the questions, so a report with no evidence at all is still judged
+        // (every claim unevidenced) instead of refused.
+        if packets.is_empty() && claims_decide.is_none() {
             let what = if corroborated.is_some() {
                 "corroborated evidence"
             } else {
@@ -2231,7 +2775,7 @@ impl CepAuthorityService<'_> {
             caller,
             vec![format!("operation:{operation_id}")],
         )?;
-        if require_final {
+        if require_final || improvement.is_some() {
             self.receipt_preflight(operation_id)?;
         }
 
@@ -2269,16 +2813,55 @@ impl CepAuthorityService<'_> {
         let mut settlements = Vec::new();
         let mut any_rejected = false;
         let mut all_settled = true;
-        let mut asked: Vec<String> = items.iter().map(|i| i.question.clone()).collect();
+        let mut any_inconsistent = false;
+        let mut any_contradicted = false;
+        let mut asked: Vec<String> = match &claims_decide {
+            Some(claims) => claims.iter().map(|c| c.claim_id.clone()).collect(),
+            None => items.iter().map(|i| i.question.clone()).collect(),
+        };
+        // A mandatory question (the default) with no evidence is still judged: it is unresolved, so the
+        // case cannot be accepted on the strength of its other questions. With a contract, its claims are
+        // the questions (see `claims_decide`) and only its mandatory claims decide.
+        if claims_decide.is_none() {
+            for q in &questions {
+                let mandatory = q.get("mandatory").and_then(Value::as_bool).unwrap_or(true);
+                if let (true, Some(id)) = (mandatory, q.get("question_id").and_then(Value::as_str))
+                {
+                    asked.push(id.to_string());
+                }
+            }
+        }
         asked.sort();
         asked.dedup();
-        let mut set_hash = sha_short(
-            &items
+        // With a contract only its mandatory claims decide; at least one must exist.
+        let decisive = |question: &str| {
+            claims_decide
+                .as_ref()
+                .is_none_or(|claims| claims.iter().any(|c| c.claim_id == question && c.mandatory))
+        };
+        if claims_decide
+            .as_ref()
+            .is_some_and(|claims| !claims.iter().any(|c| c.mandatory))
+        {
+            all_settled = false;
+        }
+        let residue_digest = improvement
+            .map(|i| i.residue.digest())
+            .transpose()
+            .map_err(CepAuthorityError::from)?;
+        let mut set_hash = sha_short(&format!(
+            "{}{}",
+            items
                 .iter()
                 .map(|i| i.id.as_str())
                 .collect::<Vec<_>>()
                 .join("|"),
-        );
+            residue_digest
+                .as_deref()
+                .map(|d| format!("#{d}"))
+                .unwrap_or_default()
+        ));
+        let mut question_epistemic = serde_json::Map::new();
         for question in &asked {
             let of: Vec<&EvidenceItem> = items.iter().filter(|i| &i.question == question).collect();
             let contradicting: Vec<&&EvidenceItem> =
@@ -2290,14 +2873,30 @@ impl CepAuthorityService<'_> {
                         && reliability_rank(&i.reliability).is_some_and(|r| r >= min_rank)
                 })
                 .count() as u32;
+            let epistemic = match (!contradicting.is_empty(), supporting > 0) {
+                (true, true) => {
+                    any_inconsistent |= decisive(question);
+                    "inconsistent"
+                }
+                (true, false) => {
+                    any_contradicted |= decisive(question);
+                    "contradicted"
+                }
+                _ if supporting >= self.criteria.min_supporting => "supported",
+                _ => "unresolved",
+            };
             let (status, missing): (&str, Vec<String>) = if !contradicting.is_empty() {
-                any_rejected = true;
-                all_settled = false;
+                if decisive(question) {
+                    any_rejected = true;
+                    all_settled = false;
+                }
                 ("rejected", vec![])
             } else if supporting >= self.criteria.min_supporting {
                 ("settled", vec![])
             } else {
-                all_settled = false;
+                if decisive(question) {
+                    all_settled = false;
+                }
                 (
                     "unsettled",
                     vec![format!(
@@ -2326,6 +2925,9 @@ impl CepAuthorityService<'_> {
                     .map(|i| i.id.clone())
                     .collect::<Vec<_>>());
             }
+            // The CEP settlement record is closed: the per-question epistemic status rides in the
+            // profile extension (`question_epistemic`), never as a record field.
+            question_epistemic.insert(question.clone(), json!(epistemic));
             settlements.push(settlement);
         }
         let status: &'static str = if any_rejected {
@@ -2335,12 +2937,41 @@ impl CepAuthorityService<'_> {
         } else {
             "unsettled"
         };
+        let overall_epistemic = if any_inconsistent {
+            "inconsistent"
+        } else if any_contradicted {
+            "contradicted"
+        } else if all_settled {
+            "supported"
+        } else {
+            "unresolved"
+        };
         let final_status = status != "unsettled";
         if require_final && !final_status {
             return Err(CepAuthorityError::Receipt(ReceiptRefusal::NonFinal));
         }
+        let mut settlement_ext = json!({
+            "operation_id": operation_id,
+            "authority_decision_ref": allowed.decision_envelope_id,
+            "criteria_sha256": bound,
+            "epistemic_status": overall_epistemic,
+            "question_epistemic": question_epistemic,
+            "overall_status": status,
+            "final": final_status,
+            "declared_by": caller.actor_id,
+        });
+        if let Some(contract_sha256) = &allowed.contract_sha256 {
+            settlement_ext["contract_sha256"] = json!(contract_sha256);
+        }
+        if let (Some(improvement), Some(digest)) = (improvement, &residue_digest) {
+            settlement_ext["residue"] = improvement.residue.to_value()?;
+            settlement_ext["residue_sha256"] = json!(digest);
+        }
         let now = sea_forge_core::timefmt::to_rfc3339_secs_z(sea_forge_core::timefmt::now());
-        let world_ref = text_at(&packets[0].payload, "/scope/world_ref");
+        let world_ref = packets.first().map_or_else(
+            || allowed.world_ref.clone(),
+            |p| text_at(&p.payload, "/scope/world_ref"),
+        );
         set_hash.truncate(12);
         let envelope = json!({
             "envelope_id": format!("env-settlement_packet-{operation_id}-{set_hash}"),
@@ -2379,17 +3010,10 @@ impl CepAuthorityService<'_> {
             "settlements": settlements,
             "extensions": {
                 "cep.profile": {"profile_id": "godspeed.settlement_packet", "profile_version": PROFILE_VERSION},
-                "godspeed.settlement_packet": {
-                    "operation_id": operation_id,
-                    "authority_decision_ref": allowed.decision_envelope_id,
-                    "criteria_sha256": bound,
-                    "overall_status": status,
-                    "final": final_status,
-                    "declared_by": caller.actor_id,
-                },
+                "godspeed.settlement_packet": settlement_ext,
             },
         });
-        if require_final {
+        if require_final || (improvement.is_some() && final_status) {
             packet_receipt_fields(&envelope, operation_id, &allowed)
                 .map_err(CepAuthorityError::Receipt)?;
         }
@@ -2445,6 +3069,9 @@ impl CepAuthorityService<'_> {
             }
             ledger.commit_typed_once("settlement_packet", key, subjects, &envelope, vec![])?
         };
+        if final_status {
+            self.record_rollback(&entries, operation_id, &allowed)?;
+        }
         Ok(SettlementOutcome {
             status,
             final_status,
@@ -2452,6 +3079,26 @@ impl CepAuthorityService<'_> {
             committed,
             replayed: false,
         })
+    }
+
+    /// Circuit breaker (#170): a settled rollback of an automatic decision, for cause, holds that
+    /// decision's operation type. A rollback of an owner-approved decision holds nothing.
+    fn record_rollback(
+        &self,
+        entries: &[LedgerEntry],
+        operation_id: &str,
+        allowed: &AllowedOperation,
+    ) -> Result<(), CepAuthorityError> {
+        if let Some((reverts, cause)) = &allowed.rollback {
+            crate::decision_holds::on_rollback_settled(
+                self.root,
+                entries,
+                operation_id,
+                reverts,
+                cause,
+            )?;
+        }
+        Ok(())
     }
 }
 

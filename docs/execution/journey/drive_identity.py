@@ -75,7 +75,7 @@ expect(
 def do_ask():
     return c.call(verb="ask", actor={"actor_id": "operator_a", "role": "operator"},
                   kind="ask_available_affordances", subject="delegation",
-                  purpose="live journey")
+                  purpose="live journey", scope="owner")
 
 
 # Before the Genesis self-model exists (epic 1.5), asking must fail in a way

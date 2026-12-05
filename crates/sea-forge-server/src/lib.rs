@@ -1070,6 +1070,9 @@ pub enum Request {
         purpose: String,
         #[serde(default)]
         case: Option<String>,
+        /// Scope the question is asked in: `owner`, `global` or `client:<id>`. Required;
+        /// the answer draws only on that scope plus `global`.
+        scope: String,
         /// Who is asking. Named `actor_id` rather than `actor` because SF-005
         /// claimed `actor` for the identity block `{actor_id, role}` that every
         /// protected verb carries — and `ask` is protected. Two fields of
@@ -3793,8 +3796,13 @@ pub async fn handle_request_as(
             subject,
             purpose,
             case,
+            scope,
             actor_id: requested_actor,
         } => {
+            let scope = match sea_forge_core::contract::Scope::parse(&scope) {
+                Ok(scope) => scope,
+                Err(error) => return serde_json::json!({"error": error.to_string()}),
+            };
             let Some(question_kind) = sea_forge_thoth::protocol::parse_question_kind(&kind) else {
                 return serde_json::json!({"error": format!("unknown question kind: {kind}")});
             };
@@ -3806,6 +3814,7 @@ pub async fn handle_request_as(
                 sea_forge_thoth::service::ask(
                     &root,
                     &asker,
+                    &scope,
                     question_kind,
                     &subject,
                     &purpose,

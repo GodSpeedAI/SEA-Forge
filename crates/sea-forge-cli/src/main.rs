@@ -289,6 +289,10 @@ enum Command {
         purpose: String,
         #[arg(long)]
         case: Option<String>,
+        /// Scope the question is asked in: owner, global or client:<id>. The answer
+        /// draws only on that scope plus global.
+        #[arg(long)]
+        scope: String,
         #[arg(long)]
         json: bool,
         #[arg(long, default_value = ".sea-forge")]
@@ -303,12 +307,144 @@ enum Command {
         #[arg(long)]
         server_uid: u32,
     },
+    /// Freeze and inspect improvement contracts in the protected contract directory.
+    Contract {
+        #[command(subcommand)]
+        action: ContractCommand,
+    },
+    /// Open and settle improvement operations against a frozen contract.
+    Improve {
+        #[command(subcommand)]
+        action: ImproveCommand,
+        #[arg(long, default_value = ".sea-forge")]
+        root: PathBuf,
+        /// Authority policy bundle (default: `<root>/authority/active-policy.json`).
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// The world the operation is pinned to, as `<name>=<path to a .sea file>`.
+        #[arg(long)]
+        world: String,
+    },
+    /// Read improvement settlements back: one card per operation, one digest per ISO week.
+    Disposition {
+        #[command(subcommand)]
+        action: DispositionCommand,
+        #[arg(long, default_value = ".sea-forge")]
+        root: PathBuf,
+    },
     /// Governed HTTP agent connectivity (M12).
     Agent {
         #[command(subcommand)]
         action: AgentCommand,
         #[arg(long, default_value = ".sea-forge")]
         root: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImproveCommand {
+    /// Open an operation whose claims are the contract's claims. Prints `operation=<id>`.
+    Open {
+        #[arg(long)]
+        contract: String,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        #[arg(long)]
+        proposer: String,
+        /// The paired runner's digest (`verifier_sha256` in its report), recorded at open.
+        #[arg(long)]
+        verifier_sha256: String,
+        /// Operation id (default: generated).
+        #[arg(long)]
+        operation: Option<String>,
+        /// The decision-class row this operation is (`tool_pruning`, `library_activate`, ...).
+        #[arg(long, default_value = "improve.open")]
+        operation_type: String,
+        /// A class the proposer states (`contained`, `local`, `cross_cutting`, `irreversible`); it can only raise.
+        #[arg(long)]
+        stated_class: Option<String>,
+        /// `<condition>=<settlement ledger entry>`: a settled claim of that name, in this scope (repeatable).
+        #[arg(long = "condition-receipt")]
+        condition_receipt: Vec<String>,
+        /// A rollback: the operation this one reverts. Needs `--reverts-cause`.
+        #[arg(long, requires = "reverts_cause")]
+        reverts: Option<String>,
+        /// Why the reverted operation is rolled back.
+        #[arg(long, requires = "reverts", value_parser = ["regression", "rollback_check_failed", "owner_objection"])]
+        reverts_cause: Option<String>,
+        /// A `decision_class_hold_clear` operation: the operation type whose circuit-breaker hold it releases.
+        #[arg(long)]
+        clears_hold: Option<String>,
+    },
+    /// Submit a runner report as evidence and settle with a residue.
+    Settle {
+        #[arg(long)]
+        operation: String,
+        #[arg(long)]
+        report: PathBuf,
+        /// Must differ from the proposer named at open.
+        #[arg(long)]
+        evaluator: String,
+        /// Default: the operation id.
+        #[arg(long)]
+        problem_key: Option<String>,
+        #[arg(long, default_value = "not stated")]
+        cause_hypothesis: String,
+        /// The improvement-policy version.
+        #[arg(long, default_value = "1")]
+        generation: String,
+        #[arg(long, default_value_t = 0.0)]
+        owner_minutes: f64,
+        /// Overrides the candidate arm's commit taken from the report.
+        #[arg(long)]
+        candidate_digest: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DispositionCommand {
+    /// Print one page for an operation.
+    Card { operation: String },
+    /// Write the week's cards to `<out-dir>/<week>.md` (default `.agents/dispositions`).
+    Digest {
+        /// ISO week, `2026-W49`.
+        #[arg(long)]
+        week: String,
+        #[arg(long, default_value = ".agents/dispositions")]
+        out_dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ContractCommand {
+    /// Check that sudo asks for a password and print the commands that create the
+    /// `godspeed-contracts` account and directory. Runs nothing privileged.
+    Init,
+    /// Validate a draft contract and copy it, as `godspeed-contracts`, into the contract directory.
+    /// Prints `contract:<sha256>`. Clears the sudo credential cache before and after.
+    Freeze {
+        draft: PathBuf,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        #[arg(long)]
+        id: Option<String>,
+        /// The draft is the decision-class policy (one `decision-classes.md`), frozen into `<root>/policy/`.
+        #[arg(long)]
+        policy: bool,
+    },
+    /// Show a frozen contract with its digest and file owners.
+    Show {
+        id: String,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recompute the digest and check that the contract account owns every file.
+    Verify {
+        id: String,
+        #[arg(long, default_value = "owner")]
+        scope: String,
     },
 }
 
@@ -329,6 +465,14 @@ enum LedgerAction {
     Replay {
         #[arg(long)]
         case: String,
+    },
+    /// Read-only. List past settlements that were accepted although no criterion was
+    /// evaluated (basis only `authority_allow`, `write_only` or `legacy_unattributed_criteria`).
+    /// Flags history; never rewrites a record.
+    AuditNoCriterion {
+        /// Emit a JSON array instead of text lines.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -934,6 +1078,128 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             }
             .map_err(|e| (1, e))
         }
+        Command::Contract { action } => {
+            let root = sea_forge_core::contract::contracts_root();
+            let mut out = std::io::stdout();
+            match action {
+                ContractCommand::Init => {
+                    commands::contract::init(&commands::contract::RealHost, &root, &mut out)
+                }
+                ContractCommand::Freeze {
+                    draft,
+                    scope,
+                    id,
+                    policy: true,
+                } => {
+                    if id.is_some() || scope != "owner" {
+                        Err(sea_forge_core::errors::ForgeError::Input(
+                            "--policy takes no --scope or --id".into(),
+                        ))
+                    } else {
+                        commands::contract::freeze_policy(
+                            &commands::contract::RealHost,
+                            &root,
+                            &draft,
+                        )
+                        .map(|reference| println!("{reference}"))
+                    }
+                }
+                ContractCommand::Freeze {
+                    draft, scope, id, ..
+                } => commands::contract::freeze(
+                    &commands::contract::RealHost,
+                    &root,
+                    &draft,
+                    &scope,
+                    id.as_deref(),
+                )
+                .map(|reference| println!("{reference}")),
+                ContractCommand::Show { id, scope, json } => {
+                    commands::contract::show(&root, &id, &scope, json, &mut out)
+                }
+                ContractCommand::Verify { id, scope } => commands::contract::contract_account_uid()
+                    .and_then(|uid| commands::contract::verify(&root, &id, &scope, Some(uid)))
+                    .map(|reference| println!("{reference}: verified")),
+            }
+            .map(|()| 0)
+            .map_err(|e| (1, e))
+        }
+        Command::Improve {
+            action,
+            root,
+            policy,
+            world,
+        } => {
+            let policy = commands::mediated::policy_path(&root, policy.as_deref());
+            let cell = commands::improve::CellOptions {
+                root: &root,
+                policy: &policy,
+                world: &world,
+            };
+            match action {
+                ImproveCommand::Open {
+                    contract,
+                    scope,
+                    proposer,
+                    verifier_sha256,
+                    operation,
+                    operation_type,
+                    stated_class,
+                    condition_receipt,
+                    reverts,
+                    reverts_cause,
+                    clears_hold,
+                } => commands::improve::open(
+                    &cell,
+                    &commands::improve::OpenOptions {
+                        contract: &contract,
+                        scope: &scope,
+                        proposer: &proposer,
+                        verifier_sha256: &verifier_sha256,
+                        operation: operation.as_deref(),
+                        operation_type: &operation_type,
+                        stated_class: stated_class.as_deref(),
+                        condition_receipts: &condition_receipt,
+                        reverts: reverts.as_deref().zip(reverts_cause.as_deref()),
+                        clears_hold: clears_hold.as_deref(),
+                    },
+                ),
+                ImproveCommand::Settle {
+                    operation,
+                    report,
+                    evaluator,
+                    problem_key,
+                    cause_hypothesis,
+                    generation,
+                    owner_minutes,
+                    candidate_digest,
+                } => commands::improve::settle(
+                    &cell,
+                    &commands::improve::SettleOptions {
+                        operation: &operation,
+                        report: &report,
+                        evaluator: &evaluator,
+                        problem_key: problem_key.as_deref(),
+                        cause_hypothesis: &cause_hypothesis,
+                        generation: &generation,
+                        owner_minutes,
+                        candidate_digest: candidate_digest.as_deref(),
+                    },
+                ),
+            }
+            .map_err(|e| (1, e))
+        }
+        Command::Disposition { action, root } => match action {
+            DispositionCommand::Card { operation } => {
+                commands::disposition::card(&root, &operation).map(|()| 0)
+            }
+            DispositionCommand::Digest { week, out_dir } => {
+                commands::disposition::digest(&root, &week, &out_dir)
+                    .map(|path| println!("{}", path.display()))
+                    .map(|()| 0)
+            }
+        }
+        .map_err(|e| (1, e)),
         Command::SelfModel { action, root } => match action {
             SelfModelCommand::Validate => commands::self_model::validate(&root),
             SelfModelCommand::Rebuild { probe, actor } => {
@@ -947,14 +1213,18 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             subject,
             purpose,
             case,
+            scope,
             json,
             root,
             actor,
         } => commands::ask::run(
-            &kind,
-            &subject,
-            &purpose,
-            case.as_deref(),
+            &commands::ask::Question {
+                kind: &kind,
+                scope: &scope,
+                subject: &subject,
+                purpose: &purpose,
+                case_id: case.as_deref(),
+            },
             json,
             &root,
             &actor,

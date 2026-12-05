@@ -65,6 +65,8 @@ func (a *AskAdapter) Ask(ctx context.Context, effective ports.ActorClaim, questi
 	req.body["kind"] = question.Kind
 	req.body["subject"] = question.Subject
 	req.body["purpose"] = question.Purpose
+	// Casework asks are the owner's own material; client scopes wait for contained labs.
+	req.body["scope"] = "owner"
 	if question.Case != nil {
 		req.body["case"] = string(*question.Case)
 	}

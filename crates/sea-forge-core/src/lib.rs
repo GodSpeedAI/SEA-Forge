@@ -4,12 +4,15 @@
 
 pub mod approvals;
 pub mod canonical;
+pub mod contract;
 pub mod errors;
 pub mod field_case;
 pub mod ids;
+pub mod improvement_scope;
 pub mod instant;
 pub mod path;
 pub mod pipe_name;
+pub mod residue;
 pub mod timefmt;
 pub mod types;
 pub mod workload_image;

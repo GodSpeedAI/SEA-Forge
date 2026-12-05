@@ -872,6 +872,17 @@ fn pair_criteria(
         });
     }
 
+    // Fail-closed settlement (#160): the plan declared nothing to judge the
+    // run against, so the kernel held it. Say so in words, never as a pass.
+    if basis.iter().any(|b| b == "no_criterion") {
+        checks.push(CriterionCheck {
+            criterion: "no_criterion".into(),
+            expected: "No criterion was declared; held for review".into(),
+            standing: CriterionStanding::Unsatisfied,
+            basis: vec!["no_criterion".to_string()],
+        });
+    }
+
     checks
 }
 
@@ -1258,6 +1269,28 @@ mod tests {
             checked_list(root, None).unwrap_err().class(),
             "record_unreadable"
         );
+    }
+
+    #[test]
+    fn a_no_criterion_settlement_reads_as_held_for_review() {
+        let event = SettlementEvent {
+            version: sea_forge_core::RECORD_VERSION.into(),
+            settlement_id: "set_1".into(),
+            run_id: "run".into(),
+            status: sea_forge_core::types::SettlementStatus::Escalated,
+            basis: vec!["authority_allow".into(), "no_criterion".into()],
+            review_required: true,
+            settled_at: "t".into(),
+            criteria_ref: None,
+        };
+        let checks = pair_criteria(&SettlementCriteria::default(), Some(&event));
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].criterion, "no_criterion");
+        assert_eq!(
+            checks[0].expected,
+            "No criterion was declared; held for review"
+        );
+        assert_eq!(checks[0].basis, vec!["no_criterion".to_string()]);
     }
 
     /// The join reports what the settlement said — and says nothing when the

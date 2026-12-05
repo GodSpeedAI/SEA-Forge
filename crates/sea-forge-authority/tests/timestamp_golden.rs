@@ -522,7 +522,7 @@ fn a_late_closure_settlement_packet_carries_the_pinned_window_floor_and_created_
     })
     .unwrap();
     let packet = &settled.envelope;
-    let basis = &packet["settlements"][0]["threshold_basis"];
+    let basis = &packet["extensions"]["godspeed.settlement_packet"]["basis"];
     assert_eq!(
         basis["window_closes_at"],
         "2020-01-01T00:00:00.123456789+00:00"
@@ -643,7 +643,8 @@ fn verification_run_times_parse_with_the_pinned_acceptance_set() {
         s.settle_obligation("op-runs", &svc(), &source)
     })
     .unwrap();
-    let results = settled.envelope["settlements"][0]["threshold_basis"]["results"].clone();
+    let results =
+        settled.envelope["extensions"]["godspeed.settlement_packet"]["basis"]["results"].clone();
     let want: Vec<&str> = cases.iter().map(|(_, _, r)| *r).collect();
     assert_eq!(results, json!(want), "{}", settled.envelope);
 }

@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""Paired runner for verifiable improvement (spec #158, design section 6).
+
+Generalizes the T18 procedure (.agents/evidence/godspeed-bounded-judgment/T18/run_paired.py, left
+untouched). Standard library plus `yaml`. Phases: build-tasks, run, regression-draft, score, report.
+
+The runner reads a contract only through `sea-forge contract show --json`, runs
+`sea-forge contract verify` before every run and before scoring, and never writes under the
+contracts root. Evidence goes to `<repo>/.agents/evidence/improvement/<contract-id>/`.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rules  # noqa: E402
+
+VERSION = "1"
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAX_TOKENS = 150_000
+MAX_SECONDS = 900
+TASK_COLUMNS = ["task_id", "commit", "parent", "package", "test_files", "instruction_sha256"]
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$")
+EXIT_STOPPED = 3  # stopped with outcome unresolved
+
+
+class Stop(Exception):
+    """A run stopped with outcome `unresolved`; `basis` says why."""
+
+    def __init__(self, basis, **detail):
+        super().__init__(basis)
+        self.basis, self.detail = basis, detail
+
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def verifier_sha256():
+    """SHA-256 over the runner's own files (everything in scripts/improvement/, sorted)."""
+    h = hashlib.sha256()
+    for dirpath, dirs, files in os.walk(HERE):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(files):
+            if name.endswith(".pyc"):
+                continue
+            path = os.path.join(dirpath, name)
+            h.update(os.path.relpath(path, HERE).encode() + b"\0")
+            h.update(sha256_bytes(read_bytes(path)).encode() + b"\n")
+    return h.hexdigest()
+
+
+# ---- list files -------------------------------------------------------------------------------
+
+def parse_list_file(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("list file has no frontmatter")
+    end = lines.index("---", 1)
+    rows, headers = [], None
+    for line in lines[end + 1:]:
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if headers is None:
+            headers = cells
+        elif not all(re.fullmatch(r":?-+:?", c) for c in cells):
+            rows.append(dict(zip(headers, cells)))
+    return rows
+
+
+def write_list_file(path, kind, rows):
+    with open(path, "w") as f:
+        f.write(f"---\ntype: {kind}\n---\n")
+        f.write("| " + " | ".join(TASK_COLUMNS) + " |\n|" + "---|" * len(TASK_COLUMNS) + "\n")
+        for r in rows:
+            f.write("| " + " | ".join(str(r[c]) for c in TASK_COLUMNS) + " |\n")
+
+
+# ---- sea-forge contract access ----------------------------------------------------------------
+
+class Contract:
+    def __init__(self, cli, cid, scope):
+        self.cli, self.id, self.scope = cli, cid, scope
+
+    def _run(self, sub, *extra):
+        return subprocess.run([*self.cli, "contract", sub, self.id, "--scope", self.scope, *extra],
+                              capture_output=True, text=True)
+
+    def show(self):
+        p = self._run("show", "--json")
+        if p.returncode != 0:
+            raise Stop("contract_unreadable", detail=(p.stderr or p.stdout)[-300:])
+        return json.loads(p.stdout)
+
+    def verify(self, expected_sha=None):
+        """Raise Stop on any difference. Returns the contract sha256."""
+        p = self._run("verify")
+        if p.returncode != 0:
+            raise Stop("contract_digest_mismatch", detail=(p.stderr or p.stdout)[-300:])
+        m = re.search(r"contract:([0-9a-f]{64})", p.stdout)
+        sha = m.group(1) if m else None
+        if expected_sha and sha != expected_sha:
+            raise Stop("contract_digest_mismatch", expected=expected_sha, actual=sha)
+        return sha
+
+
+def rows_from_show(show, key):
+    """Task or regression rows as `sea-forge contract show --json` reports them (`tasks`, `regression`)."""
+    rows = show.get(key)
+    if not isinstance(rows, list):
+        raise Stop("contract_unreadable", detail=f"show --json has no {key} rows")
+    return rows
+
+
+# ---- evidence store ---------------------------------------------------------------------------
+
+class Store:
+    def __init__(self, evidence_dir):
+        self.dir = evidence_dir
+        os.makedirs(evidence_dir, exist_ok=True)
+        self.obs_path = os.path.join(evidence_dir, "observations.jsonl")
+
+    def observations(self):
+        out = []
+        if os.path.exists(self.obs_path):
+            with open(self.obs_path) as f:
+                lines = f.read().splitlines()
+            for line in lines:
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass  # a torn final line from a crash; the run is redone
+        return out
+
+    def append(self, rec):
+        with open(self.obs_path, "a+") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():
+                f.seek(f.tell() - 1)
+                if f.read(1) != "\n":  # a torn final line from a crash: do not glue onto it
+                    f.write("\n")
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+    def read_json(self, name):
+        p = os.path.join(self.dir, name)
+        if not os.path.exists(p):
+            return None
+        with open(p) as f:
+            return json.load(f)
+
+    def write_json(self, name, obj):
+        with open(os.path.join(self.dir, name), "w") as f:
+            json.dump(obj, f, indent=2, sort_keys=True)
+            f.write("\n")
+
+
+def obs_key(contract_sha, arm, task, repeat):
+    return f"{contract_sha}|{arm}|{task}|{repeat}"
+
+
+# ---- git helpers ------------------------------------------------------------------------------
+
+def git(repo, *args, check=True):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip()}")
+    return p
+
+
+class Worktree:
+    def __init__(self, repo, scratch, commit, name):
+        self.repo, self.commit = repo, commit
+        self.path = os.path.join(scratch, name)
+
+    def __enter__(self):
+        git(self.repo, "worktree", "add", "--detach", self.path, self.commit)
+        return self.path
+
+    def __exit__(self, *exc):
+        git(self.repo, "worktree", "remove", "--force", self.path, check=False)
+        shutil.rmtree(self.path, ignore_errors=True)
+
+
+def apply_commit_files(repo, wt, commit, files):
+    """Put the files as they are at `commit` into the worktree (deleted ones are removed)."""
+    for f in files:
+        show = subprocess.run(["git", "-C", repo, "show", f"{commit}:{f}"], capture_output=True)
+        target = os.path.join(wt, f)
+        if show.returncode == 0:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            open(target, "wb").write(show.stdout)
+        elif os.path.exists(target):
+            os.remove(target)
+
+
+def run_tests(test_cmd, package, cwd, timeout):
+    cmd = shlex.split(test_cmd.replace("{package}", package))
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout)
+        return p.returncode == 0, p.stdout + p.stderr
+    except subprocess.TimeoutExpired as e:
+        return False, (e.stdout or b"") + b"\ntimeout"
+
+
+# ---- build-tasks ------------------------------------------------------------------------------
+
+def cmd_build_tasks(a):
+    repo = os.path.abspath(a.repo)
+    os.makedirs(a.out, exist_ok=True)
+    scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-build-")
+    commits = git(repo, "log", "--no-merges", f"--since={a.since}", "--format=%H").stdout.split()
+    rows, rejected = [], []
+    for c in reversed(commits):
+        parents = git(repo, "rev-parse", f"{c}^@").stdout.split()
+        if len(parents) != 1:
+            rejected.append((c, "no_single_parent"))
+            continue
+        parent = parents[0]
+        names = git(repo, "diff", "--name-only", parent, c).stdout.split()
+        tests = [n for n in names if TEST_PATH.search(n)]
+        src = [n for n in names if not TEST_PATH.search(n)]
+        if not tests or not src:
+            rejected.append((c, "changes_only_tests" if not src else "no_test_changes"))
+            continue
+        package = os.path.commonpath([os.path.dirname(s) or "." for s in src]) or "."
+        with Worktree(repo, scratch, parent, "at-parent") as wt:
+            apply_commit_files(repo, wt, c, tests)
+            ok_parent, _ = run_tests(a.test_cmd, package, wt, a.timeout)
+        if ok_parent:
+            rejected.append((c, "tests_pass_at_parent"))
+            continue
+        with Worktree(repo, scratch, c, "at-commit") as wt:
+            ok_commit, _ = run_tests(a.test_cmd, package, wt, a.timeout)
+        if not ok_commit:
+            rejected.append((c, "tests_fail_at_commit"))
+            continue
+        msg = git(repo, "log", "-1", "--format=%B", c).stdout
+        rows.append({"task_id": f"T{len(rows) + 1:03d}", "commit": c, "parent": parent,
+                     "package": package, "test_files": ";".join(tests),
+                     "instruction_sha256": sha256_bytes(msg.encode())})
+    write_list_file(os.path.join(a.out, "tasks.md"), "godspeed-contract-tasks", rows)
+    write_list_file(os.path.join(a.out, "regression.md"), "godspeed-contract-regression", [])
+    with open(os.path.join(a.out, "rejected-commits.log"), "w") as f:
+        for c, why in rejected:
+            f.write(f"{c}\t{why}\n")
+    print(f"tasks: {len(rows)}  rejected: {len(rejected)}  -> {a.out}")
+    return 0
+
+
+# ---- run --------------------------------------------------------------------------------------
+
+def claim_params(show, rule_name):
+    for c in show["contract"]["criteria"]:
+        if c["rule"]["rule"] == rule_name:
+            return c["rule"]
+    return None
+
+
+def arm_results(obs, contract_sha, arm):
+    out = {}
+    for o in obs:
+        if o["contract_sha256"] == contract_sha and o["arm"] == arm:
+            out.setdefault(o["task"], {})[o["repeat"]] = bool(o["pass"])
+    return {t: [r[k] for k in sorted(r)] for t, r in out.items()}
+
+
+def arm_pass(results, min_pass):
+    return {t: rules.arm_task_pass(rs, min_pass) for t, rs in results.items()}
+
+
+def majority(repeats):
+    return repeats // 2 + 1
+
+
+def total_tokens(obs, contract_sha):
+    return sum(o.get("tokens", 0) for o in obs if o["contract_sha256"] == contract_sha)
+
+
+def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
+    """Fresh worktree at the task's parent with the arm's configuration; agent; then the oracle."""
+    tests = [t for t in task["test_files"].split(";") if t]
+    with Worktree(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
+        for p in a.config_paths:
+            shutil.rmtree(os.path.join(wt, p), ignore_errors=True)
+            if git(repo, "cat-file", "-e", f"{commit}:{p}", check=False).returncode == 0:
+                tar = subprocess.run(["git", "-C", repo, "archive", commit, "--", p], capture_output=True)
+                subprocess.run(["tar", "-x", "-C", wt], input=tar.stdout, capture_output=True)
+        usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
+        ifile = os.path.join(scratch, f"instruction-{arm}-{task['task_id']}-{repeat}.txt")
+        open(ifile, "w").write(instruction)
+        env = {**os.environ, "IMPROVEMENT_INSTRUCTION_FILE": ifile, "IMPROVEMENT_USAGE_FILE": usage,
+               "IMPROVEMENT_MODEL": a.model, "IMPROVEMENT_WORKTREE": wt}
+        cmd = shlex.split(a.agent_cmd.replace("{model}", a.model))
+        status, t0 = "ok", time.monotonic()
+        try:
+            subprocess.run(cmd, cwd=wt, env=env, input=instruction.encode(), capture_output=True,
+                           timeout=a.max_seconds)
+        except subprocess.TimeoutExpired:
+            status = "time_ceiling"
+        seconds = time.monotonic() - t0
+        tokens = 0
+        if os.path.exists(usage):
+            try:
+                tokens = int(json.load(open(usage)).get("tokens", 0))
+            except (ValueError, json.JSONDecodeError, AttributeError):
+                tokens = 0
+        if status == "ok" and tokens > a.max_tokens:
+            status = "token_ceiling"
+        passed, digest = False, None
+        if status == "ok":
+            apply_commit_files(repo, wt, task["commit"], tests)
+            passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds)
+            digest = sha256_bytes(log)
+        return {"pass": passed, "tokens": tokens, "seconds": round(seconds, 3),
+                "oracle_log_sha256": digest, "status": status}
+
+
+def stop_run(store, contract_sha, stop, obs):
+    rec = {"outcome": rules.UNRESOLVED, "basis": stop.basis, "detail": stop.detail,
+           "tokens_total": total_tokens(obs, contract_sha),
+           "seconds_total": round(sum(o.get("seconds", 0) for o in obs
+                                      if o["contract_sha256"] == contract_sha), 3),
+           "recorded_at": utc_now()}
+    store.write_json("outcome.json", rec)
+    print(f"stopped: outcome=unresolved basis={stop.basis}", file=sys.stderr)
+    return EXIT_STOPPED
+
+
+def cmd_run(a):
+    repo = os.path.abspath(a.repo)
+    contract = Contract(a.cli, a.contract, a.scope)
+    evidence = a.evidence_dir or os.path.join(repo, ".agents/evidence/improvement", a.contract)
+    store = Store(evidence)
+    prior = store.read_json("outcome.json")
+    if prior:
+        print(f"refusing to continue: run already stopped ({prior['basis']})", file=sys.stderr)
+        return EXIT_STOPPED
+    arms = [tuple(x.split("=", 1)) for x in a.arm]
+    contract_sha = "unknown"
+    try:
+        show = contract.show()
+        contract_sha = show["sha256"]
+        if contract.verify() != contract_sha:
+            raise Stop("contract_digest_mismatch")
+        tasks = rows_from_show(show, "tasks")
+    except Stop as s:
+        return stop_run(store, contract_sha, s, store.observations())
+    config = {"model": a.model, "agent_cmd": a.agent_cmd, "test_cmd": a.test_cmd,
+              "repeats": a.repeats, "arms": dict(arms), "contract_sha256": contract_sha,
+              "max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
+    pinned = store.read_json("run-config.json")
+    if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats")} != \
+            {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats")}:
+        print("refusing: model, agent command, test command and repeats are pinned for the run",
+              file=sys.stderr)
+        return 2
+    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": {**(pinned or {}).get("arms", {}), **dict(arms)}})
+    margin = (claim_params(show, "paired_noninferiority") or {"margin": 0.05, "level": 0.90})
+    scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-run-")
+    obs = store.observations()
+    done = {o["key"] for o in obs}
+    try:
+        for arm, commit in arms:
+            if a.aa and arm == a.candidate:
+                gate_aa(a, store, contract_sha, margin, obs)
+            for task in tasks:
+                msg = git(repo, "log", "-1", "--format=%B", task["commit"]).stdout
+                if sha256_bytes(msg.encode()) != task["instruction_sha256"]:
+                    raise Stop("instruction_digest_mismatch", task=task["task_id"])
+                for repeat in range(1, a.repeats + 1):
+                    key = obs_key(contract_sha, arm, task["task_id"], repeat)
+                    if key in done:
+                        continue
+                    if a.experiment_max_tokens and total_tokens(obs, contract_sha) >= a.experiment_max_tokens:
+                        raise Stop("experiment_token_ceiling")
+                    contract.verify(contract_sha)  # a contract changed mid-run stops the runner
+                    rec = one_run(a, repo, scratch, task, arm, commit, repeat, msg)
+                    rec.update(key=key, contract_sha256=contract_sha, arm=arm, arm_commit=commit,
+                               task=task["task_id"], repeat=repeat, recorded_at=utc_now())
+                    store.append(rec)
+                    obs.append(rec)
+                    done.add(key)
+                    if rec["status"] != "ok":
+                        raise Stop(rec["status"], task=task["task_id"], arm=arm, repeat=repeat)
+                    if a.experiment_max_tokens and total_tokens(obs, contract_sha) > a.experiment_max_tokens:
+                        raise Stop("experiment_token_ceiling")
+    except Stop as s:
+        return stop_run(store, contract_sha, s, obs)
+    print(f"run complete: {len(obs)} observations")
+    return 0
+
+
+def gate_aa(a, store, contract_sha, margin, obs):
+    """A/A noise gate: if the two baseline arms differ beyond the margin, do not run the candidate."""
+    first, second = a.aa.split(",")
+    mj = majority(a.repeats)
+    r = rules.paired_noninferiority(arm_pass(arm_results(obs, contract_sha, first), mj),
+                                    arm_pass(arm_results(obs, contract_sha, second), mj),
+                                    margin["margin"], margin["level"], a.seed)
+    if r["outcome"] != rules.SUPPORTED:
+        raise Stop("aa_noise_too_large", aa=r)
+
+
+# ---- regression draft -------------------------------------------------------------------------
+
+def cmd_regression_draft(a):
+    store = Store(a.evidence_dir)
+    try:
+        tasks = rows_from_show(Contract(a.cli, a.contract, a.scope).show(), "tasks")
+    except Stop as s:
+        print(f"refusing: {s.basis}", file=sys.stderr)
+        return EXIT_STOPPED
+    runs = arm_results(store.observations(), a.contract_sha256, a.arm)
+    mj = majority(a.repeats)
+    rows = [t for t in tasks if t["task_id"] in runs and rules.arm_task_pass(runs[t["task_id"]], mj)]
+    write_list_file(os.path.join(a.out, "regression.md"), "godspeed-contract-regression", rows)
+    print(f"regression tasks: {len(rows)} of {len(tasks)}")
+    return 0
+
+
+# ---- score ------------------------------------------------------------------------------------
+
+def score_claims(a, show, contract_sha, store):
+    tasks = rows_from_show(show, "tasks")
+    reg_rows = rows_from_show(show, "regression")
+    obs = store.observations()
+    stop = store.read_json("outcome.json")
+    inputs = json.load(open(a.claim_inputs)) if a.claim_inputs else {}
+    static = json.load(open(a.static_estimates)) if a.static_estimates else {}
+    mj = majority(a.repeats)
+    base = arm_results(obs, contract_sha, a.baseline)
+    cand = arm_results(obs, contract_sha, a.candidate)
+    ids = {t["task_id"] for t in tasks}
+    base_pass = arm_pass({t: r for t, r in base.items() if t in ids}, mj)
+    cand_pass = arm_pass({t: r for t, r in cand.items() if t in ids}, mj)
+    out, mcnemar = {}, None
+    for claim in show["contract"]["criteria"]:
+        p, cid = claim["rule"], claim["claim_id"]
+        if p["rule"] == "paired_noninferiority":
+            res = rules.paired_noninferiority(base_pass, cand_pass, p["margin"], p["level"], a.seed)
+            common = sorted(set(base_pass) & set(cand_pass))
+            mcnemar = rules.exact_mcnemar(sum(1 for t in common if base_pass[t] and not cand_pass[t]),
+                                          sum(1 for t in common if cand_pass[t] and not base_pass[t]))
+            res["mcnemar_reported_only"] = mcnemar
+        elif p["rule"] == "regression_majority":
+            reg_ids = {r["task_id"] for r in reg_rows}
+            res = rules.regression_majority({t: r for t, r in cand.items() if t in reg_ids}, p["min"], a.repeats)
+            missing = sorted(reg_ids - set(cand))
+            if missing and res["outcome"] == rules.SUPPORTED:
+                res.update(outcome=rules.UNRESOLVED, basis="runs_missing", pending=missing)
+        elif p["rule"] == "static_ratio":
+            res = rules.static_ratio(static.get("before"), static.get("after"), p["max"])
+        elif p["rule"] == "reference_match":
+            i = inputs.get(cid, {})
+            doc = open(i["document_path"], "rb").read() if i.get("document_path") else None
+            res = rules.reference_match(i.get("quote"), doc, p["source"])
+        elif p["rule"] == "fields_present":
+            res = rules.fields_present(inputs.get(cid, {}).get("document"), p["fields"])
+        else:
+            res = rules.human_judgment(inputs.get(cid, {}).get("attestation"))
+        if stop and p["rule"] in ("paired_noninferiority", "regression_majority"):
+            res = {**res, "outcome": rules.UNRESOLVED, "basis": stop["basis"]}
+        out[cid] = {"mandatory": claim["mandatory"], **res}
+    return out
+
+
+def cmd_score(a):
+    contract = Contract(a.cli, a.contract, a.scope)
+    store = Store(a.evidence_dir or os.path.join(a.repo, ".agents/evidence/improvement", a.contract))
+    try:
+        show = contract.show()
+        contract.verify(show["sha256"])
+    except Stop as s:
+        return stop_run(store, "unknown", s, store.observations())
+    claims = score_claims(a, show, show["sha256"], store)
+    store.write_json("scores.json", {"contract_sha256": show["sha256"], "seed": a.seed,
+                                     "baseline": a.baseline, "candidate": a.candidate, "claims": claims})
+    for cid, r in sorted(claims.items()):
+        print(f"{cid}: {r['outcome']}")
+    return 0
+
+
+# ---- report -----------------------------------------------------------------------------------
+
+def cmd_report(a):
+    contract = Contract(a.cli, a.contract, a.scope)
+    store = Store(a.evidence_dir or os.path.join(a.repo, ".agents/evidence/improvement", a.contract))
+    try:
+        show = contract.show()
+        contract.verify(show["sha256"])
+    except Stop as s:
+        return stop_run(store, "unknown", s, store.observations())
+    scores = store.read_json("scores.json")
+    if not scores or scores["contract_sha256"] != show["sha256"]:
+        print("run `score` first (scores.json missing or for another contract)", file=sys.stderr)
+        return 2
+    obs = [o for o in store.observations() if o["contract_sha256"] == show["sha256"]]
+    config = store.read_json("run-config.json") or {}
+    per_run = {}
+    for o in obs:
+        per_run.setdefault(o["arm"], {}).setdefault(o["task"], {})[str(o["repeat"])] = {
+            k: o.get(k) for k in ("pass", "tokens", "seconds", "oracle_log_sha256", "status")}
+    report = {
+        "contract_sha256": show["sha256"], "contract_ref": show["contract_ref"],
+        "contract_id": a.contract, "arms": config.get("arms", {}), "model": config.get("model"),
+        "baseline": scores.get("baseline"), "candidate": scores.get("candidate"),
+        "repository": os.path.basename(os.path.realpath(a.repo)),
+        "agent_cmd": config.get("agent_cmd"), "repeats": config.get("repeats"),
+        "results": per_run, "rule_outputs": scores["claims"],
+        "outcome_stop": store.read_json("outcome.json"),
+        "totals": {"tokens": sum(o.get("tokens", 0) for o in obs),
+                   "seconds": round(sum(o.get("seconds", 0) for o in obs), 3)},
+        "runner_version": VERSION, "verifier_sha256": verifier_sha256(),
+    }
+    store.write_json("report.json", report)
+    print(f"report.json digest {sha256_bytes(open(os.path.join(store.dir, 'report.json'), 'rb').read())}")
+    return 0
+
+
+# ---- submit -----------------------------------------------------------------------------------
+
+def cmd_submit(a):
+    """Hand `report.json` to `sea-forge improve settle`. SEA-Forge, not the runner, decides: it checks
+    the report's runner digest against the one recorded at `improve open`, submits one evidence item per
+    claim and settles. Exit status and output are the CLI's."""
+    store_dir = a.evidence_dir or os.path.join(a.repo, ".agents/evidence/improvement", a.contract)
+    report = a.report or os.path.join(store_dir, "report.json")
+    if not os.path.exists(report):
+        print("run `report` first (report.json missing)", file=sys.stderr)
+        return 2
+    cmd = [*a.cli, "improve", "--root", a.root, "--world", a.world]
+    if a.policy:
+        cmd += ["--policy", a.policy]
+    cmd += ["settle", "--operation", a.operation, "--report", report, "--evaluator", a.evaluator,
+            "--cause-hypothesis", a.cause_hypothesis, "--generation", a.generation,
+            "--owner-minutes", str(a.owner_minutes)]
+    if a.problem_key:
+        cmd += ["--problem-key", a.problem_key]
+    if a.candidate_digest:
+        cmd += ["--candidate-digest", a.candidate_digest]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stdout.write(p.stdout)
+    sys.stderr.write(p.stderr)
+    return p.returncode
+
+
+# ---- CLI --------------------------------------------------------------------------------------
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--sea-forge", default=os.environ.get("SEA_FORGE_BIN", "sea-forge"),
+                    help="sea-forge command (default: $SEA_FORGE_BIN or sea-forge on PATH)")
+    sub = ap.add_subparsers(dest="phase", required=True)
+
+    def common(p, contract=True):
+        p.add_argument("--repo", default=".")
+        p.add_argument("--evidence-dir")
+        p.add_argument("--scratch")
+        if contract:
+            p.add_argument("--contract", required=True)
+            p.add_argument("--scope", default="owner")
+            p.add_argument("--seed", type=int, default=158)
+            p.add_argument("--repeats", type=int, default=3)
+
+    b = sub.add_parser("build-tasks")
+    common(b, contract=False)
+    b.add_argument("--since", required=True)
+    b.add_argument("--test-cmd", required=True, help="test command; {package} is replaced")
+    b.add_argument("--out", required=True)
+    b.add_argument("--timeout", type=int, default=MAX_SECONDS)
+
+    r = sub.add_parser("run")
+    common(r)
+    r.add_argument("--arm", action="append", required=True, metavar="NAME=COMMIT")
+    r.add_argument("--agent-cmd", required=True)
+    r.add_argument("--model", required=True)
+    r.add_argument("--test-cmd", required=True)
+    r.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
+    r.add_argument("--max-seconds", type=int, default=MAX_SECONDS)
+    r.add_argument("--experiment-max-tokens", type=int, default=0)
+    r.add_argument("--aa", help="two baseline arm names, A,B: gate the candidate on their noise")
+    r.add_argument("--candidate", help="arm name gated by --aa")
+    r.add_argument("--config-paths", nargs="*", default=[".agents", "AGENTS.md", "CLAUDE.md"])
+
+    d = sub.add_parser("regression-draft")
+    common(d)
+    d.add_argument("--arm", required=True)
+    d.add_argument("--contract-sha256", required=True)
+    d.add_argument("--out", required=True)
+
+    for name in ("score", "report"):
+        s = sub.add_parser(name)
+        common(s)
+        s.add_argument("--baseline", required=name == "score")
+        s.add_argument("--candidate", required=name == "score")
+        s.add_argument("--static-estimates")
+        s.add_argument("--claim-inputs")
+
+    u = sub.add_parser("submit")
+    common(u)
+    u.add_argument("--report", help="default: <evidence dir>/report.json")
+    u.add_argument("--operation", required=True, help="operation id printed by `sea-forge improve open`")
+    u.add_argument("--evaluator", required=True, help="must differ from the proposer named at open")
+    u.add_argument("--root", default=".sea-forge", help="Cell root")
+    u.add_argument("--policy")
+    u.add_argument("--world", required=True, help="<name>=<path to a .sea file>")
+    u.add_argument("--problem-key")
+    u.add_argument("--cause-hypothesis", default="not stated")
+    u.add_argument("--generation", default="1")
+    u.add_argument("--owner-minutes", type=float, default=0.0)
+    u.add_argument("--candidate-digest")
+
+    a = ap.parse_args(argv)
+    a.cli = shlex.split(a.sea_forge)
+    handler = {"build-tasks": cmd_build_tasks, "run": cmd_run, "regression-draft": cmd_regression_draft,
+               "score": cmd_score, "report": cmd_report,
+               "submit": cmd_submit}[a.phase]
+    return handler(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

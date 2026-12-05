@@ -1,0 +1,2 @@
+@namespace "t"
+entity "Tank" { key id: uuid }

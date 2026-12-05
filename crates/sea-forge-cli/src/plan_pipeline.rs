@@ -210,6 +210,9 @@ fn run_plan_inner(
         &criteria_map,
         &desired_outcome_resolver,
     )?;
+    // stderr carries the machine-readable diagnostic; warnings ride the trace.
+    let plan_warnings =
+        crate::pipeline::warnings_payload(&sea_forge_planner::plan_criteria_warnings(&plan)?);
 
     // Allocate every potential episode and decide every operation before activation.
     let mut run_ids = HashMap::<(String, u32), String>::new();
@@ -406,7 +409,11 @@ fn run_plan_inner(
         &mut events,
         TraceKind::CaseCreated,
         None,
-        json!({"case_id": case_id}),
+        if plan_warnings.is_empty() {
+            json!({"case_id": case_id})
+        } else {
+            json!({"case_id": case_id, "warnings": plan_warnings})
+        },
     )?;
 
     // If any item escalated, create an approval request and park the case.

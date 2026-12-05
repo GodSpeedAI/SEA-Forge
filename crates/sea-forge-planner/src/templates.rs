@@ -833,7 +833,11 @@ pub fn fde_field_case_template() -> PlanTemplate {
         plan_item_id: "activity".into(),
         name: "Activity (discretionary, repeatable)".into(),
         operations: vec![],
-        settlement_criteria: SettlementCriteria::default(),
+        // a person judges this activity; saying so is the declared criterion.
+        settlement_criteria: SettlementCriteria {
+            require_approval: true,
+            ..Default::default()
+        },
         item_kind: ItemKind::HumanTask,
         sandbox_class: None,
         markers: ItemMarkers {
@@ -957,7 +961,11 @@ pub fn adlc_case_template() -> PlanTemplate {
                     plan_item_id: "disc_item".into(),
                     name: "Discretionary Item".into(),
                     operations: vec![],
-                    settlement_criteria: SettlementCriteria::default(),
+                    // a person activates this slot by hand; saying so is the declared criterion.
+                    settlement_criteria: SettlementCriteria {
+                        require_approval: true,
+                        ..Default::default()
+                    },
                     item_kind: ItemKind::SandboxedTask,
                     sandbox_class: Some("local".into()),
                     markers: ItemMarkers {
@@ -1115,7 +1123,11 @@ fn agent_task_body(endpoint_ref: &str) -> TemplateItem {
             max_turns: 1,
             token_budget: None,
         }],
-        settlement_criteria: SettlementCriteria::default(),
+        // agent output is a judgment for the owner; saying so is the declared criterion.
+        settlement_criteria: SettlementCriteria {
+            require_approval: true,
+            ..Default::default()
+        },
         item_kind: ItemKind::AgentTask,
         sandbox_class: None,
         // Required: without this, `can_auto_complete` sees zero required

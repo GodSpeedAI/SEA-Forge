@@ -9,10 +9,11 @@ primitive, the approvals journal, and the strict YAML parsing boundary.
 `#![forbid(unsafe_code)]` [src/lib.rs].
 
 ## Interface
-- Modules: `approvals`, `canonical`, `errors`, `ids`, `path`, `pipe_name`, `types`, `workload_image`, `yaml` [src/lib.rs:pub mod].
+- Modules: `approvals`, `canonical`, `contract`, `errors`, `ids`, `improvement_scope`, `path`, `pipe_name`, `residue`, `types`, `workload_image`, `yaml` [src/lib.rs:pub mod].
 - Root re-exports: `pipe_name_for`, `ForgeError`, `RECORD_VERSION = "0.1"` [src/lib.rs].
 - Domain types: `Case`, `CasePlan`, `PlanItem`, `Operation`, `AuthorityAction`, `AuthorityDecision`, `TraceEvent`, `EvidenceRecord`, `SettlementDeclaration`, `ApprovalRequest`, `CapabilityRecord`, `SemanticEnvelope`, `MemoryItem`, `ProjectionRecord`, `BundleManifest`, and the full kernel vocabulary [src/types.rs].
 - Shared primitives: `canonical_json`/`canonical_bytes` [src/canonical.rs]; `validate_relative_path`, `normalize_relative_path`, `valid_id_segment` [src/path.rs]; `cell_id`/`run_id`/`case_id`/`random_id` [src/ids.rs]; `from_str`/`from_slice`/`check_syntax`/`to_string` [src/yaml.rs].
+- Improvement records: frozen contracts and `is_sha256_hex` [src/contract.rs]; scope rules [src/improvement_scope.rs]; the residue and its digest [src/residue.rs].
 - Source tree contract: [src/README.md]; strict YAML adapter: [src/yaml/README.md]
 
 ## Invariants

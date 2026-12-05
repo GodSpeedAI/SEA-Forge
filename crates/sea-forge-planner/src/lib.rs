@@ -7,9 +7,10 @@ pub mod templates;
 
 pub use criteria::{
     compute_criteria_sha256, compute_record_hash, derive_from_intent, derive_from_template,
-    verify_desired_outcome_refs, verify_item_criteria, verify_plan_criteria,
-    verify_plan_criteria_with_resolver, CriteriaLookup, DesiredOutcomeResolver, NoModelResolver,
-    SeedModelResolver,
+    no_criterion_warning, plan_criteria_warnings, verify_desired_outcome_refs,
+    verify_item_criteria, verify_plan_criteria, verify_plan_criteria_with_resolver, CriteriaLookup,
+    CriteriaWarning, DesiredOutcomeResolver, NoModelResolver, SeedModelResolver, NO_CRITERION,
+    NO_CRITERION_IS_ERROR,
 };
 pub use templates::{
     adlc_case_template, fde_field_case_template, instantiate, is_built_in_template_ref, load,

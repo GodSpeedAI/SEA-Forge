@@ -183,7 +183,7 @@ fn manual_sandbox_plan(dir: &Path) -> Value {
             "name": "sandboxed",
             "operations": [execute_operation(dir)],
             "entry_criteria": [], "exit_criteria": [],
-            "settlement_criteria": {"required_artifacts": [], "required_declarations": []},
+            "settlement_criteria": {"require_exit_zero": true},
             "item_kind": "sandboxed_task",
             "markers": {"required": true, "manual_activation": true},
             "max_instances": 1,

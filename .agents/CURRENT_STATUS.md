@@ -1,18 +1,17 @@
 # Current status
 
-**Status revision:** 423
+**Status revision:** 447
 
-**Stage:** SFWP: the supervisor test waits for the case.json projection it asserts
+**Stage:** #162 follow-up: unique contract staging directory
 
-**Summary:** supervisor_enabled_auto_advances_ready_sandboxed_task_without_a_client waited for case_closed in case-events.jsonl and then read case.json once. case.json is a projection written after the terminal append, so on a loaded runner the read caught the previous state and the assertion saw active instead of completed. The test now polls the projection with a deadline, so the assertion is unchanged and only the moment of the read moves.
+**Summary:** make_stage_root adds a per-process counter and retries on AlreadyExists; fixes the macOS CI collision (microsecond clock, parallel tests) and a pre-created-name denial
 
 **Verified:**
 
-- `cargo test -p sea-forge-server --test sfwp_supervisor`: 7 passed, 0 failed locally.
+- rb.sh 20261205-043632-9a79c1: sea-forge-cli --bin sea-forge contract tests x5 at 16 threads: 7 passed each; clippy clean in sea-forge-cli
 
 **Limits:**
 
-- The projection still lags the terminal append, so the guard's documented requirement that `case.json` agree with the log is eventual, not immediate. Recorded for the owner to decide whether the projection write should be reordered before the append.
-- This revision changes test synchronisation only; the product-side guarantee is unchanged.
+- macOS verified by CI only
 
-**Next:** T5 (#141) consolidates remote WebAuthn ingress in Horizon and has the gateway client pass `require_hardened` on authority and settlement calls.
+**Next:** CI green on #177, mark ready
