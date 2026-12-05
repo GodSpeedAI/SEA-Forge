@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 440
+**Status revision:** 441
 
-**Stage:** #169: merge integration, update cross-domain test
+**Stage:** #169: read condition epistemic status from the profile extension
 
-**Summary:** Merged integration branch; improvement_cross_domain test given the frozen policy and new OpenParams fields
+**Summary:** condition_holds reads question_epistemic in godspeed.settlement_packet (the CEP settlement record is closed since the CI fix)
 
 **Verified:**
 
-- rb.sh improvement_cross_domain(2) cep_decision_class(9) improvement_loop(12) cep_contract_binding(7) cli contract(7): pass (job 20261205-032441-8cd63f)
+- rb.sh 20261205-032909-aaaf1f: authority cep_decision_class(9) _missing(1) cep_contract_binding(7) improvement_loop(12) improvement_cross_domain(2) cep_authority(33) cep_approvals(17) cep_settlement(85): all pass
 
 **Limits:**
 
-- none new
+- Windows gating verified by CI only
 
-**Next:** #170
+**Next:** merge #169 to integration; start #170

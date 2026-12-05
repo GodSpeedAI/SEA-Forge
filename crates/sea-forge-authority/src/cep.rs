@@ -991,9 +991,14 @@ fn condition_holds(
                 all.iter().any(|s| {
                     s.get("question_ref").and_then(Value::as_str) == Some(name)
                         && s.get("settlement_status").and_then(Value::as_str) == Some("settled")
-                        && s.get("epistemic_status").and_then(Value::as_str) == Some("supported")
                 })
             })
+        // The CEP settlement record is closed: the per-question epistemic status lives in the
+        // profile extension, keyed by question.
+        && p.pointer(&format!("{ext}/question_epistemic"))
+            .and_then(|q| q.get(name))
+            .and_then(Value::as_str)
+            == Some("supported")
         && packet_scope(entries, entry).as_ref() == Some(scope)
 }
 
