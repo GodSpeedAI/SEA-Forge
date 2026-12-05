@@ -209,7 +209,7 @@ fn human_task_plan() -> Value {
             "name": "sign off",
             "operations": [],
             "entry_criteria": [], "exit_criteria": [],
-            "settlement_criteria": {"required_artifacts": [], "required_declarations": []},
+            "settlement_criteria": {"required_artifacts": [], "required_declarations": [], "require_approval": true},
             "item_kind": "human_task",
             "markers": {"required": true},
             "max_instances": 1,

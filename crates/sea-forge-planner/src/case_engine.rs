@@ -399,6 +399,9 @@ pub fn validate_proposal(plan: &mut CasePlan) -> Result<(), ForgeError> {
             });
         }
     }
+    // #168: the single no-criterion rule, shared by every caller (CLI and
+    // server), so it refuses before any case state is written or run allocated.
+    crate::criteria::plan_criteria_warnings(plan)?;
     check_satisfiability(&plan.items)
 }
 
