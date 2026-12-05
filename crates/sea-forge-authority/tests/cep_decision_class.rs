@@ -2,6 +2,8 @@
 //! frozen decision-class policy classes it two-way and every automatic condition is a settled claim in the
 //! same scope; everything else escalates `owner_class`. A deny is never changed.
 
+#![cfg(unix)]
+
 use sea_forge_authority::cep::{CepAuthorityService, CepDecision, SettlementCriteria};
 use sea_forge_authority::contract_binding::CONTRACTS_UID_ENV;
 use sea_forge_authority::improvement::{self, OpenParams, SettleParams};

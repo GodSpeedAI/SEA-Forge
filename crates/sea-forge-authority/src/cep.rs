@@ -2749,6 +2749,7 @@ impl CepAuthorityService<'_> {
                 .map(|d| format!("#{d}"))
                 .unwrap_or_default()
         ));
+        let mut question_epistemic = serde_json::Map::new();
         for question in &asked {
             let of: Vec<&EvidenceItem> = items.iter().filter(|i| &i.question == question).collect();
             let contradicting: Vec<&&EvidenceItem> =
@@ -2795,7 +2796,6 @@ impl CepAuthorityService<'_> {
             let mut settlement = json!({
                 "settlement_id": format!("set-{operation_id}-{set_hash}-{}", sha_short(question)),
                 "settlement_status": status,
-                "epistemic_status": epistemic,
                 "transformation_ref": format!("tr-{operation_id}"),
                 "question_ref": question,
                 "evidence_refs": of.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
@@ -2813,6 +2813,9 @@ impl CepAuthorityService<'_> {
                     .map(|i| i.id.clone())
                     .collect::<Vec<_>>());
             }
+            // The CEP settlement record is closed: the per-question epistemic status rides in the
+            // profile extension (`question_epistemic`), never as a record field.
+            question_epistemic.insert(question.clone(), json!(epistemic));
             settlements.push(settlement);
         }
         let status: &'static str = if any_rejected {
@@ -2840,6 +2843,7 @@ impl CepAuthorityService<'_> {
             "authority_decision_ref": allowed.decision_envelope_id,
             "criteria_sha256": bound,
             "epistemic_status": overall_epistemic,
+            "question_epistemic": question_epistemic,
             "overall_status": status,
             "final": final_status,
             "declared_by": caller.actor_id,

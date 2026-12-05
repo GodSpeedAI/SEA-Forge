@@ -1,6 +1,8 @@
 //! Binding a frozen contract into a CEP allow (#163): the decider resolves it, records `contract:<sha256>`,
 //! and settlement refuses a contract that changed afterwards.
 
+#![cfg(unix)]
+
 use sea_forge_authority::cep::{CepAuthorityError, CepAuthorityService, SettlementCriteria};
 use sea_forge_authority::contract_binding::{
     resolve_bound_contract_in, ContractClaim, CONTRACTS_UID_ENV,

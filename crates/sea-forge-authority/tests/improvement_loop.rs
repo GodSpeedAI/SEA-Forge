@@ -1,6 +1,8 @@
 //! Improvement operations (#165): open against a frozen contract, settle from a runner report with a residue,
 //! and read the settlement back as a card and a weekly digest.
 
+#![cfg(unix)]
+
 use sea_forge_authority::cep::{CepAuthorityError, CepAuthorityService, SettlementCriteria};
 use sea_forge_authority::contract_binding::CONTRACTS_UID_ENV;
 use sea_forge_authority::improvement::{self, OpenParams, SettleParams};

@@ -1,5 +1,7 @@
 //! A missing decision-class policy makes every improvement operation owner class (#169, fail closed).
 
+#![cfg(unix)]
+
 use sea_forge_authority::cep::{CepAuthorityService, SettlementCriteria};
 use sea_forge_authority::contract_binding::CONTRACTS_UID_ENV;
 use sea_forge_authority::{AuthorityPolicyBundle, PolicyAuthorityEngine};
