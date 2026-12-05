@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 448
+**Status revision:** 449
 
-**Stage:** release: 0.6.0 instead of 1.0.0
+**Stage:** release: record REL-01
 
-**Summary:** Release Please bumps minor, not major, for breaking changes before 1.0 (bump-minor-pre-major), so the pending release is 0.6.0. It ships the #160 no-criterion warning that #168 waits on.
+**Summary:** DEBT.md REL-01: interfaces still break without compatibility shims, which keeps the project below 1.0.
 
 **Verified:**
 
-- python3 -c 'import json; json.load(open(".github/release-please-config.json"))': valid JSON
+- tail .agents/DEBT.md: REL-01 present
 
 **Limits:**
 
-- Release Please regenerates #134 only after this merges.
+- No interface rule written yet; that is the close condition.
 
-**Next:** Merge, approve the release PR's held runs, merge the 0.6.0 release, then land #178.
+**Next:** Owner decides the public surfaces and their deprecation rule before 1.0.
