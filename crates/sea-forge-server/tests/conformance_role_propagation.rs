@@ -58,7 +58,10 @@ fn sandboxed_task(argv: Vec<String>) -> PlanItem {
         entry_criteria: vec![],
         entry_criteria_mode: Default::default(),
         exit_criteria: vec![],
-        settlement_criteria: Default::default(),
+        settlement_criteria: sea_forge_core::types::SettlementCriteria {
+            require_exit_zero: true,
+            ..Default::default()
+        },
         settlement_criteria_ref: None,
         item_kind: ItemKind::SandboxedTask,
         sandbox_class: None,

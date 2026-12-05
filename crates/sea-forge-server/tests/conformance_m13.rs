@@ -1474,7 +1474,11 @@ async fn t13_2_mixed_episodes_share_server_cap() {
                     entry_criteria: vec![],
                     entry_criteria_mode: Default::default(),
                     exit_criteria: vec![],
-                    settlement_criteria: SettlementCriteria::default(),
+                    settlement_criteria: SettlementCriteria {
+                        require_exit_zero: true,
+                        agent_output_must_contain: Some("ok".into()),
+                        ..SettlementCriteria::default()
+                    },
                     settlement_criteria_ref: None,
                     item_kind: if index % 2 == 0 {
                         ItemKind::AgentTask
@@ -1705,7 +1709,10 @@ async fn t13_2_submit_waits_for_direct_delegate_permit() {
                 entry_criteria: vec![],
                 entry_criteria_mode: Default::default(),
                 exit_criteria: vec![],
-                settlement_criteria: SettlementCriteria::default(),
+                settlement_criteria: SettlementCriteria {
+                    agent_output_must_contain: Some("ok".into()),
+                    ..SettlementCriteria::default()
+                },
                 settlement_criteria_ref: None,
                 item_kind: ItemKind::AgentTask,
                 sandbox_class: None,
@@ -1777,7 +1784,10 @@ async fn t13_2_post_dispatch_failure_settles_and_drains_siblings() {
                     entry_criteria: vec![],
                     entry_criteria_mode: Default::default(),
                     exit_criteria: vec![],
-                    settlement_criteria: SettlementCriteria::default(),
+                    settlement_criteria: SettlementCriteria {
+                        agent_output_must_contain: Some("proof artifact committed".into()),
+                        ..SettlementCriteria::default()
+                    },
                     settlement_criteria_ref: None,
                     item_kind: ItemKind::AgentTask,
                     sandbox_class: None,
@@ -1890,7 +1900,10 @@ async fn t13_2_human_task_waits_for_dispatched_episode_settlement() {
                     entry_criteria: vec![],
                     entry_criteria_mode: Default::default(),
                     exit_criteria: vec![],
-                    settlement_criteria: SettlementCriteria::default(),
+                    settlement_criteria: SettlementCriteria {
+                        agent_output_must_contain: Some("proof artifact committed".into()),
+                        ..SettlementCriteria::default()
+                    },
                     settlement_criteria_ref: None,
                     item_kind: ItemKind::AgentTask,
                     sandbox_class: None,
@@ -1912,7 +1925,10 @@ async fn t13_2_human_task_waits_for_dispatched_episode_settlement() {
                     entry_criteria: vec![],
                     entry_criteria_mode: Default::default(),
                     exit_criteria: vec![],
-                    settlement_criteria: SettlementCriteria::default(),
+                    settlement_criteria: SettlementCriteria {
+                        require_approval: true,
+                        ..SettlementCriteria::default()
+                    },
                     settlement_criteria_ref: None,
                     item_kind: ItemKind::HumanTask,
                     sandbox_class: None,
@@ -2026,7 +2042,10 @@ async fn t13_2_permit_completion_rederives_before_stale_action() {
                     entry_criteria: vec![],
                     entry_criteria_mode: Default::default(),
                     exit_criteria: vec![],
-                    settlement_criteria: SettlementCriteria::default(),
+                    settlement_criteria: SettlementCriteria {
+                        agent_output_must_contain: Some("proof artifact committed".into()),
+                        ..SettlementCriteria::default()
+                    },
                     settlement_criteria_ref: None,
                     item_kind: ItemKind::AgentTask,
                     sandbox_class: None,
@@ -2177,7 +2196,10 @@ fn t13_3_restart_after_durable_cancellation_settles_once() {
             entry_criteria: vec![],
             entry_criteria_mode: Default::default(),
             exit_criteria: vec![],
-            settlement_criteria: SettlementCriteria::default(),
+            settlement_criteria: SettlementCriteria {
+                agent_output_must_contain: Some("proof artifact committed".into()),
+                ..SettlementCriteria::default()
+            },
             settlement_criteria_ref: None,
             item_kind: sea_forge_core::types::ItemKind::AgentTask,
             sandbox_class: None,
