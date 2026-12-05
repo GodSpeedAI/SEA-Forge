@@ -137,6 +137,9 @@ if ((${#cmds[@]})); then
       for c in "${cmds[@]}"; do
         say "running: $c"
         read -r -a argv <<<"$c"
+        # Only the two command shapes `contract init` prints are ever run.
+        [[ "${argv[0]}" == sudo && ( "${argv[1]}" == useradd || "${argv[1]}" == install ) ]] \
+          || fail "unexpected command from contract init: $c" "run nothing; send this output to the engineer"
         "${argv[@]}" || fail "'$c' failed" "read the message above; fix it (wrong password, name already used) and re-run"
       done ;;
     m | M) pause "Run the commands in another terminal, then press Enter here to continue." ;;

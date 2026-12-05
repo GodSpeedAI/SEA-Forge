@@ -1,18 +1,17 @@
 # Current status
 
-**Status revision:** 443
+**Status revision:** 444
 
-**Stage:** #167: foolproof owner wizard for the insurance triage demo
+**Stage:** #167: wizard runs only useradd/install sudo commands
 
-**Summary:** run-demo.sh wizard (build, init, freeze, open, absent/present runs, card) plus short RUNBOOK and demo input files
+**Summary:** run-demo.sh refuses any command from contract init other than sudo useradd / sudo install
 
 **Verified:**
 
 - bash -n + shellcheck run-demo.sh: clean
-- wizard refusals (v0.3.0 binary, missing --bin, wrong checkout, no tty) exercised locally; CLI flags checked via rb.sh job 20261205-034611-422fb0: pass
 
 **Limits:**
 
-- sudo steps and real freeze not run; end-to-end wizard run is the owner's
+- wizard end-to-end run is the owner's (needs sudo)
 
-**Next:** owner runs run-demo.sh in the integration worktree
+**Next:** owner runs run-demo.sh from the integration worktree
