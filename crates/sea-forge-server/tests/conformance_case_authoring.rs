@@ -373,7 +373,7 @@ fn extra_item(id: &str) -> Value {
         "name": "extra",
         "operations": [],
         "entry_criteria": [], "exit_criteria": [],
-        "settlement_criteria": {"required_artifacts": [], "required_declarations": []},
+        "settlement_criteria": {"required_artifacts": [], "required_declarations": [], "require_approval": true},
         "item_kind": "human_task",
         "markers": {"required": false},
         "max_instances": 1,

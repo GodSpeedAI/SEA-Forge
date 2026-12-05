@@ -41,7 +41,10 @@ fn sandboxed_task(id: &str, argv: Vec<String>, required: bool) -> PlanItem {
         entry_criteria: vec![],
         entry_criteria_mode: Default::default(),
         exit_criteria: vec![],
-        settlement_criteria: SettlementCriteria::default(),
+        settlement_criteria: SettlementCriteria {
+            require_exit_zero: true,
+            ..SettlementCriteria::default()
+        },
         settlement_criteria_ref: None,
         item_kind: ItemKind::SandboxedTask,
         sandbox_class: None,

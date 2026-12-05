@@ -114,7 +114,7 @@ async fn security_v1_a_sec01_same_uid_cannot_claim_another_approver() {
         "items":[{"plan_item_id":"task", "name":"sandboxed", "operations":[{
             "kind":"execute_command", "argv":[executable, "--exact", "__no_test_matches_this_name__"], "cwd":"."
         }], "entry_criteria":[], "exit_criteria":[],
-        "settlement_criteria":{"required_artifacts":[],"required_declarations":[]},
+        "settlement_criteria":{"required_artifacts":[],"required_declarations":[],"require_exit_zero":true},
         "item_kind":"sandboxed_task", "markers":{"required":true}, "max_instances":1,"depends_on":[]}]
     })).unwrap()).unwrap();
     fs::write(root.path().join("policy.yaml"), "version: \"0.1\"\nrules:\n  - name: escalate-command\n    verdict: escalate\n    actor_role: operator\n    operation_kind: execute_command\n    argv0: sea-forge\n  - name: allow-resolution\n    verdict: allow\n    actor_role: operator\n    operation_kind: approval_resolution\n").unwrap();

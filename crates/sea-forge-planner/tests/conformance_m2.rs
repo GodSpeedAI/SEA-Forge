@@ -522,7 +522,10 @@ fn linear_chain_plan(length: usize) -> CasePlan {
             entry_criteria: vec![],
             entry_criteria_mode: Default::default(),
             exit_criteria: vec![],
-            settlement_criteria: SettlementCriteria::default(),
+            settlement_criteria: SettlementCriteria {
+                require_exit_zero: true,
+                ..SettlementCriteria::default()
+            },
             settlement_criteria_ref: None,
             item_kind: ItemKind::SandboxedTask,
             sandbox_class: Some("local".into()),
@@ -575,4 +578,38 @@ fn sandboxed_task_without_operations_is_rejected() {
             .contains("must declare at least one operation"),
         "{error}"
     );
+}
+
+/// #168: the refusal lives in shared proposal validation, so every caller
+/// (CLI and server) refuses a criterion-less item with the same error.
+#[test]
+fn validate_proposal_refuses_an_item_with_no_criterion() {
+    let mut item = task_item("A", true, vec![], 1);
+    item.settlement_criteria = SettlementCriteria::default();
+    let mut plan = CasePlan {
+        version: "0.2".into(),
+        plan_id: "plan_01".into(),
+        case_id: "case_01".into(),
+        run_id: "run_01".into(),
+        intent_id: "int_01".into(),
+        items: vec![item],
+        template_ref: None,
+        job_contract_ref: None,
+    };
+    let error = validate_proposal(&mut plan).expect_err("no criterion must be refused");
+    assert_eq!(error.class(), "no_criterion");
+    assert!(error
+        .to_string()
+        .contains("declares no settlement criterion"));
+
+    // A criterion-bearing item and a structural stage stay valid.
+    let mut stage = task_item("S", true, vec![], 1);
+    stage.item_kind = ItemKind::Stage;
+    stage.operations = vec![];
+    stage.settlement_criteria = SettlementCriteria::default();
+    let mut ok = CasePlan {
+        items: vec![task_item("A", true, vec![], 1), stage],
+        ..plan
+    };
+    validate_proposal(&mut ok).expect("criterion-bearing and structural items are valid");
 }

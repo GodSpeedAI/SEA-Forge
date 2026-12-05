@@ -260,8 +260,8 @@ pub fn verify_desired_outcome_refs(
 }
 
 /// Whether an item that declares no criterion is a planning error (DR-7,
-/// design 0b). S1 ships it as a warning; S6 flips this to `true`.
-pub const NO_CRITERION_IS_ERROR: bool = false;
+/// design 0b). Flipped on in S6 (0b); a warning-only release preceded it.
+pub const NO_CRITERION_IS_ERROR: bool = true;
 
 /// Warning class emitted for an item that declares no settlement criterion.
 pub const NO_CRITERION: &str = "no_criterion";
@@ -304,7 +304,11 @@ pub fn plan_criteria_warnings(plan: &CasePlan) -> Result<Vec<CriteriaWarning>, F
         if let Some(first) = warnings.first() {
             return Err(ForgeError::Plan {
                 class: NO_CRITERION,
-                message: first.message.clone(),
+                message: format!(
+                    "plan item {} declares no settlement criterion; declare one \
+                     (for example require_exit_zero) before planning it",
+                    first.plan_item_id
+                ),
             });
         }
     }

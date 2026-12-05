@@ -76,7 +76,10 @@ fn item(id: &str, depends_on: Vec<&str>) -> PlanItem {
         entry_criteria: vec![],
         entry_criteria_mode: EntryCriteriaMode::Any,
         exit_criteria: vec![],
-        settlement_criteria: SettlementCriteria::default(),
+        settlement_criteria: SettlementCriteria {
+            require_approval: true,
+            ..SettlementCriteria::default()
+        },
         settlement_criteria_ref: None,
         // A human task keeps the fixture minimal: sandboxed tasks must
         // declare operations, which these fixtures do not need.

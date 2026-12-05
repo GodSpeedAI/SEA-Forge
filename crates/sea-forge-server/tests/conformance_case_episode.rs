@@ -114,6 +114,14 @@ fn sandboxed_plan(argv: Vec<String>, criteria: SettlementCriteria) -> CasePlan {
     }
 }
 
+/// The minimal declared criterion (#168 refuses an item with none).
+fn exit_zero() -> SettlementCriteria {
+    SettlementCriteria {
+        require_exit_zero: true,
+        ..SettlementCriteria::default()
+    }
+}
+
 struct Episode {
     case_id: String,
     root: tempfile::TempDir,
@@ -242,12 +250,57 @@ async fn dispatch_under(
 }
 
 // ---------------------------------------------------------------------------
+// #168: a criterion-less submission is refused before any state exists
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_submission_with_no_criterion_is_refused_before_any_state_or_run() {
+    let root = tempfile::tempdir().unwrap();
+    let policy_path = policy(root.path(), Some("allow"));
+    let argv = vec![trusted_self_executable(root.path())
+        .to_string_lossy()
+        .into_owned()];
+    fs::write(
+        root.path().join("plan.json"),
+        serde_json::to_vec(&sandboxed_plan(argv, SettlementCriteria::default())).unwrap(),
+    )
+    .unwrap();
+    let state = Arc::new(
+        ServerState::new(ServerConfig {
+            socket_path: root.path().join("unused.sock"),
+            root: root.path().to_path_buf(),
+            ..ServerConfig::default()
+        })
+        .unwrap(),
+    );
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "verb": "submit",
+        "plan": "plan.json",
+        "policy": policy_path.strip_prefix(root.path()).unwrap().to_string_lossy(),
+        "entity": "operator_local",
+        "process": "test",
+        "timeout": 60,
+    }))
+    .unwrap();
+    let response = handle_request(request, &state).await;
+    assert_eq!(response["error_class"], "no_criterion", "{response}");
+    assert!(response.get("case_id").is_none(), "{response}");
+    let cases = root.path().join("cases");
+    let minted = fs::read_dir(&cases).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(minted, 0, "a refused submission must write no case state");
+    assert!(
+        !root.path().join(".run-workspaces").exists(),
+        "a refused submission must allocate no run"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // AUTH-01: authority precedes every side effect
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_denied_episode_creates_no_workspace_and_no_artifacts() {
-    let episode = dispatch(EXIT_ZERO, SettlementCriteria::default(), false).await;
+    let episode = dispatch(EXIT_ZERO, exit_zero(), false).await;
     assert_eq!(episode.settlement()["status"], "rejected");
 
     // The run directory may exist as a record scaffold, but nothing the denied
@@ -270,7 +323,7 @@ async fn a_denied_episode_creates_no_workspace_and_no_artifacts() {
 /// trace would be indistinguishable from an episode that never happened.
 #[tokio::test]
 async fn a_denied_episode_still_records_its_authority_decision() {
-    let episode = dispatch(EXIT_ZERO, SettlementCriteria::default(), false).await;
+    let episode = dispatch(EXIT_ZERO, exit_zero(), false).await;
     let decisions = episode.entries("authority_decision");
     assert!(
         !decisions.is_empty(),
@@ -285,7 +338,7 @@ async fn a_denied_episode_still_records_its_authority_decision() {
 
 #[tokio::test]
 async fn a_denial_is_settled_as_a_denial_not_a_spawn_failure() {
-    let episode = dispatch(EXIT_ZERO, SettlementCriteria::default(), false).await;
+    let episode = dispatch(EXIT_ZERO, exit_zero(), false).await;
     let basis = episode.basis();
     assert!(
         basis.iter().any(|entry| entry == "authority_deny"),
@@ -393,7 +446,7 @@ async fn a_nonzero_exit_is_rejected_with_the_reason_named() {
 /// verdict rather than a dispatcher-local string.
 #[tokio::test]
 async fn every_settlement_records_the_authority_verdict_first() {
-    let allowed = dispatch(EXIT_ZERO, SettlementCriteria::default(), true).await;
+    let allowed = dispatch(EXIT_ZERO, exit_zero(), true).await;
     assert_eq!(
         allowed.basis().first().map(String::as_str),
         Some("authority_allow"),
@@ -402,7 +455,7 @@ async fn every_settlement_records_the_authority_verdict_first() {
         allowed.decision()
     );
 
-    let denied = dispatch(EXIT_ZERO, SettlementCriteria::default(), false).await;
+    let denied = dispatch(EXIT_ZERO, exit_zero(), false).await;
     assert_eq!(
         denied.basis().first().map(String::as_str),
         Some("authority_deny"),
@@ -422,7 +475,7 @@ async fn every_settlement_records_the_authority_verdict_first() {
 /// complete in the case view.
 #[tokio::test]
 async fn an_allowed_episode_records_its_trace_and_evidence() {
-    let episode = dispatch(EXIT_ZERO, SettlementCriteria::default(), true).await;
+    let episode = dispatch(EXIT_ZERO, exit_zero(), true).await;
     let kinds = episode.trace_kinds();
     for expected in [
         "authority_evaluated",
@@ -493,7 +546,7 @@ async fn an_allowed_episode_records_its_trace_and_evidence() {
 /// between "denied" and "never dispatched" is a settlement row.
 #[tokio::test]
 async fn a_denied_episode_records_why_it_stopped() {
-    let episode = dispatch(EXIT_ZERO, SettlementCriteria::default(), false).await;
+    let episode = dispatch(EXIT_ZERO, exit_zero(), false).await;
     let kinds = episode.trace_kinds();
     assert!(
         kinds.iter().any(|kind| kind == "authority_evaluated")
@@ -515,7 +568,7 @@ async fn a_denied_episode_records_why_it_stopped() {
 #[tokio::test]
 async fn a_settled_episode_materializes_the_records_the_views_read() {
     for allow in [true, false] {
-        let episode = dispatch(EXIT_ZERO, SettlementCriteria::default(), allow).await;
+        let episode = dispatch(EXIT_ZERO, exit_zero(), allow).await;
         let expected = episode.settlement();
 
         for run_dir in episode.run_dirs() {
@@ -557,7 +610,7 @@ async fn a_settled_episode_materializes_the_records_the_views_read() {
 /// something that had already been recorded as refused.
 #[tokio::test]
 async fn an_escalated_episode_opens_an_approval_and_runs_nothing() {
-    let episode = dispatch_under(EXIT_ZERO, SettlementCriteria::default(), Some("escalate")).await;
+    let episode = dispatch_under(EXIT_ZERO, exit_zero(), Some("escalate")).await;
     assert_eq!(
         episode.settlement()["status"],
         "escalated",
