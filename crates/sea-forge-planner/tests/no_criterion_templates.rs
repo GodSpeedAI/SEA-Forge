@@ -54,7 +54,7 @@ fn every_built_in_template_declares_a_criterion_for_each_process_item() {
 }
 
 #[test]
-fn planner_warns_no_criterion_for_an_empty_process_item() {
+fn planner_refuses_no_criterion_for_an_empty_process_item() {
     let template = sea_model_demo_template();
     let plan = instantiate(&template, &params(&template), "case_t", "run_t", "int_t").unwrap();
     let mut item: PlanItem = plan.items[0].clone();
@@ -65,6 +65,11 @@ fn planner_warns_no_criterion_for_an_empty_process_item() {
     assert_eq!(warning.plan_item_id, item.plan_item_id);
     let mut plan = plan;
     plan.items = vec![item];
-    // S1 ships a warning, not an error.
-    assert_eq!(plan_criteria_warnings(&plan).unwrap().len(), 1);
+    // S6 refuses planning with no criterion.
+    match plan_criteria_warnings(&plan) {
+        Err(sea_forge_core::errors::ForgeError::Plan { class, .. }) => {
+            assert_eq!(class, "no_criterion")
+        }
+        other => panic!("expected no_criterion refusal, got {other:?}"),
+    }
 }
