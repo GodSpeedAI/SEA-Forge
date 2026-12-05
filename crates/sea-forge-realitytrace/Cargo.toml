@@ -11,17 +11,17 @@ publish = false
 
 # Evidence consumer only: no execution crate depends on this one.
 [dependencies]
-sea-forge-ledger = { path = "../sea-forge-ledger", version = "0.5.0" }
+sea-forge-ledger = { path = "../sea-forge-ledger", version = "0.6.0" }
 sxr-core = { version = "0.5.0", git = "https://github.com/GodSpeedAI/RealityTrace", rev = "1151d0b3361a0c839f23b4e5da705d633c64ac40" }
 serde_json.workspace = true
 hex.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-sea-forge-authority = { path = "../sea-forge-authority", version = "0.5.0" }
-sea-forge-core = { path = "../sea-forge-core", version = "0.5.0" }
-sea-forge-runtime = { path = "../sea-forge-runtime", version = "0.5.0" }
-sea-forge-server = { path = "../sea-forge-server", version = "0.5.0" }
+sea-forge-authority = { path = "../sea-forge-authority", version = "0.6.0" }
+sea-forge-core = { path = "../sea-forge-core", version = "0.6.0" }
+sea-forge-runtime = { path = "../sea-forge-runtime", version = "0.6.0" }
+sea-forge-server = { path = "../sea-forge-server", version = "0.6.0" }
 tempfile.workspace = true
 # Contract schemas are embedded and use only local references.
 jsonschema = { version = "0.60.0", default-features = false }
