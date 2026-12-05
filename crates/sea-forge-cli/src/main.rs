@@ -357,6 +357,15 @@ enum ImproveCommand {
         /// Operation id (default: generated).
         #[arg(long)]
         operation: Option<String>,
+        /// The decision-class row this operation is (`tool_pruning`, `library_activate`, ...).
+        #[arg(long, default_value = "improve.open")]
+        operation_type: String,
+        /// A class the proposer states (`contained`, `local`, `cross_cutting`, `irreversible`); it can only raise.
+        #[arg(long)]
+        stated_class: Option<String>,
+        /// `<condition>=<settlement ledger entry>`: a settled claim of that name, in this scope (repeatable).
+        #[arg(long = "condition-receipt")]
+        condition_receipt: Vec<String>,
     },
     /// Submit a runner report as evidence and settle with a residue.
     Settle {
@@ -410,6 +419,9 @@ enum ContractCommand {
         scope: String,
         #[arg(long)]
         id: Option<String>,
+        /// The draft is the decision-class policy (one `decision-classes.md`), frozen into `<root>/policy/`.
+        #[arg(long)]
+        policy: bool,
     },
     /// Show a frozen contract with its digest and file owners.
     Show {
@@ -1064,7 +1076,28 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                 ContractCommand::Init => {
                     commands::contract::init(&commands::contract::RealHost, &root, &mut out)
                 }
-                ContractCommand::Freeze { draft, scope, id } => commands::contract::freeze(
+                ContractCommand::Freeze {
+                    draft,
+                    scope,
+                    id,
+                    policy: true,
+                } => {
+                    if id.is_some() || scope != "owner" {
+                        Err(sea_forge_core::errors::ForgeError::Input(
+                            "--policy takes no --scope or --id".into(),
+                        ))
+                    } else {
+                        commands::contract::freeze_policy(
+                            &commands::contract::RealHost,
+                            &root,
+                            &draft,
+                        )
+                        .map(|reference| println!("{reference}"))
+                    }
+                }
+                ContractCommand::Freeze {
+                    draft, scope, id, ..
+                } => commands::contract::freeze(
                     &commands::contract::RealHost,
                     &root,
                     &draft,
@@ -1101,6 +1134,9 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                     proposer,
                     verifier_sha256,
                     operation,
+                    operation_type,
+                    stated_class,
+                    condition_receipt,
                 } => commands::improve::open(
                     &cell,
                     &commands::improve::OpenOptions {
@@ -1109,6 +1145,9 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                         proposer: &proposer,
                         verifier_sha256: &verifier_sha256,
                         operation: operation.as_deref(),
+                        operation_type: &operation_type,
+                        stated_class: stated_class.as_deref(),
+                        condition_receipts: &condition_receipt,
                     },
                 ),
                 ImproveCommand::Settle {

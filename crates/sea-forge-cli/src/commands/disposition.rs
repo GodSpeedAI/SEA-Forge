@@ -19,9 +19,10 @@ pub fn card(root: &Path, operation: &str) -> Result<(), ForgeError> {
 /// Write `<out_dir>/<week>.md` with every card of the ISO week; returns its path.
 pub fn digest(root: &Path, week: &str, out_dir: &Path) -> Result<PathBuf, ForgeError> {
     let cards = improvement::week_cards(root, week).map_err(input)?;
+    let autos = improvement::week_auto_decisions(root, week).map_err(input)?;
     std::fs::create_dir_all(out_dir).map_err(|e| input(format!("{}: {e}", out_dir.display())))?;
     let path = out_dir.join(format!("{week}.md"));
-    std::fs::write(&path, improvement::render_digest(week, &cards))
+    std::fs::write(&path, improvement::render_week(week, &cards, &autos))
         .map_err(|e| input(format!("{}: {e}", path.display())))?;
     Ok(path)
 }

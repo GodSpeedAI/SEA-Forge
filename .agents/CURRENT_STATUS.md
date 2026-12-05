@@ -1,20 +1,18 @@
 # Current status
 
-**Status revision:** 436
+**Status revision:** 437
 
-**Stage:** #165: improve open/settle, residue, card, digest
+**Stage:** #169: decision triage by blast radius
 
-**Summary:** Improvement operations on the CEP path: improve open/settle, residue on the settlement packet with its digest on the receipt, disposition card and weekly digest, runner submit phase
+**Summary:** Triage only raises: frozen policy/decision-classes.md, owner_class escalation, class:auto, scope checks wired into decide/improve, digest lists automatic decisions, contract freeze --policy
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test improvement_loop --test cep_contract_binding --test cep_authority --lib: pass
-- cargo test -p sea-forge-cli --test improve_loop: 5 pass
-- scripts python3 -m unittest tests/test_improvement_runner.py: 19 pass
-- cargo clippy -p sea-forge-core -p sea-forge-authority -p sea-forge-cli --lib --bins --tests -D warnings: clean
+- rb.sh authority lib + cep_decision_class(9) cep_decision_class_missing cep_contract_binding improvement_loop cep_authority cep_approvals cep_settlement: all pass (jobs 20261205-031503-83030f)
+- rb.sh sea-forge-cli --bin contract tests 7 pass; clippy clean for authority and cli (job 20261205-032116-2422ef)
 
 **Limits:**
 
-- CLI uses one --world file and default settlement criteria; no RealityTrace corroboration on the CLI path
+- Real policy freeze needs owner sudo (not run); circuit breaker holds are #170 (active_holds returns empty)
 
-**Next:** #167/#169/#173 read residue from the settlement packet
+**Next:** #170 circuit breaker fills CepAuthorityService::active_holds

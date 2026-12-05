@@ -54,6 +54,10 @@ pub struct OpenOptions<'a> {
     pub proposer: &'a str,
     pub verifier_sha256: &'a str,
     pub operation: Option<&'a str>,
+    pub operation_type: &'a str,
+    pub stated_class: Option<&'a str>,
+    /// `<condition>=<ledger entry>` pairs.
+    pub condition_receipts: &'a [String],
 }
 
 /// `improve open`: prints `operation=<id>` and the decision. Exit 1 unless the decision is allow.
@@ -72,6 +76,14 @@ pub fn open(cell: &CellOptions<'_>, opts: &OpenOptions<'_>) -> Result<u8, ForgeE
             format!("improve-{}-{h:016x}", opts.contract)
         }
     };
+    let mut receipts = std::collections::BTreeMap::new();
+    for pair in opts.condition_receipts {
+        let (name, entry) = pair
+            .split_once('=')
+            .filter(|(n, e)| !n.is_empty() && !e.is_empty())
+            .ok_or_else(|| input("--condition-receipt must be <condition>=<ledger entry>"))?;
+        receipts.insert(name.to_string(), entry.to_string());
+    }
     let decision = with_service(cell, |service, world_ref| {
         improvement::open(
             service,
@@ -80,6 +92,9 @@ pub fn open(cell: &CellOptions<'_>, opts: &OpenOptions<'_>) -> Result<u8, ForgeE
                 operation_id: &operation,
                 contract_id: opts.contract,
                 scope: &scope,
+                operation_type: opts.operation_type,
+                stated_class: opts.stated_class,
+                condition_receipts: &receipts,
                 proposer: opts.proposer,
                 verifier_sha256: opts.verifier_sha256,
             },

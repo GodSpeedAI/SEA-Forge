@@ -96,7 +96,7 @@ impl ContractClaim {
     }
 }
 
-fn account_uid() -> Result<u32, ContractBindError> {
+pub(crate) fn account_uid() -> Result<u32, ContractBindError> {
     #[cfg(feature = "contract-test-overrides")]
     if let Some(v) = std::env::var_os(CONTRACTS_UID_ENV) {
         return v

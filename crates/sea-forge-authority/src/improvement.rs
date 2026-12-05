@@ -134,6 +134,13 @@ pub struct OpenParams<'a> {
     pub operation_id: &'a str,
     pub contract_id: &'a str,
     pub scope: &'a Scope,
+    /// The decision-class row this operation is (`tool_pruning`, `library_activate`, ...). Not in the
+    /// policy means the owner decides.
+    pub operation_type: &'a str,
+    /// The class the proposer states; triage uses the higher of this and the policy's.
+    pub stated_class: Option<&'a str>,
+    /// Condition name to the settlement-packet ledger entry that settled a claim of that name (DR-6).
+    pub condition_receipts: &'a std::collections::BTreeMap<String, String>,
     pub proposer: &'a str,
     pub verifier_sha256: &'a str,
 }
@@ -154,6 +161,11 @@ pub fn open(
             REPORT_REFUSED,
             "verifier digest must be 64 lowercase hex characters",
         ));
+    }
+    if let Err(denied) =
+        sea_forge_core::improvement_scope::check_operation(params.operation_type, params.scope, &[])
+    {
+        return Err(CepAuthorityError::Evidence(denied.to_string()));
     }
     let resolved = resolve_named(params.contract_id, params.scope).map_err(|e| {
         CepAuthorityError::Evidence(format!("{}: {e}", contract_binding::CONTRACT_UNBOUND))
@@ -183,6 +195,10 @@ pub fn open(
             "godspeed.authority_request": {
                 "operation_id": op, "correlation_id": format!("improve-{op}"),
                 "operation_kind": "action", "operation_name": "improve.open",
+                "operation_type": params.operation_type,
+                "scope": params.scope.to_string(),
+                "stated_class": params.stated_class,
+                "condition_receipts": params.condition_receipts,
                 "resource_id": params.contract_id,
                 "claims": {
                     CLAIM_IMPROVEMENT: "1",
@@ -463,6 +479,11 @@ pub fn settle(
     }
     let mut claim = contract_ref.clone();
     claim["sha256"] = Value::String(bound);
+    let op_scope =
+        sea_forge_core::improvement_scope::read_scope(claim.get("scope").and_then(Value::as_str))
+            .map_err(|e| refusal("scope_violation", e))?;
+    sea_forge_core::improvement_scope::check_operation("improve.settle", &op_scope, &[])
+        .map_err(|d| CepAuthorityError::Evidence(d.to_string()))?;
     let resolved = contract_binding::resolve_bound_contract_full(&claim)
         .map_err(|e| refusal(contract_binding::CONTRACT_DIGEST_MISMATCH, e))?;
     let mapped = map_outcomes(&resolved.contract.criteria, &report)
@@ -845,8 +866,75 @@ pub fn render_card(card: &Card) -> String {
     out
 }
 
+/// One decision made automatically under the decision-class policy (`class:auto`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoDecision {
+    pub operation_id: String,
+    pub operation_type: String,
+    pub scope: String,
+    pub policy: String,
+    pub decided_at: String,
+    pub ledger_entry: String,
+}
+
+/// Every `class:auto` allow committed in the ISO week `YYYY-Www` (UTC), oldest first.
+pub fn week_auto_decisions(root: &Path, week: &str) -> Result<Vec<AutoDecision>, String> {
+    let (year, number) = parse_iso_week(week)?;
+    let entries = LedgerStream::open(root, LEDGER_ID, "sea-forge-cep-authority")
+        .and_then(|l| l.read_entries())
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for entry in &entries {
+        let refs = entry.payload.get("policy_refs").and_then(Value::as_array);
+        let auto = entry.record_kind == "authority_decision"
+            && refs.is_some_and(|r| {
+                r.iter()
+                    .any(|v| v.as_str() == Some(crate::decision_class::CLASS_AUTO_REF))
+            });
+        let Some(operation_id) = operation_subject(entry).filter(|_| auto) else {
+            continue;
+        };
+        let when = sea_forge_core::timefmt::parse_rfc3339(&entry.committed_at)
+            .map_err(|e| format!("bad committed_at {}: {e}", entry.committed_at))?
+            .to_offset(time::UtcOffset::UTC)
+            .date();
+        let (y, w, _) = when.to_iso_week_date();
+        if (y, w) != (year, number) {
+            continue;
+        }
+        let param = |k: &str| {
+            entry
+                .payload
+                .pointer(&format!("/action_request/action/parameters/{k}"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string()
+        };
+        out.push(AutoDecision {
+            operation_id: operation_id.to_string(),
+            operation_type: param("operation_type"),
+            scope: param("scope"),
+            policy: refs
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find_map(|r| r.strip_prefix(crate::decision_class::POLICY_REF_PREFIX))
+                .unwrap_or("none")
+                .to_string(),
+            decided_at: entry.committed_at.clone(),
+            ledger_entry: entry.entry_ulid.clone(),
+        });
+    }
+    Ok(out)
+}
+
 /// The weekly digest: every card of the week, or a line saying there were none.
 pub fn render_digest(week: &str, cards: &[Card]) -> String {
+    render_week(week, cards, &[])
+}
+
+/// The weekly digest with the week's automatic decisions listed after the cards.
+pub fn render_week(week: &str, cards: &[Card], autos: &[AutoDecision]) -> String {
     let mut out = format!("# Dispositions, {week}\n\n");
     if cards.is_empty() {
         out.push_str("No improvement operation was settled this week.\n");
@@ -854,6 +942,18 @@ pub fn render_digest(week: &str, cards: &[Card]) -> String {
     for card in cards {
         out.push_str(&render_card(card));
         out.push('\n');
+    }
+    out.push_str("## Automatic decisions (class:auto)\n\n");
+    if autos.is_empty() {
+        out.push_str("None this week.\n");
+    } else {
+        out.push_str("| Operation | Type | Scope | Decided at | Policy digest | Ledger entry |\n|---|---|---|---|---|---|\n");
+        for a in autos {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} |\n",
+                a.operation_id, a.operation_type, a.scope, a.decided_at, a.policy, a.ledger_entry
+            ));
+        }
     }
     out
 }

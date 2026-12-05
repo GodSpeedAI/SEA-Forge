@@ -28,6 +28,7 @@ as the owner could freeze a contract. `contract init` checks this and refuses. `
 |---|---|
 | `contract init` | Checks the sudo condition, prints (never runs) the commands creating the account and directory. |
 | `contract freeze <draft-dir> [--scope S] [--id ID]` | Validates, copies as `godspeed-contracts`, writes the manifest, prints `contract:<sha256>`. `--scope` defaults to `owner`; `--id` defaults to the draft directory name. |
+| `contract freeze <draft-dir> --policy` | Freezes the decision-class policy (a draft directory holding only `decision-classes.md`) into `<root>/policy/` as `godspeed-contracts`; prints `contract:<sha256>`. Refuses an unknown condition or blast radius and an existing policy. |
 | `contract show <id> [--scope S] [--json]` | Parsed contract, digest, per-file sha256, owner and mode. |
 | `contract verify <id> [--scope S]` | Recomputes the digest, checks it against `MANIFEST.sha256`, checks that `godspeed-contracts` owns every file and nothing is group/other-writable. Exit 1 on failure. |
 
@@ -115,3 +116,42 @@ with `residue_sha256` beside it): `problem_key`, `cause_hypothesis`, `candidate_
 `scope`, `evidence` (digests), `rollback_ref`. The receipt carries `residue_sha256` (the digest of the
 canonical JSON of that object); receipts of other operations are unchanged. Readers that do not know the field
 ignore it.
+
+## Decision triage and scope (S6)
+
+`policy/decision-classes.md` under the contracts root maps each operation type to a blast radius and the
+conditions under which it may be decided without the owner. The loader verifies the directory like a contract
+(owned by `godspeed-contracts`, not group/other-writable, manifest equals the files) and records
+`decision-classes:<sha256>` in the decision. Triage runs in `decide` on an allow of an improvement operation (a
+request that carries `contract_ref`, or operation type `library_activate`) and only raises:
+
+- the operation type is the request's `operation_type` (default: its `operation_name`); a type missing from the
+  policy, a missing or unverifiable policy file, a `cross_cutting` or `irreversible` class, or a condition without
+  a settled claim gives `Escalate` with reason `owner_class` (the owner approves it through the normal approval
+  path); a stated class (`stated_class`) is used only if higher than the policy's;
+- otherwise the allow stands with `class:auto` and `decision-classes:<sha256>` in `policy_refs`, and
+  `disposition digest` lists it under "Automatic decisions";
+- a condition (closed set: `disposition_supported`, `regression_passed`, `rollback_ref_present`, `lab_only`,
+  `tests_not_weakened`, `lockfile_patch_minor`, `zero_callers_on_main`, `reversible_toggle`, `scope_narrowing`,
+  `within_spend_ceiling`, `ci_green`, `standing_authorization:<name>`) holds when the request cites, in
+  `condition_receipts: {"<condition>": "<ledger entry>"}`, the final settled packet of another operation that
+  settled a claim of that name as supported, in the request's scope.
+
+Scope: `scope` in the request (default: the contract's, else `owner`). `client:<id>` is denied
+`client_scope_unavailable`; `library_activate` outside `global` scope, or citing client evidence, is denied
+`scope_violation`. `improve open` takes `--operation-type`, `--stated-class` and repeated
+`--condition-receipt <condition>=<ledger entry>`.
+
+### Owner runbook: freeze the real policy
+
+The draft is `docs/reference/decision-classes/decision-classes.md` (14 classes). Review it, then run as the
+owner (needs sudo; agents never run this):
+
+```sh
+sea-forge contract freeze docs/reference/decision-classes --policy
+```
+
+It prints `contract:<sha256>`; that digest appears as `decision-classes:<sha256>` in every automatic decision.
+To change the policy later, remove `<root>/policy` as the contracts account
+(`sudo -u godspeed-contracts rm -r /var/lib/godspeed/contracts/policy`), edit the draft, and freeze again.
+Until the policy is frozen every improvement operation escalates `owner_class`.

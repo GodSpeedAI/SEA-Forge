@@ -1,5 +1,6 @@
 pub mod cep;
 pub mod contract_binding;
+pub mod decision_class;
 pub mod improvement;
 pub mod opa;
 

@@ -235,6 +235,110 @@ fn freeze_inner(
     Ok(contract::contract_ref(&digest))
 }
 
+/// Freeze the decision-class policy: `draft` holds exactly `decision-classes.md`. It is validated with the
+/// loader's own parser (an unknown condition or blast radius is refused), staged, hashed and installed as
+/// `godspeed-contracts` into `<root>/policy/`. Returns `contract:<sha256>`, the digest every automatic
+/// decision records. An existing policy is never replaced here: remove it as the contracts account first.
+pub fn freeze_policy(
+    host: &dyn Privileged,
+    root: &Path,
+    draft: &Path,
+) -> Result<String, ForgeError> {
+    let guard = CacheGuard::new(host)?;
+    let result = freeze_policy_inner(host, root, draft);
+    let cleared = guard.finish();
+    let reference = result?;
+    cleared?;
+    Ok(reference)
+}
+
+fn freeze_policy_inner(
+    host: &dyn Privileged,
+    root: &Path,
+    draft: &Path,
+) -> Result<String, ForgeError> {
+    use sea_forge_authority::decision_class::{parse_rows, POLICY_DIR, POLICY_FILE};
+    let draft = fs::canonicalize(draft)
+        .map_err(|e| ForgeError::io(format!("resolve draft {}", draft.display()), e))?;
+    let man = contract::manifest(&draft).map_err(cerr)?;
+    if man.entries.len() != 1 || man.entries[0].0 != POLICY_FILE {
+        return Err(input(format!(
+            "a policy draft holds exactly {POLICY_FILE} and nothing else"
+        )));
+    }
+    let text = fs::read_to_string(draft.join(POLICY_FILE))
+        .map_err(|e| ForgeError::io(format!("read {POLICY_FILE}"), e))?;
+    parse_rows(&text).map_err(cerr)?;
+    let dest = root.join(POLICY_DIR);
+    if !root.is_dir() {
+        return Err(input(format!(
+            "contracts root {} does not exist; run `sea-forge contract init`",
+            root.display()
+        )));
+    }
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(input(format!(
+            "{} already exists; remove it as {CONTRACT_ACCOUNT} before freezing a new policy",
+            dest.display()
+        )));
+    }
+    let stage_root = make_stage_root()?;
+    let _cleanup = RemoveOnDrop(stage_root.clone());
+    let stage = stage_root.join(POLICY_DIR);
+    stage_copy(&draft, &stage)?;
+    let manifest = contract::manifest(&stage).map_err(cerr)?;
+    let digest = manifest.digest();
+    write_world_readable(&stage.join(MANIFEST_FILE), manifest.text().as_bytes())?;
+
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let run = |args: &[&str]| -> Result<(), ForgeError> {
+        match host.sudo(args, false) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(input(format!("`sudo {}` failed", args.join(" ")))),
+            Err(e) => Err(ForgeError::io("run sudo", e)),
+        }
+    };
+    let installed = run(&[
+        "-u",
+        CONTRACT_ACCOUNT,
+        "install",
+        "-d",
+        "-m",
+        "0755",
+        &s(&dest),
+    ])
+    .and_then(|()| {
+        for name in [POLICY_FILE, MANIFEST_FILE] {
+            run(&[
+                "-u",
+                CONTRACT_ACCOUNT,
+                "install",
+                "-m",
+                "0644",
+                &s(&stage.join(name)),
+                &s(&dest.join(name)),
+            ])?;
+        }
+        Ok(())
+    })
+    .and_then(|()| {
+        let got = contract::verify_frozen(&dest, None).map_err(cerr)?;
+        if got == digest {
+            Ok(())
+        } else {
+            Err(input("installed files differ from the staged policy"))
+        }
+    });
+    if let Err(e) = installed {
+        let _ = host.sudo(
+            &["-u", CONTRACT_ACCOUNT, "rm", "-rf", &dest.to_string_lossy()],
+            false,
+        );
+        return Err(e);
+    }
+    Ok(contract::contract_ref(&digest))
+}
+
 fn install_all(
     host: &dyn Privileged,
     root: &Path,
@@ -539,6 +643,44 @@ mod tests {
         assert!(text.contains(&missing.display().to_string()));
         // Only the probe ran; the printed commands were not run.
         assert_eq!(fake.calls.borrow().as_slice(), ["-n true"]);
+    }
+
+    #[test]
+    fn freeze_policy_validates_installs_and_refuses_a_second() {
+        let e = env(30, true);
+        let pd = e._tmp.path().join("pol");
+        fs::create_dir_all(&pd).unwrap();
+        let file = "---\ntype: godspeed-decision-classes\n---\n\n| operation | blast_radius | automatic_when | owner_when |\n|---|---|---|---|\n| test_addition | contained | ci_green | never |\n";
+        fs::write(pd.join("decision-classes.md"), file).unwrap();
+        let fake = Fake::default();
+        let r = freeze_policy(&fake, &e.root, &pd).unwrap();
+        assert!(r.starts_with("contract:"));
+        assert_k_brackets(&fake);
+        assert!(e.root.join("policy/MANIFEST.sha256").is_file());
+        let me = fs::metadata(&e.root).unwrap().uid();
+        let loaded =
+            sea_forge_authority::decision_class::DecisionClassPolicy::load_in(&e.root, me).unwrap();
+        assert_eq!(format!("contract:{}", loaded.digest), r);
+        let fake2 = Fake::default();
+        let err = freeze_policy(&fake2, &e.root, &pd).unwrap_err().to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_k_brackets(&fake2);
+
+        // An unknown condition is refused before anything is installed.
+        let bad = e._tmp.path().join("bad");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(
+            bad.join("decision-classes.md"),
+            file.replace("ci_green", "vibes"),
+        )
+        .unwrap();
+        let e2 = env(30, true);
+        let fake3 = Fake::default();
+        let err = freeze_policy(&fake3, &e2.root, &bad)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown condition"), "{err}");
+        assert_eq!(fake3.calls.borrow().len(), 2);
     }
 
     #[test]

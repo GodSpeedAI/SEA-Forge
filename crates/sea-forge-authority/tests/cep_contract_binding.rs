@@ -168,6 +168,30 @@ fn table(kind: &str, extra: &str, header: &[&str], rows: &[String]) -> String {
     )
 }
 
+/// The frozen decision-class policy for tests: both operation names these tests use are two-way with no conditions.
+/// Frozen directories must not be group- or other-writable whatever the umask of the machine running the tests.
+fn lock_down(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for f in std::fs::read_dir(dir).unwrap() {
+        std::fs::set_permissions(f.unwrap().path(), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+    }
+}
+
+fn write_policy(root: &std::path::Path) {
+    let dir = root.join("policy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("decision-classes.md"),
+        "---\ntype: godspeed-decision-classes\n---\n\n| operation | blast_radius | automatic_when | owner_when |\n|---|---|---|---|\n| run.start | contained | none | never |\n| improve.open | contained | none | never |\n",
+    )
+    .unwrap();
+    let m = manifest(&dir).unwrap();
+    std::fs::write(dir.join(MANIFEST_FILE), m.text()).unwrap();
+    lock_down(&dir);
+}
+
 /// One contracts root for the whole test binary, owned by the current user, so the environment is set once.
 fn root() -> &'static PathBuf {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -176,6 +200,7 @@ fn root() -> &'static PathBuf {
         let uid = std::fs::metadata(&dir).unwrap().uid();
         std::env::set_var(CONTRACTS_ROOT_ENV, &dir);
         std::env::set_var(CONTRACTS_UID_ENV, uid.to_string());
+        write_policy(&dir);
         dir
     })
 }
@@ -230,6 +255,7 @@ fn freeze(id: &str) -> (PathBuf, String) {
     );
     let m = manifest(&dir).unwrap();
     std::fs::write(dir.join(MANIFEST_FILE), m.text()).unwrap();
+    lock_down(&dir);
     (dir, m.digest())
 }
 
