@@ -31,4 +31,4 @@ No production code is missing. Three acceptance statements had no direct test on
 - `historical_decisions_missing_fields_cannot_be_reclassified_into_a_receipt` (4 shapes)
 
 ## Not covered here
-The RealityTrace ingestion half is Cognate PR #97. The Cognate client still does not authenticate the SEA socket peer (owner decision pending), so a joined receipt proof is not claimed.
+The RealityTrace ingestion half is already on Cognate main through Cognate #98 (Cognate #97, which carried it separately, was closed as superseded). The Cognate client still does not authenticate the SEA socket peer: receipt acceptance stays fail-closed until the owner decides on a host-managed SEA service principal with peer verification (issue #117, 2026-11-25). A joined receipt proof is not claimed. The interaction-event outbox replay (`sfwp/interaction_events.rs`) was not audited against the "historical missing fields" criterion; only the receipt path was.
