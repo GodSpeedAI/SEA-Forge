@@ -1,18 +1,17 @@
 # Current status
 
-**Status revision:** 446
+**Status revision:** 447
 
-**Stage:** #158 review fixes (laneB)
+**Stage:** #162 follow-up: unique contract staging directory
 
-**Summary:** Improvement checks cannot be bypassed by plain settle; triage conditions need real improvement settlements; unresolvable receipts deny; CLI --reverts/--reverts-cause/--clears-hold; obligation settlement record closed; READMEs, is_sha256_hex, renames, docs; server fixtures declare criteria
+**Summary:** make_stage_root adds a per-process counter and retries on AlreadyExists; fixes the macOS CI collision (microsecond clock, parallel tests) and a pre-created-name denial
 
 **Verified:**
 
-- cargo test sea-forge-authority (11 suites + lib, 275 tests): pass
-- cargo test core --lib, cli improve_loop/conformance_m13/contract, case-runner case_guard_writers: pass
+- rb.sh 20261205-043632-9a79c1: sea-forge-cli --bin sea-forge contract tests x5 at 16 threads: 7 passed each; clippy clean in sea-forge-cli
 
 **Limits:**
 
-- CEP validator (uv) not on worker: NOT_RUN; obligation packet still lacks evidence/questions required by the profile
+- macOS verified by CI only
 
-**Next:** lead review and push
+**Next:** CI green on #177, mark ready

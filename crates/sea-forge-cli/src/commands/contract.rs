@@ -395,14 +395,36 @@ fn install_all(
 }
 
 fn make_stage_root() -> Result<PathBuf, ForgeError> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let p = std::env::temp_dir().join(format!("sea-forge-contract-{}-{nanos}", std::process::id()));
-    fs::create_dir(&p).map_err(|e| ForgeError::io("create staging directory", e))?;
-    set_mode(&p, 0o755)?;
-    Ok(p)
+    // The clock alone is not unique (macOS resolves microseconds, and freezes can run in parallel
+    // in one process), and anyone can pre-create a guessable name in the temp dir. `create_dir`
+    // never reuses an existing directory; a per-process counter plus a bounded retry on
+    // `AlreadyExists` finds a fresh one.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    const ATTEMPTS: usize = 64;
+    let mut last = None;
+    for _ in 0..ATTEMPTS {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "sea-forge-contract-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        match fs::create_dir(&p) {
+            Ok(()) => {
+                set_mode(&p, 0o755)?;
+                return Ok(p);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(ForgeError::io("create staging directory", e)),
+        }
+    }
+    Err(ForgeError::io(
+        "create staging directory",
+        last.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)),
+    ))
 }
 
 struct RemoveOnDrop(PathBuf);
