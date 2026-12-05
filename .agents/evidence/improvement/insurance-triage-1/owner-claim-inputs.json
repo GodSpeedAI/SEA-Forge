@@ -1,0 +1,24 @@
+{
+  "C1": {
+    "document_path": "policy-document.md",
+    "quote": "Sudden and accidental escape of water from a fixed pipe is covered, up to the limit in the schedule."
+  },
+  "C2": {
+    "document": {
+      "claim_ref": "CLM-DEMO-0001",
+      "policy_ref": "HX-0001",
+      "loss_type": "water damage",
+      "date_of_loss": "2026-11-02",
+      "date_notified": "2026-11-04",
+      "cited_clause": "Sudden and accidental escape of water from a fixed pipe is covered, up to the limit in the schedule.",
+      "coverage_conclusion": "Covered under clause 4.1: a fixed supply pipe burst under the kitchen sink; notified within five working days.",
+      "recommended_action": "Appoint a loss adjuster and release the emergency repair allowance."
+    }
+  },
+  "C3": {
+    "attestation": {
+      "reviewer": "Samuel Prime",
+      "verdict": "accept"
+    }
+  }
+}
