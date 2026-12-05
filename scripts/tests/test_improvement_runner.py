@@ -584,10 +584,15 @@ class ClaudeWrapper(Base):
             'echo \'{"type":"result","usage":{"input_tokens":10,"output_tokens":20,'
             '"cache_creation_input_tokens":300,"cache_read_input_tokens":4000}}\'\n')
 
-    def test_writes_total_tokens_including_cache(self):
+    def test_counts_cache_creation_but_records_cache_reads_separately(self):
         p = self.run_wrapper(self.FAKE)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.load(open(self.usage)), {"tokens": 4330})
+        self.assertEqual(json.load(open(self.usage)), {"tokens": 330, "cache_read_tokens": 4000})
+
+    def test_default_permission_mode_is_auto_not_bypass(self):
+        self.run_wrapper(self.FAKE)
+        args = open(os.path.join(self.tmp.name, "args.txt")).read().splitlines()
+        self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
 
     def test_passes_model_and_prompt_after_double_dash(self):
         self.run_wrapper(self.FAKE)
