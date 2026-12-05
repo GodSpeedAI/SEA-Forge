@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 458
+**Status revision:** 462
 
 **Stage:** #168: refuse planning with no criterion (CLI and server)
 
