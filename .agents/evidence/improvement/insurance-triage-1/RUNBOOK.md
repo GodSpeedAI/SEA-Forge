@@ -1,44 +1,57 @@
-# Runbook: the insurance triage demonstration, for real (owner only)
+# Runbook: the insurance triage demonstration (owner only)
 
-Everything here is synthetic. `results/` holds a dry run in a temporary contracts root (made by
-`crates/sea-forge-authority/tests/improvement_cross_domain.rs`); its contract digest is the digest the
-real freeze produces, because the draft files are identical. The steps below need `sudo` (freeze) and
-your recorded judgment, so an agent does not run them.
+Everything in the demo is synthetic. One script does all of it and asks you only for the things a
+machine cannot do: your `sudo` password and your judgment on one claim.
 
-Run from the repository root. `D=.agents/evidence/improvement/insurance-triage-1`.
+## Before you start
 
-1. Freeze the draft (asks for the `godspeed-contracts` password; checks the sudo condition first).
-   If this is the first freeze on the machine, run `sea-forge contract init` and follow what it prints.
+- Use the integration worktree, not your main checkout: `~/projects/_wt/158/integration`. (Any checkout of
+  branch `feat/158-verifiable-improvement` works; so does `main` once #177 has merged. Plain `main` today does
+  not contain the demo files.)
+- Have about 2.5 GB of free memory and 40 GB of free disk on `/` and `/mnt/c`. The script checks and stops if not.
+- You need `sudo` on this machine, and `sudo` must ask for a password.
 
-       sea-forge contract freeze $D/contract --id insurance-triage-1
-       sea-forge contract verify insurance-triage-1      # prints contract:<sha256>
+## The one command
 
-2. Open the operation (prints `operation=<id>`; set `OP=triage-1`). Use your cell root,
-   policy bundle and world file; `--proposer` names the agent that wrote the note.
+    cd ~/projects/_wt/158/integration
+    bash .agents/evidence/improvement/insurance-triage-1/run-demo.sh
 
-       sea-forge improve --root <cell-root> --world <name>=<file.sea> --policy <policy.yaml> open \
-         --contract insurance-triage-1 --proposer triage-agent --verifier-sha256 <runner digest> --operation triage-1
+It prints `Step N/11`, stops at the first problem with the exact error and what to do, and is safe to
+run again: steps already done are skipped.
 
-   Get the runner digest with
-   `python3 -c "import sys; sys.path.insert(0,'scripts/improvement'); import paired_runner as p; print(p.verifier_sha256())"`.
+## What it will ask you
 
-3. Score with the reviewer absent, then submit. Expect C1 supported, C2 supported, C3 unresolved,
-   disposition `escalated` (not accepted).
+1. First run only: a build of `sea-forge` from this checkout (several minutes; no input needed).
+2. Whether it should run three `sudo` commands that create the `godspeed-contracts` account and its
+   directory. That account is not a login: you never use its password. You type YOUR sudo password.
+   Answer `r` to let the script run them, or `m` to run them yourself.
+3. `y` to freeze the decision-class policy and the contract (each asks for your sudo password).
+4. Your name and `accept` or `reject` for claim C3: is the note's coverage conclusion right under
+   clause 4.1 of `policy-document.md`? The note is `triage-note.json`.
 
-       cd $D
-       python3 ../../../../scripts/improvement/paired_runner.py score  --repo . --evidence-dir ./run-absent \
-         --contract insurance-triage-1 --baseline A --candidate B --claim-inputs claim-inputs-reviewer-absent.json
-       python3 ../../../../scripts/improvement/paired_runner.py report --repo . --evidence-dir ./run-absent \
-         --contract insurance-triage-1 --baseline A --candidate B --claim-inputs claim-inputs-reviewer-absent.json
-       python3 ../../../../scripts/improvement/paired_runner.py submit --repo . --evidence-dir ./run-absent \
-         --contract insurance-triage-1 --operation $OP --evaluator <you> --root <cell-root> \
-         --world <name>=<file.sea> --policy <policy.yaml> --candidate-digest $(sha256sum triage-note.json | cut -d' ' -f1)
+## What success looks like
 
-4. Record your judgment: edit a copy of `claim-inputs-reviewer-present.json` so `C3.attestation` is
-   `{"reviewer": "<your name>", "verdict": "accept"}` (or `reject`). Repeat step 3 with that file and a
-   second evidence dir. Expect disposition `accepted`, or `rejected` if you reject.
+- `PASS reviewer absent`: C1 supported, C2 supported, C3 unresolved, escalated, no receipt.
+- `PASS accepted, with a receipt and residue_sha256` (or `rejected` if you rejected).
+- A card at `results/owner-run-card-reviewer-present.md`. Commit the `run-absent/`, `run-present/`,
+  `owner-claim-inputs.json` and `results/owner-run-card-*.md` files beside this runbook.
 
-5. Read the card: `sea-forge disposition --root <cell-root> card $OP`. Commit the run directories and
-   the card beside this file.
+To start over, delete `~/.local/state/sea-forge-demo/insurance-triage-1`. A frozen contract is never replaced.
 
-Do not set `SEA_FORGE_CONTRACTS_ROOT` or any override; release binaries ignore them by design.
+## If something goes wrong
+
+| What you see | Why | Fix |
+|---|---|---|
+| `godspeed-contracts: command not found` | It is an account name, not a program. | Never type it as a command. The script creates it for you in step 4. |
+| `error: unrecognized subcommand 'contract'` | The `sea-forge` on your PATH is v0.3.0, which predates these commands. | Do not call it. The script builds and uses its own `target/release/sea-forge`. |
+| `this checkout does not have the demo` | You are in `~/projects/sea-rs` on `main`. | Run the script from `~/projects/_wt/158/integration`. |
+| `only N MB of memory is free` | The build needs 2500 MB. | Close browsers and other builds; check `free -m`; re-run. |
+| `only N GB free on /mnt/c` | A full disk crashed this machine before. | Free space (compact the WSL disk from Windows); re-run. |
+| `sudo must ask for a password` | `sudo -n true` succeeded. | Remove NOPASSWD for your account, then re-run. |
+| `'sudo ...' failed` | Wrong password or the name already exists. | Read the message above it and re-run. |
+| `already frozen but with a different digest` | An earlier attempt froze other files. | Only if you know it is stale: `sudo -u godspeed-contracts rm -rf /var/lib/godspeed/contracts/owner/insurance-triage-1`, then re-run. |
+| `policy ... has no 'improve.open' row` | A different decision-class policy is frozen. | Follow the command the script prints, or add the row and re-freeze. |
+| `python3 has no 'yaml' module` | The demo runner needs PyYAML. | `python3 -m pip install --user pyyaml`. |
+| `FAIL reviewer absent ...` | The system did not behave as designed. | Stop; send the output to the engineer. |
+
+Do not set `SEA_FORGE_CONTRACTS_ROOT` or any override: release binaries ignore them by design.
