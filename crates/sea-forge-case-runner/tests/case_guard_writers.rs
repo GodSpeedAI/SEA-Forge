@@ -101,7 +101,7 @@ fn case_dir_body(body: &str) -> bool {
 /// Functions that make a raw write and are not the guard, each with why it is
 /// outside the case store: a root-level store, an execution workspace the
 /// sandboxed process owns, or the plain write of a path that is not a case.
-const RAW_ALLOWED: [(&str, &str); 11] = [
+const RAW_ALLOWED: [(&str, &str); 12] = [
     (
         "execute",
         "writes the legacy-migration marker at the store root, not in a case",
@@ -142,6 +142,10 @@ const RAW_ALLOWED: [(&str, &str); 11] = [
     (
         "write_json_new",
         "writes under a run directory outside any case (pipeline)",
+    ),
+    (
+        "write_world_readable",
+        "writes a frozen contract file in the contract store, not in a case directory",
     ),
 ];
 

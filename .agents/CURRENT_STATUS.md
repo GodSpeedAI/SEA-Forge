@@ -1,20 +1,18 @@
 # Current status
 
-**Status revision:** 436
+**Status revision:** 437
 
-**Stage:** #165: improve open/settle, residue, card, digest
+**Stage:** #177 CI fixes
 
-**Summary:** Improvement operations on the CEP path: improve open/settle, residue on the settlement packet with its digest on the receipt, disposition card and weekly digest, runner submit phase
+**Summary:** Fix CI: settlement record closed (epistemic_status moved to extension), case-guard allowlist for contract store, m13 plan fixtures declare require_exit_zero, cfg(unix) on contract tests
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test improvement_loop --test cep_contract_binding --test cep_authority --lib: pass
-- cargo test -p sea-forge-cli --test improve_loop: 5 pass
-- scripts python3 -m unittest tests/test_improvement_runner.py: 19 pass
-- cargo clippy -p sea-forge-core -p sea-forge-authority -p sea-forge-cli --lib --bins --tests -D warnings: clean
+- remote cep_validators (uv+pinned CEP): 1 passed (20261205-031316-80cf60)
+- remote case_guard_writers + conformance_m13: 6 passed (20261205-031358-b60017)
 
 **Limits:**
 
-- CLI uses one --world file and default settlement criteria; no RealityTrace corroboration on the CLI path
+- clippy not runnable on aarch64 worker (sea-forge-sandbox x86 dead-code errors); Windows verified only by CI
 
-**Next:** #167/#169/#173 read residue from the settlement packet
+**Next:** push and watch CI

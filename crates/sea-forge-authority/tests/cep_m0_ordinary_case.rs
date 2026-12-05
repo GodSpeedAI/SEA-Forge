@@ -230,7 +230,11 @@ fn an_unevidenced_mandatory_claim_leaves_the_case_unresolved_and_not_accepted() 
         .find(|s| s["question_ref"] == "q-2")
         .unwrap();
     assert_eq!(q2["settlement_status"], "unsettled");
-    assert_eq!(q2["epistemic_status"], "unresolved");
+    assert!(
+        q2.get("epistemic_status").is_none(),
+        "the CEP settlement record is closed"
+    );
+    assert_eq!(ext["question_epistemic"]["q-2"], "unresolved");
     assert_eq!(q2["evidence_refs"], json!([]));
 }
 
