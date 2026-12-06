@@ -410,20 +410,25 @@ def cmd_run(a):
     started = {o["arm"] for o in obs if o["contract_sha256"] == contract_sha}
     saved_arms = dict((pinned or {}).get("arms", {}))
     saved_caps = dict((pinned or {}).get("arm_max_tokens") or {}) if isinstance((pinned or {}).get("arm_max_tokens"), dict) else {}
+    saved_lims = dict((pinned or {}).get("arm_run_limits") or {})
+    lims = {"max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
     try:
         for arm, commit in arms:
             if arm not in started:
                 continue
             if saved_arms.get(arm, commit) != commit:
                 raise Stop("arm_commit_changed", arm=arm, saved=saved_arms[arm], given=commit)
+            if saved_lims.get(arm, lims) != lims:
+                raise Stop("arm_run_limits_changed", arm=arm, saved=saved_lims[arm], given=lims)
             if saved_caps.get(arm, 0) != a.arm_max_tokens:
                 raise Stop("arm_ceiling_changed", arm=arm, saved=saved_caps.get(arm, 0), given=a.arm_max_tokens)
     except Stop as s:
         return stop_run(store, contract_sha, s, obs)
     for arm, commit in arms:
         if arm not in started:
-            saved_arms[arm], saved_caps[arm] = commit, a.arm_max_tokens
-    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": saved_arms, "arm_max_tokens": saved_caps})
+            saved_arms[arm], saved_caps[arm], saved_lims[arm] = commit, a.arm_max_tokens, lims
+    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": saved_arms, "arm_max_tokens": saved_caps,
+                                                                                  "arm_run_limits": saved_lims})
     margin = (claim_params(show, "paired_noninferiority") or {"margin": 0.05, "level": 0.90})
     scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-run-")
     done = {o["key"] for o in obs}

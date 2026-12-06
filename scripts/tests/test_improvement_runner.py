@@ -7,6 +7,7 @@ import pathlib
 import os
 import stat
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -626,6 +627,22 @@ class ArmCeilingAndUsage(GitTasks):
         code, _, _ = self.invoke(*args[:-4], "--arm-max-tokens", "9000", "--max-tokens", "2000")
         self.assertEqual(code, pr.EXIT_STOPPED)
         self.assertEqual(len(self.lines()), 2)
+
+    def refused_on_resume(self, *changed):
+        (code, _, _), args = self.start("--arm-max-tokens", "2150", "--max-tokens", "2000", STUB_TOKENS=100)
+        self.assertEqual(len(self.lines()), 2)
+        os.remove(os.path.join(self.evid, "outcome.json"))
+        code, _, _ = self.invoke(*args[:-2], *changed)
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        self.assertEqual(len(self.lines()), 2)  # nothing ran
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
+        self.assertEqual(out["basis"], "arm_run_limits_changed")
+
+    def test_resume_cannot_change_max_tokens_of_a_started_arm(self):
+        self.refused_on_resume("--max-tokens", "3000")
+
+    def test_resume_cannot_change_max_seconds_of_a_started_arm(self):
+        self.refused_on_resume("--max-tokens", "2000", "--max-seconds", "999")
 
     def test_an_unstarted_arm_may_take_a_new_ceiling(self):
         (code, _, _), args = self.start("--arm-max-tokens", "149999", STUB_TOKENS=100)  # stops before run 1
