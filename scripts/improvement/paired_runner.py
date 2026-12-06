@@ -13,8 +13,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import pathlib
 import os
 import re
+import signal
 import shlex
 import shutil
 import subprocess
@@ -32,6 +34,9 @@ MAX_SECONDS = 900
 TASK_COLUMNS = ["task_id", "commit", "parent", "package", "test_files", "instruction_sha256"]
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(test|spec)\.[^/]*$")
 EXIT_STOPPED = 3  # stopped with outcome unresolved
+DEFAULT_CONFIG_PATHS = [".agents", "AGENTS.md", "CLAUDE.md", ".claude/settings.json"]
+PILOT_COUNT = 5
+AA_RUNS, CANDIDATE_RUNS, CEILING_STEP = 180, 90, 100_000
 
 
 class Stop(Exception):
@@ -210,15 +215,18 @@ def apply_commit_files(repo, wt, commit, files):
         target = os.path.join(wt, f)
         if show.returncode == 0:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            open(target, "wb").write(show.stdout)
+            pathlib.Path(target).write_bytes(show.stdout)
         elif os.path.exists(target):
             os.remove(target)
 
 
-def run_tests(test_cmd, package, cwd, timeout):
+def run_tests(test_cmd, package, cwd, timeout, test_files=()):
     cmd = shlex.split(test_cmd.replace("{package}", package))
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout)
+        # The test files go to the command too: a task whose commit also touches non-test files
+        # resolves {package} to the repository root, which would run the whole suite.
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout,
+                           env={**os.environ, "IMPROVEMENT_TEST_FILES": ";".join(test_files)})
         return p.returncode == 0, p.stdout + p.stderr
     except subprocess.TimeoutExpired as e:
         return False, (e.stdout or b"") + b"\ntimeout"
@@ -230,7 +238,8 @@ def cmd_build_tasks(a):
     repo = os.path.abspath(a.repo)
     os.makedirs(a.out, exist_ok=True)
     scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-build-")
-    commits = git(repo, "log", "--no-merges", f"--since={a.since}", "--format=%H").stdout.split()
+    commits = git(repo, "log", "--no-merges", f"--since={a.since}",
+                  *([f"--until={a.until}"] if a.until else []), "--format=%H").stdout.split()
     rows, rejected = [], []
     for c in reversed(commits):
         parents = git(repo, "rev-parse", f"{c}^@").stdout.split()
@@ -247,12 +256,12 @@ def cmd_build_tasks(a):
         package = os.path.commonpath([os.path.dirname(s) or "." for s in src]) or "."
         with Worktree(repo, scratch, parent, "at-parent") as wt:
             apply_commit_files(repo, wt, c, tests)
-            ok_parent, _ = run_tests(a.test_cmd, package, wt, a.timeout)
+            ok_parent, _ = run_tests(a.test_cmd, package, wt, a.timeout, tests)
         if ok_parent:
             rejected.append((c, "tests_pass_at_parent"))
             continue
         with Worktree(repo, scratch, c, "at-commit") as wt:
-            ok_commit, _ = run_tests(a.test_cmd, package, wt, a.timeout)
+            ok_commit, _ = run_tests(a.test_cmd, package, wt, a.timeout, tests)
         if not ok_commit:
             rejected.append((c, "tests_fail_at_commit"))
             continue
@@ -294,8 +303,56 @@ def majority(repeats):
     return repeats // 2 + 1
 
 
+def token_sum(obs):
+    """(total, unknown_runs). The total is None when any run's usage is unknown: never a partial sum."""
+    toks = [o.get("tokens") for o in obs]
+    unknown = sum(1 for t in toks if t is None)
+    return (None if unknown else sum(toks)), unknown
+
+
 def total_tokens(obs, contract_sha):
-    return sum(o.get("tokens", 0) for o in obs if o["contract_sha256"] == contract_sha)
+    return token_sum([o for o in obs if o["contract_sha256"] == contract_sha])[0]
+
+
+def arm_tokens(obs, contract_sha, arm):
+    return token_sum([o for o in obs if o["contract_sha256"] == contract_sha and o["arm"] == arm])[0]
+
+
+def check_config_path(wt, p):
+    """Refuse a config path that is, or sits under, a symlink or leaves the worktree: a symlinked
+    config path would let the removal or the copy reach outside the run's own worktree."""
+    root = os.path.realpath(wt)
+    cur = wt
+    for part in pathlib.PurePosixPath(p).parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            raise Stop("config_path_symlink", path=p, at=os.path.relpath(cur, wt))
+    real = os.path.realpath(os.path.join(wt, p))
+    if real != root and not real.startswith(root + os.sep):
+        raise Stop("config_path_outside_worktree", path=p)
+
+
+def run_agent(cmd, wt, env, instruction, timeout):
+    """Run the agent in its own process group; a timeout ends the whole tree. True if it timed out."""
+    proc = subprocess.Popen(cmd, cwd=wt, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    timed_out = False
+    try:
+        proc.communicate(instruction.encode(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=3)
+        except (subprocess.TimeoutExpired, ProcessLookupError):
+            pass  # still running after SIGTERM, or the group already exited; the SIGKILL in finally ends it
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # whatever the agent left running in its group
+        except ProcessLookupError:
+            pass  # the group has already exited; nothing is left to kill
+        proc.wait()
+    return timed_out
 
 
 def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
@@ -303,43 +360,63 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
     tests = [t for t in task["test_files"].split(";") if t]
     with Worktree(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
         for p in a.config_paths:
-            shutil.rmtree(os.path.join(wt, p), ignore_errors=True)
+            check_config_path(wt, p)
+        for p in a.config_paths:  # the parent's copy, file or directory, must not reach the arm
+            target = os.path.join(wt, p)
+            if os.path.islink(target) or os.path.isfile(target):
+                os.remove(target)
+            else:
+                shutil.rmtree(target, ignore_errors=True)
             if git(repo, "cat-file", "-e", f"{commit}:{p}", check=False).returncode == 0:
                 tar = subprocess.run(["git", "-C", repo, "archive", commit, "--", p], capture_output=True)
                 subprocess.run(["tar", "-x", "-C", wt], input=tar.stdout, capture_output=True)
         usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
+        if os.path.lexists(usage):
+            os.remove(usage)  # an earlier attempt's usage must never be read as this one's
         ifile = os.path.join(scratch, f"instruction-{arm}-{task['task_id']}-{repeat}.txt")
-        open(ifile, "w").write(instruction)
+        pathlib.Path(ifile).write_text(instruction)
         env = {**os.environ, "IMPROVEMENT_INSTRUCTION_FILE": ifile, "IMPROVEMENT_USAGE_FILE": usage,
                "IMPROVEMENT_MODEL": a.model, "IMPROVEMENT_WORKTREE": wt}
         cmd = shlex.split(a.agent_cmd.replace("{model}", a.model))
         status, t0 = "ok", time.monotonic()
-        try:
-            subprocess.run(cmd, cwd=wt, env=env, input=instruction.encode(), capture_output=True,
-                           timeout=a.max_seconds)
-        except subprocess.TimeoutExpired:
+        if run_agent(cmd, wt, env, instruction, a.max_seconds):
             status = "time_ceiling"
         seconds = time.monotonic() - t0
-        tokens = 0
+        tokens = None  # unknown is not zero: a missing or unparsable usage file fails closed
         if os.path.exists(usage):
             try:
-                tokens = int(json.load(open(usage)).get("tokens", 0))
-            except (ValueError, json.JSONDecodeError, AttributeError):
-                tokens = 0
+                tokens = int(json.loads(pathlib.Path(usage).read_text())["tokens"])
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                tokens = None
+        if status == "ok" and tokens is None:
+            status = "usage_unknown"
         if status == "ok" and tokens > a.max_tokens:
             status = "token_ceiling"
         passed, digest = False, None
         if status == "ok":
             apply_commit_files(repo, wt, task["commit"], tests)
-            passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds)
+            passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds, tests)
             digest = sha256_bytes(log)
-        return {"pass": passed, "tokens": tokens, "seconds": round(seconds, 3),
+        # The CLI cannot stop a run at the cap, so a run may spend past it; record by how much.
+        overshoot = max(0, tokens - a.max_tokens) if tokens is not None else None
+        return {"pass": passed, "tokens": tokens, "overshoot_tokens": overshoot, "seconds": round(seconds, 3),
                 "oracle_log_sha256": digest, "status": status}
 
 
+def overshoot_by_arm(obs):
+    """Tokens each arm spent past the per-run cap, summed over its runs (unknown runs add nothing)."""
+    out = {}
+    for o in obs:
+        out[o["arm"]] = out.get(o["arm"], 0) + (o.get("overshoot_tokens") or 0)
+    return out
+
+
 def stop_run(store, contract_sha, stop, obs):
+    mine = [o for o in obs if o["contract_sha256"] == contract_sha]
+    tokens, unknown = token_sum(mine)
     rec = {"outcome": rules.UNRESOLVED, "basis": stop.basis, "detail": stop.detail,
-           "tokens_total": total_tokens(obs, contract_sha),
+           "tokens_total": tokens, "unknown_usage_runs": unknown,
+           "overshoot_tokens_by_arm": overshoot_by_arm(mine),
            "seconds_total": round(sum(o.get("seconds", 0) for o in obs
                                       if o["contract_sha256"] == contract_sha), 3),
            "recorded_at": utc_now()}
@@ -376,10 +453,32 @@ def cmd_run(a):
         print("refusing: model, agent command, test command and repeats are pinned for the run",
               file=sys.stderr)
         return 2
-    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": {**(pinned or {}).get("arms", {}), **dict(arms)}})
+    # An arm that has started keeps its saved commit and ceiling; only an unstarted arm may change them.
+    obs = store.observations()
+    started = {o["arm"] for o in obs if o["contract_sha256"] == contract_sha}
+    saved_arms = dict((pinned or {}).get("arms", {}))
+    saved_caps = dict((pinned or {}).get("arm_max_tokens") or {}) if isinstance((pinned or {}).get("arm_max_tokens"), dict) else {}
+    saved_lims = dict((pinned or {}).get("arm_run_limits") or {})
+    lims = {"max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
+    try:
+        for arm, commit in arms:
+            if arm not in started:
+                continue
+            if saved_arms.get(arm, commit) != commit:
+                raise Stop("arm_commit_changed", arm=arm, saved=saved_arms[arm], given=commit)
+            if saved_lims.get(arm, lims) != lims:
+                raise Stop("arm_run_limits_changed", arm=arm, saved=saved_lims[arm], given=lims)
+            if saved_caps.get(arm, 0) != a.arm_max_tokens:
+                raise Stop("arm_ceiling_changed", arm=arm, saved=saved_caps.get(arm, 0), given=a.arm_max_tokens)
+    except Stop as s:
+        return stop_run(store, contract_sha, s, obs)
+    for arm, commit in arms:
+        if arm not in started:
+            saved_arms[arm], saved_caps[arm], saved_lims[arm] = commit, a.arm_max_tokens, lims
+    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": saved_arms, "arm_max_tokens": saved_caps,
+                                                                                  "arm_run_limits": saved_lims})
     margin = (claim_params(show, "paired_noninferiority") or {"margin": 0.05, "level": 0.90})
     scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-run-")
-    obs = store.observations()
     done = {o["key"] for o in obs}
     try:
         for arm, commit in arms:
@@ -393,8 +492,15 @@ def cmd_run(a):
                     key = obs_key(contract_sha, arm, task["task_id"], repeat)
                     if key in done:
                         continue
+                    if total_tokens(obs, contract_sha) is None:  # unknown spend: no ceiling can be checked
+                        raise Stop("usage_unknown", task=task["task_id"], arm=arm)
                     if a.experiment_max_tokens and total_tokens(obs, contract_sha) >= a.experiment_max_tokens:
                         raise Stop("experiment_token_ceiling")
+                    # Checked before each run only: the CLI cannot enforce --max-tokens mid-run, so a run may
+                    # overshoot it. An arm can therefore pass its ceiling by at most that one run's overshoot
+                    # (the run is recorded token_ceiling and the experiment stops); it is in overshoot_tokens.
+                    if a.arm_max_tokens and arm_tokens(obs, contract_sha, arm) + a.max_tokens > a.arm_max_tokens:
+                        raise Stop("arm_token_ceiling", arm=arm, ceiling=a.arm_max_tokens)
                     contract.verify(contract_sha)  # a contract changed mid-run stops the runner
                     rec = one_run(a, repo, scratch, task, arm, commit, repeat, msg)
                     rec.update(key=key, contract_sha256=contract_sha, arm=arm, arm_commit=commit,
@@ -409,6 +515,62 @@ def cmd_run(a):
     except Stop as s:
         return stop_run(store, contract_sha, s, obs)
     print(f"run complete: {len(obs)} observations")
+    return 0
+
+
+# ---- pilot ------------------------------------------------------------------------------------
+
+def round_up_ceiling(n):
+    return -(-n // CEILING_STEP) * CEILING_STEP
+
+
+def cmd_pilot(a):
+    """Baseline arm once per task, before the freeze. Evidence is `pilot-<date>/pilot.json`, a path and a
+    shape that no contract phase reads, so it can never be mistaken for an arm result."""
+    repo = os.path.abspath(a.repo)
+    with open(a.tasks) as f:
+        tasks = parse_list_file(f.read())
+    with open(a.exclude_tasks) as f:
+        excluded = {r["commit"] for r in parse_list_file(f.read())}
+    picked = [t for t in tasks if t["commit"] not in excluded][:a.count]
+    evidence = a.evidence_dir or os.path.join(repo, ".agents/evidence/improvement",
+                                              "pilot-" + time.strftime("%Y-%m-%d", time.gmtime()))
+    os.makedirs(evidence, exist_ok=True)
+    base_commit = git(repo, "rev-parse", a.baseline_commit).stdout.strip()
+    scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-pilot-")
+    runs = []
+    for task in picked:
+        msg = git(repo, "log", "-1", "--format=%B", task["commit"]).stdout
+        try:
+            rec = one_run(a, repo, scratch, task, "pilot", base_commit, 1, msg)
+        except Stop as s:
+            print(f"pilot: refused: {s.basis} {s.detail}", file=sys.stderr)
+            return 2
+        capped = rec["status"] in ("token_ceiling", "time_ceiling")
+        counted = a.max_tokens if capped else rec["tokens"]
+        runs.append({"task_id": task["task_id"], "commit": task["commit"], "status": rec["status"],
+                     "tokens": rec["tokens"], "counted_tokens": counted, "seconds": rec["seconds"]})
+    unknown = [r["task_id"] for r in runs if r["counted_tokens"] is None]
+    top = max((r["counted_tokens"] for r in runs if r["counted_tokens"] is not None), default=None)
+    ceilings = None
+    if runs and not unknown:
+        ceilings = {"aa": round_up_ceiling(AA_RUNS * top), "candidate": round_up_ceiling(CANDIDATE_RUNS * top)}
+    body = {"kind": "pilot", "not_an_arm_result": True, "recorded_at": utc_now(), "model": a.model,
+            "baseline_commit": base_commit, "max_tokens_per_run": a.max_tokens,
+            "max_seconds_per_run": a.max_seconds, "runs": runs, "max_run_tokens": top,
+            "ceilings": ceilings, "ceiling_rule": {"aa_runs": AA_RUNS, "candidate_runs": CANDIDATE_RUNS,
+                                                   "round_up_to": CEILING_STEP},
+            "usage_unknown_tasks": unknown}
+    with open(os.path.join(evidence, "pilot.json"), "w") as f:
+        json.dump(body, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(json.dumps(body, indent=2, sort_keys=True))
+    if not runs:
+        print("pilot: no tasks outside the excluded set", file=sys.stderr)
+        return 2
+    if unknown:
+        print(f"pilot: usage_unknown for {unknown}; ceilings refused", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -447,8 +609,8 @@ def score_claims(a, show, contract_sha, store):
     reg_rows = rows_from_show(show, "regression")
     obs = store.observations()
     stop = store.read_json("outcome.json")
-    inputs = json.load(open(a.claim_inputs)) if a.claim_inputs else {}
-    static = json.load(open(a.static_estimates)) if a.static_estimates else {}
+    inputs = json.loads(pathlib.Path(a.claim_inputs).read_text()) if a.claim_inputs else {}
+    static = json.loads(pathlib.Path(a.static_estimates).read_text()) if a.static_estimates else {}
     mj = majority(a.repeats)
     base = arm_results(obs, contract_sha, a.baseline)
     cand = arm_results(obs, contract_sha, a.candidate)
@@ -474,7 +636,7 @@ def score_claims(a, show, contract_sha, store):
             res = rules.static_ratio(static.get("before"), static.get("after"), p["max"])
         elif p["rule"] == "reference_match":
             i = inputs.get(cid, {})
-            doc = open(i["document_path"], "rb").read() if i.get("document_path") else None
+            doc = pathlib.Path(i["document_path"]).read_bytes() if i.get("document_path") else None
             res = rules.reference_match(i.get("quote"), doc, p["source"])
         elif p["rule"] == "fields_present":
             res = rules.fields_present(inputs.get(cid, {}).get("document"), p["fields"])
@@ -530,12 +692,13 @@ def cmd_report(a):
         "agent_cmd": config.get("agent_cmd"), "repeats": config.get("repeats"),
         "results": per_run, "rule_outputs": scores["claims"],
         "outcome_stop": store.read_json("outcome.json"),
-        "totals": {"tokens": sum(o.get("tokens", 0) for o in obs),
+        "totals": {"tokens": token_sum(obs)[0], "unknown_usage_runs": token_sum(obs)[1],
+                   "overshoot_tokens_by_arm": overshoot_by_arm(obs),
                    "seconds": round(sum(o.get("seconds", 0) for o in obs), 3)},
         "runner_version": VERSION, "verifier_sha256": verifier_sha256(),
     }
     store.write_json("report.json", report)
-    print(f"report.json digest {sha256_bytes(open(os.path.join(store.dir, 'report.json'), 'rb').read())}")
+    print(f"report.json digest {sha256_bytes(pathlib.Path(os.path.join(store.dir, 'report.json')).read_bytes())}")
     return 0
 
 
@@ -590,6 +753,7 @@ def main(argv=None):
     b.add_argument("--test-cmd", required=True, help="test command; {package} is replaced")
     b.add_argument("--out", required=True)
     b.add_argument("--timeout", type=int, default=MAX_SECONDS)
+    b.add_argument("--until", default=None, help="only commits before this date (git log --until)")
 
     r = sub.add_parser("run")
     common(r)
@@ -600,9 +764,24 @@ def main(argv=None):
     r.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     r.add_argument("--max-seconds", type=int, default=MAX_SECONDS)
     r.add_argument("--experiment-max-tokens", type=int, default=0)
+    r.add_argument("--arm-max-tokens", type=int, default=0,
+                   help="per-arm token ceiling; 0 is off. Checked before each run against the per-run cap")
     r.add_argument("--aa", help="two baseline arm names, A,B: gate the candidate on their noise")
     r.add_argument("--candidate", help="arm name gated by --aa")
-    r.add_argument("--config-paths", nargs="*", default=[".agents", "AGENTS.md", "CLAUDE.md"])
+    r.add_argument("--config-paths", nargs="*", default=DEFAULT_CONFIG_PATHS)
+
+    pl = sub.add_parser("pilot", help="baseline arm once per task, no contract; sets the token ceilings (#166)")
+    common(pl, contract=False)
+    pl.add_argument("--tasks", required=True, help="tasks file from build-tasks")
+    pl.add_argument("--exclude-tasks", required=True, help="the contract's tasks.md; matched by commit SHA")
+    pl.add_argument("--count", type=int, default=PILOT_COUNT)
+    pl.add_argument("--baseline-commit", default="HEAD", help="commit the agent configuration comes from")
+    pl.add_argument("--agent-cmd", required=True)
+    pl.add_argument("--model", required=True)
+    pl.add_argument("--test-cmd", required=True)
+    pl.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
+    pl.add_argument("--max-seconds", type=int, default=MAX_SECONDS)
+    pl.add_argument("--config-paths", nargs="*", default=DEFAULT_CONFIG_PATHS)
 
     d = sub.add_parser("regression-draft")
     common(d)
@@ -634,7 +813,7 @@ def main(argv=None):
 
     a = ap.parse_args(argv)
     a.cli = shlex.split(a.sea_forge)
-    handler = {"build-tasks": cmd_build_tasks, "run": cmd_run, "regression-draft": cmd_regression_draft,
+    handler = {"build-tasks": cmd_build_tasks, "run": cmd_run, "pilot": cmd_pilot, "regression-draft": cmd_regression_draft,
                "score": cmd_score, "report": cmd_report,
                "submit": cmd_submit}[a.phase]
     return handler(a)

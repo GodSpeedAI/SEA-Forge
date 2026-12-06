@@ -512,6 +512,32 @@ fn a_report_for_another_contract_or_with_an_unknown_claim_is_refused() {
 }
 
 #[test]
+fn a_report_with_unknown_token_usage_is_refused_not_zero_filled() {
+    let c = cell();
+    let digest = freeze("loop-usage", &["C1", "C2"]);
+    open_op(&c, "loop-usage", "op-usage");
+    let ok = report(&digest, RUNNER, &[("C1", "supported"), ("C2", "supported")]);
+    let edits: [fn(&mut Value); 2] = [
+        |v| v["totals"]["tokens"] = Value::Null,
+        |v| v["results"]["B"]["T0"]["0"]["tokens"] = Value::Null,
+    ];
+    for edit in edits {
+        let mut v: Value = serde_json::from_slice(&ok).unwrap();
+        edit(&mut v);
+        refused(
+            settle_report(
+                &c,
+                "op-usage",
+                "evaluator-1",
+                &serde_json::to_vec(&v).unwrap(),
+            ),
+            "usage_unknown",
+        );
+    }
+    assert_eq!(evidence_rows(&c, "op-usage"), 0);
+}
+
+#[test]
 fn an_operation_not_opened_against_a_contract_cannot_be_settled_as_an_improvement() {
     let c = cell();
     let digest = freeze("loop-plain", &["C1", "C2"]);

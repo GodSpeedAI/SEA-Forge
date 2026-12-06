@@ -6,7 +6,9 @@ record). Python 3, standard library plus `yaml`.
 
 - `rules.py`: the six frozen rules (`paired_noninferiority`, `static_ratio`, `regression_majority`,
   `reference_match`, `fields_present`, `human_judgment`) and the exact McNemar test. Pure functions.
-- `paired_runner.py`: phases `build-tasks`, `run`, `regression-draft`, `score`, `report`, `submit`.
+- `paired_runner.py`: phases `build-tasks`, `pilot`, `run`, `regression-draft`, `score`, `report`, `submit`.
+- The test command receives the task's test files in `IMPROVEMENT_TEST_FILES` (`;`-separated), so it can run just those files when `{package}` resolves to the repository root. `build-tasks --until` bounds the history window.
+- `claude-agent.sh`: an `--agent-cmd` that runs `claude -p` and writes the token usage to `$IMPROVEMENT_USAGE_FILE`: input, output and cache-creation tokens count toward the per-run cap; cache reads are recorded separately as `cache_read_tokens`. Permission mode defaults to `auto` (override with `CLAUDE_AGENT_PERMISSION_MODE`).
 
 ## What it decides and what it does not
 
@@ -24,6 +26,18 @@ The contract is read only through `sea-forge contract show <id> --scope <s> --js
 never writes under the contracts root. Set the binary with `--sea-forge` or `SEA_FORGE_BIN`.
 `show --json` carries the parsed rows as `tasks` and `regression` (objects keyed by column name),
 read from the files whose digest it just verified, so no copy of the task files is needed.
+
+## Pilot and token ceilings (#166)
+
+`pilot --tasks tasks.md --exclude-tasks <contract tasks.md>` runs the baseline arm once on the first 5
+tasks (`--count`) whose commit is not in the excluded file (matched by SHA), under the per-run caps and
+with no contract. It writes `<repo>/.agents/evidence/improvement/pilot-<UTC date>/pilot.json` (per-run
+tokens, highest per-run spend, ceilings) and no `observations.jsonl`, so it is never an arm result.
+Ceiling per arm = runs x highest per-run spend, rounded up to the next 100,000 (A/A 180 runs, candidate
+90 runs); a run that hit the token or time cap counts at the cap. `run --arm-max-tokens N` stops an arm
+with `unresolved` / `arm_token_ceiling` before any run that could pass N; it is never raised mid-arm.
+A run whose usage file is missing or unparsable is `usage_unknown` (tokens null, stops the run), and the
+pilot refuses to compute ceilings if any run lacks usage.
 
 ## Run rules
 

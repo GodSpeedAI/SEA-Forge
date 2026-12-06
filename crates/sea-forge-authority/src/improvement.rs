@@ -31,6 +31,8 @@ pub const VERIFIER_DIGEST_MISMATCH: &str = "verifier_digest_mismatch";
 pub const EVALUATOR_NOT_INDEPENDENT: &str = "evaluator_not_independent";
 pub const NOT_AN_IMPROVEMENT: &str = "not_an_improvement_operation";
 pub const REPORT_REFUSED: &str = "report_refused";
+/// A report whose token usage is unknown (null) anywhere is refused, never zero-filled.
+pub const USAGE_UNKNOWN: &str = "usage_unknown";
 /// A plain settlement of an operation `improve open` allowed: only `settle_improvement` judges it.
 pub const REQUIRES_IMPROVE_SETTLE: &str = "improvement_requires_improve_settle";
 
@@ -442,6 +444,34 @@ pub fn disposition_of(settlement_status: &str) -> &'static str {
     }
 }
 
+/// Unknown stays unknown: every run's `tokens` and the report's total must be numbers.
+fn require_known_usage(report: &Value) -> Result<(), CepAuthorityError> {
+    let unknown = |what: String| {
+        refusal(
+            USAGE_UNKNOWN,
+            format!("{what} has unknown token usage; the report cannot be settled"),
+        )
+    };
+    if report
+        .pointer("/totals/tokens")
+        .and_then(Value::as_u64)
+        .is_none()
+    {
+        return Err(unknown("the report totals".into()));
+    }
+    let arms = report.get("results").and_then(Value::as_object);
+    for (arm, tasks) in arms.into_iter().flatten() {
+        for (task, repeats) in tasks.as_object().into_iter().flatten() {
+            for (repeat, run) in repeats.as_object().into_iter().flatten() {
+                if run.get("tokens").and_then(Value::as_u64).is_none() {
+                    return Err(unknown(format!("run {arm}/{task}/{repeat}")));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn arm_totals(report: &Value, arm: &str) -> (u64, f64) {
     let Some(tasks) = report
         .pointer(&format!("/results/{arm}"))
@@ -517,6 +547,7 @@ pub fn settle(
         .map_err(|e| refusal(contract_binding::CONTRACT_DIGEST_MISMATCH, e))?;
     let mapped = map_outcomes(&resolved.contract.criteria, &report)
         .map_err(|e| refusal(REPORT_REFUSED, e))?;
+    require_known_usage(&report.raw)?;
 
     let claims = allowed.claims.as_ref();
     let proposer = claims
