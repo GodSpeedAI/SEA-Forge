@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.6.0...v0.7.0) (2026-12-06)
+
+
+### Features
+
+* **convergence:** the godspeed CLI and doctor Cell diagnostics (T15) ([#188](https://github.com/GodSpeedAI/SEA-Forge/issues/188)) ([84edf25](https://github.com/GodSpeedAI/SEA-Forge/commit/84edf25883b3ff77c5aec6ff8106c59ad24f73b5))
+* **improvement:** pilot mode, arm ceilings and fail-closed usage for loop 1 ([#166](https://github.com/GodSpeedAI/SEA-Forge/issues/166)) ([#187](https://github.com/GodSpeedAI/SEA-Forge/issues/187)) ([91e9ce3](https://github.com/GodSpeedAI/SEA-Forge/commit/91e9ce32fdd5bc1fc0d1834e4381be9f258e45fe))
+* **planner:** refuse planning with no criterion ([#168](https://github.com/GodSpeedAI/SEA-Forge/issues/168)) ([#180](https://github.com/GodSpeedAI/SEA-Forge/issues/180)) ([7ee22fb](https://github.com/GodSpeedAI/SEA-Forge/commit/7ee22fb0051f4b9774949854f71b89008e478565))
+
+
+### Bug Fixes
+
+* **authority:** a retried improve open replays instead of conflicting ([#184](https://github.com/GodSpeedAI/SEA-Forge/issues/184)) ([559ded6](https://github.com/GodSpeedAI/SEA-Forge/commit/559ded64649a78c02ba0bbf6a989e95920aaa627))
+
 ## [0.6.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.5.0...v0.6.0) (2026-12-05)
 
 
