@@ -94,3 +94,15 @@ judgement too"). `design.md` governs; the brief is amended in place with "DR-n" 
 | DR-6 | "Automatic when" conditions under policy | Each condition is a name from a fixed set and holds only when the request cites a settled claim of that name in the same scope. | A requester asserting its own conditions would lower the bar. |
 | DR-7 | 0b: "refusal at freeze" | 0b is enforced at plan validation (`sea-forge-planner/src/criteria.rs`), where items are fixed in the code. | Same rule, placed where the code freezes items. |
 | DR-8 | Decision-class policy file in S3 | Created and first loaded in S6. | S3 has no reader for it. |
+
+## Owner decisions (2026-12-05): recommendations accepted
+
+| Id | Decision |
+|---|---|
+| OD-5-1 | #166 token ceiling: the lowest sufficient amount. Per-arm ceiling = runs in the arm × the highest per-run spend measured in a pilot, rounded up to the next 100,000. An arm that reaches its ceiling stops `unresolved`; the ceiling is never raised mid-arm. Details on #166. |
+| OD-5-2 | #166 pilot order: the 5-task pilot runs on `cognate` tasks outside the contract's 30, before the freeze. The ceilings go into the frozen prediction, so the contract stays frozen before any experiment run. Pilot runs count toward neither arm. |
+| OD-5-3 | Shadow judging (#173) uses Claude Haiku (`claude-haiku-5-5`) on Gauntlet's verifier role. Because the verifier role also decides model-rung claims, Haiku is the baseline the shadow is measured against. |
+| OD-5-4 | IP-5: `ArtifactType::Other` stays so stored records read. Registration refuses it. |
+| OD-5-5 | IP-4: demotion is a new transition kind, `Demote`, appending a record that lowers the stage. It is not a lifecycle status. Retirement keeps `LifecycleStatus::Retired`, reached through a transition record. |
+| OD-5-6 | IP-2: `register`, `transition`, `verify` and `attest` are SFWP routes. The CLI calls them and has no separate path. |
+| OD-5-7 | REL-01: SFWP, CEP records and the CLI are public, and the Rust crates are internal. A public break ships a shim for at least one minor release. 1.0.0 follows one minor release under that rule. See `docs/decisions/ADR-018-public-interface-versioning.md`. |
