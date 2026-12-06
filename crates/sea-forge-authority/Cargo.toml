@@ -26,9 +26,11 @@ workspace = true
 [features]
 # Test builds only: also lets the environment name the contracts account's uid. See sea-forge-core.
 contract-test-overrides = ["sea-forge-core/contract-test-overrides"]
+# Tests only: failure injection for the post-decision envelope append (cep::test_seam). Never in a shipped build.
+test-seams = []
 
 [dev-dependencies]
-sea-forge-authority = { path = ".", features = ["contract-test-overrides"] }
+sea-forge-authority = { path = ".", features = ["contract-test-overrides", "test-seams"] }
 tempfile = "3"
 # Tests only: the race test drives the real SWE_SEED command transport.
 sea-forge-settlement = { path = "../sea-forge-settlement", version = "0.6.0" }

@@ -889,8 +889,8 @@ pub struct DecisionProof {
 }
 
 /// Failure injection for tests of the post-decision envelope append. Per thread, so parallel tests never see
-/// each other's arming; compiled out of release builds.
-#[cfg(any(test, debug_assertions))]
+/// each other's arming; compiled only into this crate's tests and the `test-seams` feature.
+#[cfg(any(test, feature = "test-seams"))]
 #[doc(hidden)]
 pub mod test_seam {
     use std::cell::Cell;
@@ -1709,7 +1709,7 @@ impl CepAuthorityService<'_> {
                         .to_string(),
                     committed.entry_ulid().to_string(),
                 ];
-                #[cfg(any(test, debug_assertions))]
+                #[cfg(any(test, feature = "test-seams"))]
                 if test_seam::take_envelope_failure() {
                     return Err(CepAuthorityError::Internal(
                         "injected envelope append failure".into(),
