@@ -1745,8 +1745,12 @@ async fn historical_decisions_missing_fields_cannot_be_reclassified_into_a_recei
     }
 }
 
-async fn boot_signed(key_dir: &Path) -> (tempfile::TempDir, ServerConfig) {
+/// Returns the socket directory too: the trust file is published beside the socket, so the signed fixture gets
+/// a private directory that lives as long as the caller keeps it.
+async fn boot_signed(key_dir: &Path) -> (tempfile::TempDir, tempfile::TempDir, ServerConfig) {
     let (root, mut config) = fixture(true, POLICY);
+    let socket_dir = tempfile::tempdir().unwrap();
+    config.socket_path = socket_dir.path().join("sea-forge.sock");
     config.ledger_signing = Some(sea_forge_server::config::LedgerSigningConfig {
         key_dir: key_dir.to_path_buf(),
         key_id: "gateway-ledger-1".into(),
@@ -1762,7 +1766,7 @@ async fn boot_signed(key_dir: &Path) -> (tempfile::TempDir, ServerConfig) {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    (root, config)
+    (root, socket_dir, config)
 }
 
 #[tokio::test]
@@ -1771,7 +1775,7 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
     use sea_forge_ledger::types::verify_proof;
     use std::os::unix::fs::PermissionsExt;
     let keys = tempfile::tempdir().unwrap();
-    let (_root, config) = boot_signed(keys.path()).await;
+    let (_root, _socket_dir, config) = boot_signed(keys.path()).await;
     let mut c = Client::connect(&config.socket_path).await;
     let response = c
         .call(verb(
@@ -1786,7 +1790,7 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
         .socket_path
         .parent()
         .unwrap()
-        .join("ledger-trust.json");
+        .join("sea-forge.ledger-trust.json");
     assert_eq!(
         std::fs::metadata(&trust_path).unwrap().permissions().mode() & 0o777,
         0o640
@@ -1809,6 +1813,11 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
         serde_json::from_value(proof["inclusion"].clone()).unwrap();
     assert_eq!(entry.record_kind, "authority_decision_envelope");
     assert_eq!(entry.payload, response["envelope"]);
+    assert_eq!(
+        sea_forge_ledger::types::entry_hash(&entry).unwrap(),
+        entry.entry_hash,
+        "the entry hash is recomputed before the inclusion is trusted"
+    );
     let mmr: sea_forge_ledger::types::MmrState =
         serde_json::from_value(proof["mmr"].clone()).unwrap();
     assert_eq!(

@@ -368,6 +368,75 @@ fn build_tree(leaves: &[String]) -> Vec<Vec<String>> {
     levels
 }
 
+/// Inclusion proof for `entry_ulid` from an entries/MMR snapshot the caller read under the stream lock.
+fn prove_from_snapshot(
+    entries: &[LedgerEntry],
+    mmr: &MmrState,
+    entry_ulid: &str,
+) -> Result<MerkleProof, ForgeError> {
+    if mmr.leaf_count == 0 {
+        return Err(ForgeError::Internal(
+            "ledger_integrity_error: cannot prove entry in empty MMR".into(),
+        ));
+    }
+    let leaf_index = entries
+        .iter()
+        .position(|e| e.entry_ulid == entry_ulid)
+        .ok_or_else(|| ForgeError::Internal("entry not found".into()))? as u64;
+    // F-05: the MMR is a derived cache and may be ahead of `entries.jsonl`
+    // after a crash. Validate the entry count against the MMR leaf count
+    // *before* slicing so a desynced cache yields a typed error, never a
+    // slice-out-of-range panic.
+    if entries.len() as u64 != mmr.leaf_count {
+        return Err(ForgeError::Internal(format!(
+            "ledger_integrity_error: entries ({}) and mmr leaves ({}) are desynced",
+            entries.len(),
+            mmr.leaf_count
+        )));
+    }
+    if leaf_index >= mmr.leaf_count {
+        return Err(ForgeError::Internal(
+            "ledger_integrity_error: leaf index out of range".into(),
+        ));
+    }
+
+    let sizes = peak_sizes(mmr.leaf_count);
+    let mut start = 0u64;
+    let mut containing_peak_size = 0u64;
+    for size in &sizes {
+        if leaf_index >= start && leaf_index < start + size {
+            containing_peak_size = *size;
+            break;
+        }
+        start += size;
+    }
+    if containing_peak_size == 0 {
+        return Err(ForgeError::Internal(
+            "ledger_integrity_error: leaf index not in any peak".into(),
+        ));
+    }
+
+    let start_usize = start as usize;
+    let size_usize = containing_peak_size as usize;
+    let leaves: Vec<String> = entries[start_usize..start_usize + size_usize]
+        .iter()
+        .map(|e| e.entry_hash.clone())
+        .collect();
+    let levels = build_tree(&leaves);
+    let local_index = leaf_index - start;
+    let mut index = local_index as usize;
+    let mut proof_hashes = Vec::with_capacity(levels.len() - 1);
+    for entries in levels.iter().take(levels.len() - 1) {
+        let sibling = index ^ 1;
+        proof_hashes.push(entries[sibling].clone());
+        index >>= 1;
+    }
+    Ok(MerkleProof {
+        leaf_index,
+        proof_hashes,
+    })
+}
+
 /// Canonical bytes of a checkpoint excluding `signature` and `checkpoint_hash`.
 fn checkpoint_canonical_bytes(checkpoint: &LedgerCheckpoint) -> Result<Vec<u8>, ForgeError> {
     let mut value =
@@ -1640,25 +1709,67 @@ impl LedgerStream {
         Ok(())
     }
 
-    /// Create a signed checkpoint covering the current stream state.
+    /// Create a signed checkpoint covering the current stream state. The whole read-sign-write sequence runs under
+    /// the exclusive stream lock, so concurrent checkpoints chain and an append cannot slip between the reads.
     pub fn create_checkpoint(
         &self,
         signing_key: &SigningKey,
         signing_key_id: impl Into<String>,
     ) -> Result<LedgerCheckpoint, ForgeError> {
-        let last = self.read_last_entry_shared()?;
+        let signing_key_id = signing_key_id.into();
+        self.with_exclusive_lock(|| {
+            let entries = self.read_entries_unlocked()?;
+            let mmr = self.load_mmr()?;
+            self.checkpoint_from_snapshot(&entries, &mmr, signing_key, signing_key_id)
+        })
+    }
+
+    /// Checkpoint the stream and prove `entry_ulid` from the SAME snapshot under one exclusive lock: the proof's
+    /// inclusion path reaches a peak of the checkpointed root even while other writers append.
+    pub fn checkpoint_and_prove(
+        &self,
+        signing_key: &SigningKey,
+        signing_key_id: impl Into<String>,
+        entry_ulid: &str,
+    ) -> Result<(LedgerEntry, LedgerCheckpoint, MerkleProof, MmrState), ForgeError> {
+        let signing_key_id = signing_key_id.into();
+        self.with_exclusive_lock(|| {
+            let entries = self.read_entries_unlocked()?;
+            let mmr = self.load_mmr()?;
+            let checkpoint =
+                self.checkpoint_from_snapshot(&entries, &mmr, signing_key, signing_key_id)?;
+            let proof = prove_from_snapshot(&entries, &mmr, entry_ulid)?;
+            let entry = entries[proof.leaf_index as usize].clone();
+            if mmr.root()? != checkpoint.mmr_root {
+                return Err(ForgeError::Internal(
+                    "ledger_integrity_error: proof snapshot root differs from the checkpoint root"
+                        .into(),
+                ));
+            }
+            Ok((entry, checkpoint, proof, mmr))
+        })
+    }
+
+    /// Build, sign and write a checkpoint from a snapshot read under the exclusive stream lock.
+    fn checkpoint_from_snapshot(
+        &self,
+        entries: &[LedgerEntry],
+        mmr: &MmrState,
+        signing_key: &SigningKey,
+        signing_key_id: String,
+    ) -> Result<LedgerCheckpoint, ForgeError> {
+        let last = entries.last();
         let last_checkpoint = self.read_last_checkpoint()?;
-        let mmr = self.load_mmr()?;
         let mmr_root = mmr.root()?;
 
         let first_ordinal = last_checkpoint
             .as_ref()
             .map(|cp| cp.last_ordinal + 1)
             .unwrap_or(0);
-        let last_ordinal = last.as_ref().map(|e| e.append_ordinal).unwrap_or(0);
+        let last_ordinal = last.map(|e| e.append_ordinal).unwrap_or(0);
         // No entry since the previous checkpoint (a re-checkpoint of an unchanged ledger): an empty range, not an
         // underflow.
-        let entry_count = match &last {
+        let entry_count = match last {
             Some(_) if last_ordinal >= first_ordinal => last_ordinal - first_ordinal + 1,
             _ => 0,
         };
@@ -1676,7 +1787,7 @@ impl LedgerStream {
                 .map(|cp| cp.checkpoint_hash.clone()),
             checkpoint_hash: String::new(),
             signing_algorithm: "ed25519".into(),
-            signing_key_id: signing_key_id.into(),
+            signing_key_id,
             signature: String::new(),
             created_at: sea_forge_core::timefmt::now_rfc3339(),
         };
@@ -1713,69 +1824,10 @@ impl LedgerStream {
 
     /// Generate an MMR inclusion proof for the entry with `entry_ulid`.
     pub fn prove_entry(&self, entry_ulid: &str) -> Result<MerkleProof, ForgeError> {
-        let entries = self.read_entries()?;
-        let mmr = self.load_mmr()?;
-        if mmr.leaf_count == 0 {
-            return Err(ForgeError::Internal(
-                "ledger_integrity_error: cannot prove entry in empty MMR".into(),
-            ));
-        }
-        let leaf_index = entries
-            .iter()
-            .position(|e| e.entry_ulid == entry_ulid)
-            .ok_or_else(|| ForgeError::Internal("entry not found".into()))?
-            as u64;
-        // F-05: the MMR is a derived cache and may be ahead of `entries.jsonl`
-        // after a crash. Validate the entry count against the MMR leaf count
-        // *before* slicing so a desynced cache yields a typed error, never a
-        // slice-out-of-range panic.
-        if entries.len() as u64 != mmr.leaf_count {
-            return Err(ForgeError::Internal(format!(
-                "ledger_integrity_error: entries ({}) and mmr leaves ({}) are desynced",
-                entries.len(),
-                mmr.leaf_count
-            )));
-        }
-        if leaf_index >= mmr.leaf_count {
-            return Err(ForgeError::Internal(
-                "ledger_integrity_error: leaf index out of range".into(),
-            ));
-        }
-
-        let sizes = peak_sizes(mmr.leaf_count);
-        let mut start = 0u64;
-        let mut containing_peak_size = 0u64;
-        for size in &sizes {
-            if leaf_index >= start && leaf_index < start + size {
-                containing_peak_size = *size;
-                break;
-            }
-            start += size;
-        }
-        if containing_peak_size == 0 {
-            return Err(ForgeError::Internal(
-                "ledger_integrity_error: leaf index not in any peak".into(),
-            ));
-        }
-
-        let start_usize = start as usize;
-        let size_usize = containing_peak_size as usize;
-        let leaves: Vec<String> = entries[start_usize..start_usize + size_usize]
-            .iter()
-            .map(|e| e.entry_hash.clone())
-            .collect();
-        let levels = build_tree(&leaves);
-        let local_index = leaf_index - start;
-        let mut index = local_index as usize;
-        let mut proof_hashes = Vec::with_capacity(levels.len() - 1);
-        for entries in levels.iter().take(levels.len() - 1) {
-            let sibling = index ^ 1;
-            proof_hashes.push(entries[sibling].clone());
-            index >>= 1;
-        }
-        Ok(MerkleProof {
-            leaf_index,
-            proof_hashes,
+        self.with_shared_lock(|| {
+            let entries = self.read_entries_unlocked()?;
+            let mmr = self.load_mmr()?;
+            prove_from_snapshot(&entries, &mmr, entry_ulid)
         })
     }
 
@@ -3850,5 +3902,76 @@ mod tests {
                 &later,
             )
             .unwrap());
+    }
+    fn signing_stream() -> (tempfile::TempDir, LedgerStream, SigningKey) {
+        let tmp = tempfile::tempdir().unwrap();
+        let stream = LedgerStream::open(&tmp.path().join("state"), "case_cp", "cp-test").unwrap();
+        let key = load_or_create_signing_key(&tmp.path().join("keys"), "signer").unwrap();
+        (tmp, stream, key)
+    }
+
+    #[test]
+    fn concurrent_checkpoints_keep_the_chain_intact() {
+        let (_tmp, stream, key) = signing_stream();
+        stream
+            .append("rec", vec![], serde_json::json!({"n": 0}), vec![])
+            .unwrap();
+        thread::scope(|scope| {
+            for worker in 0..8 {
+                let (stream, key) = (&stream, &key);
+                scope.spawn(move || {
+                    for n in 0..6 {
+                        stream
+                            .append(
+                                "rec",
+                                vec![],
+                                serde_json::json!({"w": worker, "n": n}),
+                                vec![],
+                            )
+                            .unwrap();
+                        stream.create_checkpoint(key, "signer").unwrap();
+                    }
+                });
+            }
+        });
+        stream.verify_checkpoints(&key.verifying_key()).unwrap();
+        assert_eq!(stream.read_checkpoints().unwrap().len(), 48);
+    }
+
+    #[test]
+    fn checkpoint_and_prove_is_consistent_under_concurrent_appends() {
+        let (_tmp, stream, key) = signing_stream();
+        let target = stream
+            .append("rec", vec![], serde_json::json!({"target": true}), vec![])
+            .unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            let appender = scope.spawn(|| {
+                let mut n = 0;
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    stream
+                        .append("rec", vec![], serde_json::json!({"n": n}), vec![])
+                        .unwrap();
+                    n += 1;
+                }
+            });
+            for _ in 0..25 {
+                let (entry, checkpoint, proof, mmr) = stream
+                    .checkpoint_and_prove(&key, "signer", &target.entry_ulid)
+                    .unwrap();
+                assert_eq!(entry.entry_ulid, target.entry_ulid);
+                assert_eq!(mmr.root().unwrap(), checkpoint.mmr_root);
+                assert!(mmr
+                    .peaks
+                    .iter()
+                    .any(|peak| verify_proof(&entry.entry_hash, peak, &proof)));
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            appender.join().unwrap();
+        });
+        stream.verify_checkpoints(&key.verifying_key()).unwrap();
+        assert!(stream
+            .checkpoint_and_prove(&key, "signer", "no-such-entry")
+            .is_err());
     }
 }

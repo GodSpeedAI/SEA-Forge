@@ -180,6 +180,18 @@ fn verify_bundle(bundle: &Value) -> Result<(), String> {
     if entry.record_kind != ENVELOPE_KIND {
         return Err("record_kind mismatch".into());
     }
+    // Bind the decision to the request the verifier itself holds: the request's canonical hash must be the one
+    // the signed envelope commits to, and the entry's first subject must be that request's operation.
+    let ext = &bundle["envelope"]["extensions"]["godspeed.authority_decision"];
+    if ext["action_request_hash"] != json!(hash_canonical(&bundle["request"]).unwrap()) {
+        return Err("request hash mismatch".into());
+    }
+    if entry.subject_refs.first().map(String::as_str) != ext["operation_id"].as_str()
+        || ext["operation_id"]
+            != bundle["request"]["extensions"]["godspeed.authority_request"]["operation_id"]
+    {
+        return Err("operation mismatch".into());
+    }
     if entry.canonicalization != "jcs-nfc-v1" || entry.hash_algorithm != "sha256-v1" {
         return Err("unsupported canonicalization".into());
     }
@@ -213,6 +225,10 @@ fn verify_bundle(bundle: &Value) -> Result<(), String> {
         serde_json::from_value(bundle["proof"]["mmr"].clone()).map_err(|e| format!("mmr: {e}"))?;
     if stream_root(&mmr).unwrap() != checkpoint.mmr_root {
         return Err("mmr state does not hash to the checkpoint root".into());
+    }
+    // The proof must be for THIS entry's position, inside the signed leaf count.
+    if inclusion.leaf_index != entry.mmr_leaf_index || inclusion.leaf_index >= mmr.leaf_count {
+        return Err("inclusion leaf index mismatch".into());
     }
     if !mmr
         .peaks
@@ -344,4 +360,98 @@ fn checkpoint_signed_by_another_key_fails_the_signature() {
         verify_bundle(&c).unwrap_err(),
         "checkpoint signature invalid"
     );
+}
+
+#[test]
+fn a_changed_request_does_not_verify_against_the_committed_hash() {
+    let mut b = produce(&golden_key());
+    b["request"]["extensions"]["godspeed.authority_request"]["resource_id"] = json!("agent.other");
+    assert_eq!(verify_bundle(&b).unwrap_err(), "request hash mismatch");
+    // A request for another operation whose hash was also swapped in is caught by the operation binding.
+    let mut c = produce(&golden_key());
+    c["request"]["extensions"]["godspeed.authority_request"]["operation_id"] = json!("op-other");
+    c["envelope"]["extensions"]["godspeed.authority_decision"]["action_request_hash"] =
+        json!(hash_canonical(&c["request"]).unwrap());
+    assert!(verify_bundle(&c).is_err());
+}
+
+#[test]
+fn an_inclusion_proof_for_another_position_is_refused() {
+    let mut b = produce(&golden_key());
+    let honest = b["proof"]["inclusion"]["leaf_index"].as_u64().unwrap();
+    assert_eq!(honest, 1, "the envelope is the second leaf");
+    b["proof"]["inclusion"]["leaf_index"] = json!(3);
+    assert_eq!(
+        verify_bundle(&b).unwrap_err(),
+        "inclusion leaf index mismatch"
+    );
+}
+
+#[test]
+fn a_request_whose_envelope_would_be_refused_leaves_no_decision_behind() {
+    let f = fixture(&rule("allow-actions", "cognate_action", ""));
+    let mut req = request(&f.world, "op-secret", "action", "run.start", "agent.echo");
+    // The envelope copies `transformations`; the ledger's redaction policy refuses this sentinel.
+    req["transformations"][0]["transformation_id"] = json!("password-reset");
+    assert!(f.service().decide(&req, &caller()).is_err());
+    let ledger = sea_forge_ledger::LedgerStream::open(
+        f.root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "sea-forge-cep-authority",
+    )
+    .unwrap();
+    assert!(
+        !ledger
+            .read_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.record_kind == "authority_decision" || e.record_kind == ENVELOPE_KIND),
+        "a refused request must not commit a decision"
+    );
+}
+
+#[test]
+fn replay_seals_the_binding_hash_used_at_evaluation() {
+    let with_binding = format!(
+        "version: \"0.1\"\nallow_degraded: true\nidentity_bindings:\n  - principal: cognate-service\n    actor_type: service\n    role: service\nrules:\n{}",
+        rule("allow-actions", "cognate_action", "")
+    );
+    let (worlds, world) = world_registry();
+    let bound: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&with_binding).unwrap();
+    let engine = PolicyAuthorityEngine::new(bound.clone()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    fn service<'a>(
+        engine: &'a PolicyAuthorityEngine,
+        bundle: &'a AuthorityPolicyBundle,
+        worlds: &'a WorldRegistry,
+        root: &'a std::path::Path,
+    ) -> CepAuthorityService<'a> {
+        CepAuthorityService {
+            engine,
+            bundle,
+            worlds,
+            root,
+            approval_ttl: time::Duration::hours(24),
+            criteria: Default::default(),
+        }
+    }
+    let req = request(&world, "op-binding", "action", "run.start", "agent.echo");
+    let first = service(&engine, &bound, &worlds, root.path())
+        .decide(&req, &caller())
+        .unwrap();
+    let ext = |d: &sea_forge_authority::cep::CepDecision| {
+        d.envelope["extensions"]["godspeed.authority_decision"]["identity_binding_hash"].clone()
+    };
+    assert!(
+        ext(&first).is_string(),
+        "the bound actor has a binding hash"
+    );
+    // The binding is removed from the bundle; the replay must still seal the evaluated hash.
+    let unbound = bundle(&rule("allow-actions", "cognate_action", ""));
+    let unbound_engine = PolicyAuthorityEngine::new(unbound.clone()).unwrap();
+    let again = service(&unbound_engine, &unbound, &worlds, root.path())
+        .decide(&req, &caller())
+        .unwrap();
+    assert_eq!(ext(&again), ext(&first));
+    assert_eq!(first.envelope, again.envelope);
 }

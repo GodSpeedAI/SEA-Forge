@@ -482,7 +482,7 @@ impl ServerState {
         // socket out from under its own connections and in-flight runs.
         next.root = self.root.clone();
         next.socket_path = self.config().socket_path.clone();
-        // The published `ledger-trust.json` names the startup key; a reload cannot swap the signer under it.
+        // The published `<socket stem>.ledger-trust.json` names the startup key; a reload cannot swap the signer under it.
         next.ledger_signing = self.config().ledger_signing.clone();
         // F30: the Windows server pipe's DACL admits the SIDs it was built with
         // at startup and cannot be rebuilt live. A reload that changes that set

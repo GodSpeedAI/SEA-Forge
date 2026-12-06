@@ -10,7 +10,7 @@ use sea_forge_domainforge::{SeaSourceSet, SourceFile, WorldRegistry, MAX_AGGREGA
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 fn refusal(class: &str, message: impl std::fmt::Display) -> Value {
@@ -458,11 +458,28 @@ fn attach_proof(
     }
 }
 
-/// File the gateway publishes beside its socket: the public half of the ledger signing key.
-pub const LEDGER_TRUST_FILE: &str = "ledger-trust.json";
+/// File-name suffix of the trust file the gateway publishes beside each socket.
+pub const LEDGER_TRUST_SUFFIX: &str = ".ledger-trust.json";
 
-/// Load or create the configured ledger signing key and publish `ledger-trust.json` atomically in the socket's
-/// directory (mode 0640, socket group when one is set). Fail closed: any error refuses startup.
+/// The public half of the ledger signing key is published per socket, so two gateways sharing a directory never
+/// overwrite each other's trust: `<socket file stem>.ledger-trust.json` beside the socket
+/// (`sea-forge.sock` -> `sea-forge.ledger-trust.json`).
+pub fn ledger_trust_path(
+    socket_path: &Path,
+) -> Result<PathBuf, sea_forge_core::errors::ForgeError> {
+    use sea_forge_core::errors::ForgeError;
+    let dir = socket_path
+        .parent()
+        .ok_or_else(|| ForgeError::Input("socket path has no directory".into()))?;
+    let stem = socket_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| ForgeError::Input("socket path has no file name".into()))?;
+    Ok(dir.join(format!("{stem}{LEDGER_TRUST_SUFFIX}")))
+}
+
+/// Load or create the configured ledger signing key and publish the socket's trust file atomically beside it
+/// (mode 0640, socket group when one is set). Fail closed: any error refuses startup.
 pub(crate) fn publish_ledger_trust(
     signing: &crate::config::LedgerSigningConfig,
     socket_path: &Path,
@@ -472,6 +489,7 @@ pub(crate) fn publish_ledger_trust(
     use std::io::Write;
     let key =
         sea_forge_ledger::signing::load_or_create_signing_key(&signing.key_dir, &signing.key_id)?;
+    let target = ledger_trust_path(socket_path)?;
     let dir = socket_path
         .parent()
         .ok_or_else(|| ForgeError::Input("socket path has no directory".into()))?;
@@ -483,7 +501,13 @@ pub(crate) fn publish_ledger_trust(
         "public_key": hex::encode(key.verifying_key().to_bytes()),
     }))
     .map_err(|e| ForgeError::Serialization(e.to_string()))?;
-    let tmp = dir.join(format!(".{LEDGER_TRUST_FILE}.tmp"));
+    let tmp = dir.join(format!(
+        ".{}.tmp",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ledger-trust")
+    ));
     let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -511,8 +535,7 @@ pub(crate) fn publish_ledger_trust(
     }
     #[cfg(not(unix))]
     let _ = socket_gid;
-    std::fs::rename(&tmp, dir.join(LEDGER_TRUST_FILE))
-        .map_err(|e| ForgeError::io("publish ledger trust file", e))
+    std::fs::rename(&tmp, &target).map_err(|e| ForgeError::io("publish ledger trust file", e))
 }
 
 /// Accept a RealityTrace-derived `evidence_packet` for an allowed operation (`authority_evidence` verb).

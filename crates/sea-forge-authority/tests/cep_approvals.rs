@@ -211,6 +211,48 @@ fn approve_then_revalidate_allows_once_with_full_lineage() {
 }
 
 #[test]
+fn a_failed_envelope_append_after_the_approval_use_is_recovered_by_a_retry() {
+    let c = cell();
+    let (id, _) = escalate(&c, "op-rec");
+    with(&c, GATED, day(), |s| {
+        s.resolve_approval(&id, true, &operator("op-alice"))
+    })
+    .unwrap();
+
+    // The approval-use decision commits, then the envelope append fails.
+    sea_forge_authority::cep::test_seam::fail_next_envelope_append();
+    assert!(revalidate(&c, GATED, "op-rec-b", &id, "op-rec").is_err());
+    let ledger = LedgerStream::open(c.root.path(), LEDGER_ID, "sea-forge-cep-authority").unwrap();
+    let uses = |ledger: &LedgerStream| {
+        ledger
+            .read_entries()
+            .unwrap()
+            .iter()
+            .filter(|e| e.idempotency_key.as_deref() == Some("cep-approval-use:apr-op-rec"))
+            .count()
+    };
+    assert_eq!(
+        uses(&ledger),
+        1,
+        "the approval was consumed by the first try"
+    );
+
+    // The retry gets the sealed decision and does not consume the approval again.
+    let retried = revalidate(&c, GATED, "op-rec-b", &id, "op-rec").unwrap();
+    assert_eq!(ext(&retried)["decision"], "allow");
+    assert_eq!(ext(&retried)["approval_used"], true);
+    assert_eq!(ext(&retried)["approved_by"], "op-alice");
+    assert_eq!(uses(&ledger), 1, "the approval is consumed exactly once");
+    let again = revalidate(&c, GATED, "op-rec-b", &id, "op-rec").unwrap();
+    assert_eq!(again.envelope, retried.envelope);
+
+    // A different request cannot ride the used approval.
+    assert!(
+        matches!(revalidate(&c, GATED, "op-rec-c", &id, "op-rec"), Err(CepAuthorityError::Approval(m)) if m.contains("used"))
+    );
+}
+
+#[test]
 fn a_rejected_approval_never_authorizes() {
     let c = cell();
     let (id, _) = escalate(&c, "op-3");

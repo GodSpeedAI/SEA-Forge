@@ -190,8 +190,9 @@ ledger_signing:
 ```
 
 When set, the gateway loads or creates the key at startup (any failure refuses startup) and atomically writes
-`ledger-trust.json` (`{key_id, algorithm, public_key}`, public key as lowercase hex, mode 0640, group `socket_gid`
-when set) in the socket's directory. Each `authority_request` answer then carries
+`<socket file stem>.ledger-trust.json` (`{key_id, algorithm, public_key}`, public key as lowercase hex, mode 0640,
+group `socket_gid` when set) beside the socket: the file is per socket, so gateways sharing a directory never share
+or overwrite a trust file (`sea-forge.sock` publishes `sea-forge.ledger-trust.json`). Each `authority_request` answer then carries
 `proof: {entry, checkpoint, inclusion, mmr}`: the committed envelope's ledger entry, a fresh signed checkpoint, the
 inclusion proof to its MMR peak, and the MMR state that hashes to the checkpoint root. Refusals carry no proof. When absent, the answer has no `proof` and says
 `"proof_unavailable": "ledger_signing_not_configured"`, which a verifying client refuses. A config reload does not
