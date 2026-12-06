@@ -462,8 +462,9 @@ fn attach_proof(
 pub const LEDGER_TRUST_SUFFIX: &str = ".ledger-trust.json";
 
 /// The public half of the ledger signing key is published per socket, so two gateways sharing a directory never
-/// overwrite each other's trust: `<socket file stem>.ledger-trust.json` beside the socket
-/// (`sea-forge.sock` -> `sea-forge.ledger-trust.json`).
+/// overwrite each other's trust: `<socket file name>.ledger-trust.json` beside the socket
+/// (`sea-forge.sock` -> `sea-forge.sock.ledger-trust.json`). The whole file name is used, so sockets that share a
+/// stem (`gateway.sock`, `gateway.ipc`) never collide.
 pub fn ledger_trust_path(
     socket_path: &Path,
 ) -> Result<PathBuf, sea_forge_core::errors::ForgeError> {
@@ -471,11 +472,11 @@ pub fn ledger_trust_path(
     let dir = socket_path
         .parent()
         .ok_or_else(|| ForgeError::Input("socket path has no directory".into()))?;
-    let stem = socket_path
-        .file_stem()
+    let name = socket_path
+        .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| ForgeError::Input("socket path has no file name".into()))?;
-    Ok(dir.join(format!("{stem}{LEDGER_TRUST_SUFFIX}")))
+    Ok(dir.join(format!("{name}{LEDGER_TRUST_SUFFIX}")))
 }
 
 /// Load or create the configured ledger signing key and publish the socket's trust file atomically beside it
@@ -841,6 +842,17 @@ mod tests {
     use sea_forge_authority::cep::CepAuthorityError;
 
     // Receipt behaviour is tested against the real ledger in `receipt_tests` below.
+
+    #[test]
+    fn sockets_with_one_stem_get_different_trust_paths() {
+        let a = ledger_trust_path(Path::new("/run/x/gateway.sock")).unwrap();
+        let b = ledger_trust_path(Path::new("/run/x/gateway.ipc")).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(
+            a,
+            Path::new("/run/x/gateway.sock.ledger-trust.json").to_path_buf()
+        );
+    }
 
     #[test]
     fn receipt_errors_never_echo_stored_or_upstream_text() {

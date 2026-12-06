@@ -410,31 +410,36 @@ fn a_request_whose_envelope_would_be_refused_leaves_no_decision_behind() {
     );
 }
 
-#[test]
-fn replay_seals_the_binding_hash_used_at_evaluation() {
-    let with_binding = format!(
+fn bound_bundle_yaml() -> String {
+    format!(
         "version: \"0.1\"\nallow_degraded: true\nidentity_bindings:\n  - principal: cognate-service\n    actor_type: service\n    role: service\nrules:\n{}",
         rule("allow-actions", "cognate_action", "")
-    );
+    )
+}
+
+fn service<'a>(
+    engine: &'a PolicyAuthorityEngine,
+    bundle: &'a AuthorityPolicyBundle,
+    worlds: &'a WorldRegistry,
+    root: &'a std::path::Path,
+) -> CepAuthorityService<'a> {
+    CepAuthorityService {
+        engine,
+        bundle,
+        worlds,
+        root,
+        approval_ttl: time::Duration::hours(24),
+        criteria: Default::default(),
+    }
+}
+
+#[test]
+fn replay_seals_the_binding_hash_used_at_evaluation() {
+    let with_binding = bound_bundle_yaml();
     let (worlds, world) = world_registry();
     let bound: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&with_binding).unwrap();
     let engine = PolicyAuthorityEngine::new(bound.clone()).unwrap();
     let root = tempfile::tempdir().unwrap();
-    fn service<'a>(
-        engine: &'a PolicyAuthorityEngine,
-        bundle: &'a AuthorityPolicyBundle,
-        worlds: &'a WorldRegistry,
-        root: &'a std::path::Path,
-    ) -> CepAuthorityService<'a> {
-        CepAuthorityService {
-            engine,
-            bundle,
-            worlds,
-            root,
-            approval_ttl: time::Duration::hours(24),
-            criteria: Default::default(),
-        }
-    }
     let req = request(&world, "op-binding", "action", "run.start", "agent.echo");
     let first = service(&engine, &bound, &worlds, root.path())
         .decide(&req, &caller())
@@ -454,4 +459,48 @@ fn replay_seals_the_binding_hash_used_at_evaluation() {
         .unwrap();
     assert_eq!(ext(&again), ext(&first));
     assert_eq!(first.envelope, again.envelope);
+}
+
+#[test]
+fn recovery_seals_the_binding_hash_used_at_evaluation() {
+    let (worlds, world) = world_registry();
+    let bound: AuthorityPolicyBundle =
+        sea_forge_core::yaml::from_str(&bound_bundle_yaml()).unwrap();
+    let engine = PolicyAuthorityEngine::new(bound.clone()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let req = request(&world, "op-recover", "action", "run.start", "agent.echo");
+
+    // The decision commits under the bound bundle, then the envelope append fails.
+    sea_forge_authority::cep::test_seam::fail_next_envelope_append();
+    assert!(service(&engine, &bound, &worlds, root.path())
+        .decide(&req, &caller())
+        .is_err());
+
+    // The retry runs against a bundle without the binding and still seals the evaluated hash.
+    let unbound = bundle(&rule("allow-actions", "cognate_action", ""));
+    let unbound_engine = PolicyAuthorityEngine::new(unbound.clone()).unwrap();
+    let recovered = service(&unbound_engine, &unbound, &worlds, root.path())
+        .decide(&req, &caller())
+        .unwrap();
+    let hash =
+        &recovered.envelope["extensions"]["godspeed.authority_decision"]["identity_binding_hash"];
+    assert!(
+        hash.is_string(),
+        "the recovered envelope keeps the bound hash"
+    );
+
+    // The bound evaluation of a fresh operation yields the same hash for the same actor.
+    let other = tempfile::tempdir().unwrap();
+    let reference = service(&engine, &bound, &worlds, other.path())
+        .decide(&req, &caller())
+        .unwrap();
+    assert_eq!(
+        hash,
+        &reference.envelope["extensions"]["godspeed.authority_decision"]["identity_binding_hash"]
+    );
+    // Re-delivery returns the sealed envelope.
+    let again = service(&unbound_engine, &unbound, &worlds, root.path())
+        .decide(&req, &caller())
+        .unwrap();
+    assert_eq!(again.envelope, recovered.envelope);
 }

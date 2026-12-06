@@ -897,6 +897,16 @@ pub mod test_seam {
 
     thread_local! {
         static FAIL_NEXT_ENVELOPE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_CLEAR: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Make the next hold-clear write after an approval-use commit on this thread fail once.
+    pub fn fail_next_hold_clear() {
+        FAIL_NEXT_CLEAR.with(|f| f.set(true));
+    }
+
+    pub(super) fn take_clear_failure() -> bool {
+        FAIL_NEXT_CLEAR.with(|f| f.replace(false))
     }
 
     /// Make the next envelope append on this thread fail once.
@@ -1679,8 +1689,51 @@ impl CepAuthorityService<'_> {
         note.lineage
             .push(standing.original_request_envelope_id.clone());
         let committed = committed_ref(entry);
-        let out = decision_envelope(envelope, request, &stored, committed.entry_ulid(), &note)?;
-        Ok(Some(self.seal_envelope(ledger, out, stored, committed)?))
+        Ok(Some(self.complete_approval_use(
+            ledger,
+            envelope,
+            request,
+            stored,
+            committed,
+            &note,
+            approval_id,
+        )?))
+    }
+
+    /// Everything that follows the committed approval-use decision, each step idempotent so the first delivery
+    /// and a recovery retry run the same code: the owner's approval of a hold clear is the clear (#170), then the
+    /// envelope is sealed.
+    #[allow(clippy::too_many_arguments)]
+    fn complete_approval_use(
+        &self,
+        ledger: &LedgerStream,
+        envelope: &Value,
+        request: &ParsedRequest,
+        decision: AuthorityDecision,
+        committed: CommittedRecordRef,
+        note: &ApprovalNote,
+        approval_id: &str,
+    ) -> Result<CepDecision, CepAuthorityError> {
+        if let Some(held) = request
+            .clears_hold
+            .as_deref()
+            .filter(|_| request.operation_type == HOLD_CLEAR)
+        {
+            #[cfg(any(test, feature = "test-seams"))]
+            if test_seam::take_clear_failure() {
+                return Err(CepAuthorityError::Internal(
+                    "injected hold clear failure".into(),
+                ));
+            }
+            crate::decision_holds::append_clear(
+                self.root,
+                held,
+                &request.operation_id,
+                approval_id,
+            )?;
+        }
+        let out = decision_envelope(envelope, request, &decision, committed.entry_ulid(), note)?;
+        self.seal_envelope(ledger, out, decision, committed)
     }
 
     /// Commit the built envelope as `authority_decision_envelope`, once per decision entry (D1 of #190). A
@@ -1882,27 +1935,15 @@ impl CepAuthorityService<'_> {
                         CepAuthorityError::Approval(format!("{approval_id} was already used"))
                     })?;
                 note.consumed = true;
-                // The owner's approval of a clear is the clear (#170); it is spent exactly once.
-                if let Some(held) = request
-                    .clears_hold
-                    .as_deref()
-                    .filter(|_| request.operation_type == HOLD_CLEAR)
-                {
-                    crate::decision_holds::append_clear(
-                        self.root,
-                        held,
-                        &request.operation_id,
-                        approval_id,
-                    )?;
-                }
-                let out = decision_envelope(
+                return self.complete_approval_use(
+                    &ledger,
                     envelope,
                     &request,
-                    &decision,
-                    committed.entry_ulid(),
+                    decision,
+                    committed,
                     &note,
-                )?;
-                return self.seal_envelope(&ledger, out, decision, committed);
+                    approval_id,
+                );
             }
         }
 

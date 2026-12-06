@@ -42,8 +42,8 @@ lowercase hex with no prefix. `sha256_domain(domain, bytes)` = SHA-256 over
 ## Trust
 
 `trust.public_key` is the lowercase hex of the 32-byte Ed25519 public key (`{key_id, algorithm, public_key}`). The
-gateway publishes it per socket as `<socket file stem>.ledger-trust.json` beside the socket
-(`sea-forge.sock` -> `sea-forge.ledger-trust.json`). **The verifying key MUST be independently authenticated**:
+gateway publishes it per socket as `<socket file name>.ledger-trust.json` beside the socket
+(`sea-forge.sock` -> `sea-forge.sock.ledger-trust.json`). **The verifying key MUST be independently authenticated**:
 pin it from that trust file (obtained out of band from the response, e.g. read from the gateway host or its
 provisioning) and never take it from a response. A key that arrives with the data it vouches for proves nothing.
 

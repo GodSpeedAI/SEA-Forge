@@ -819,3 +819,68 @@ fn clearing_a_hold_is_owner_class_and_takes_effect_on_approval() {
         Verdict::Allow
     );
 }
+
+#[test]
+fn a_failed_hold_clear_after_the_approval_use_is_completed_by_a_retry() {
+    let c = cell();
+    automatic(&c, "op-auto", "proof-h5");
+    settled_packet_with(
+        &c,
+        "proof-h5rb",
+        &["ci_green"],
+        "op-rb",
+        &OpenExtra {
+            reverts: Some(("op-auto", "rollback_check_failed")),
+            clears_hold: None,
+        },
+    );
+    assert_eq!(held(&c), vec!["test_addition"]);
+    let clear = |op: &str, extra: Value| {
+        let mut x = json!({"clears_hold": "test_addition"});
+        for (k, v) in extra.as_object().unwrap() {
+            x[k] = v.clone();
+        }
+        request(&c, op, "decision_class_hold_clear", x)
+    };
+    assert_eq!(
+        decide(&c, OPEN, &clear("op-clear", json!({})))
+            .decision
+            .verdict,
+        Verdict::Escalate
+    );
+    let owner = Actor {
+        actor_id: "op-alice".into(),
+        role: ActorRole::Operator,
+    };
+    with(&c, OPEN, |s| {
+        s.resolve_approval("apr-op-clear", true, &owner)
+    })
+    .unwrap();
+    let retry = clear(
+        "op-clear2",
+        json!({"approval_id": "apr-op-clear", "lineage": ["env-authority_request-op-clear"]}),
+    );
+
+    // The approval-use decision commits, then the clear write fails: the hold still stands.
+    sea_forge_authority::cep::test_seam::fail_next_hold_clear();
+    assert!(with(&c, OPEN, |s| s.decide(&retry, &svc())).is_err());
+    assert_eq!(held(&c), vec!["test_addition"]);
+
+    // The retry completes the clear without consuming the approval again.
+    let d = decide(&c, OPEN, &retry);
+    assert_eq!(d.decision.verdict, Verdict::Allow);
+    assert!(held(&c).is_empty(), "the retry cleared the hold");
+    let ledger = sea_forge_ledger::LedgerStream::open(
+        c.root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "sea-forge-cep-authority",
+    )
+    .unwrap();
+    let uses = ledger
+        .read_entries()
+        .unwrap()
+        .iter()
+        .filter(|e| e.idempotency_key.as_deref() == Some("cep-approval-use:apr-op-clear"))
+        .count();
+    assert_eq!(uses, 1, "the approval was consumed exactly once");
+}

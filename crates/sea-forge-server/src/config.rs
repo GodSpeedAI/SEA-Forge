@@ -128,7 +128,7 @@ impl Default for SupervisorConfig {
 }
 
 /// The gateway's ledger signing key (#190 D5). When set, `authority_request` answers with an inclusion proof
-/// under a checkpoint signed by this key, and the gateway publishes the public half as `<socket file stem>.ledger-trust.json`
+/// under a checkpoint signed by this key, and the gateway publishes the public half as `<socket file name>.ledger-trust.json`
 /// beside the socket. Absent, decisions carry no proof (`proof_unavailable`) and a verifying client refuses them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

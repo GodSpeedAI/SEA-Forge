@@ -1790,7 +1790,7 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
         .socket_path
         .parent()
         .unwrap()
-        .join("sea-forge.ledger-trust.json");
+        .join("sea-forge.sock.ledger-trust.json");
     assert_eq!(
         std::fs::metadata(&trust_path).unwrap().permissions().mode() & 0o777,
         0o640
