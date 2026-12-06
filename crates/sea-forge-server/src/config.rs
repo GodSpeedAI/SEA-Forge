@@ -889,20 +889,29 @@ mod tests {
 
     #[test]
     fn ledger_signing_is_validated_and_refuses_unknown_keys() {
-        let ok = load_yaml("ledger_signing:\n  key_dir: /var/lib/k\n  key_id: gw-1\n").unwrap();
+        // An absolute path on every platform (`/k` is not absolute on Windows).
+        let abs = std::env::temp_dir().join("k");
+        let abs = abs.to_str().unwrap();
+        let ok = load_yaml(&format!(
+            "ledger_signing:\n  key_dir: '{abs}'\n  key_id: gw-1\n"
+        ))
+        .unwrap();
         assert_eq!(ok.ledger_signing.unwrap().key_id, "gw-1");
         for (yaml, needle) in [
             (
-                "ledger_signing:\n  key_dir: rel\n  key_id: gw\n",
+                "ledger_signing:\n  key_dir: rel\n  key_id: gw\n".to_owned(),
                 "absolute",
             ),
-            ("ledger_signing:\n  key_dir: /k\n  key_id: ../x\n", "key_id"),
             (
-                "ledger_signing:\n  key_dir: /k\n  key_id: gw\n  extra: 1\n",
+                format!("ledger_signing:\n  key_dir: '{abs}'\n  key_id: ../x\n"),
+                "key_id",
+            ),
+            (
+                format!("ledger_signing:\n  key_dir: '{abs}'\n  key_id: gw\n  extra: 1\n"),
                 "extra",
             ),
         ] {
-            let error = load_yaml(yaml).unwrap_err();
+            let error = load_yaml(&yaml).unwrap_err();
             assert!(error.contains(needle), "{error}");
         }
     }

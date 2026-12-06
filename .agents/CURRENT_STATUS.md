@@ -1,13 +1,14 @@
 # Current status
 
-**Status revision:** 477
+**Status revision:** 478
 
 **Stage:** 190 slice 1: verifiable authority decision (SEA-Forge)
 
-**Summary:** The authority decision envelope is committed as its own ledger entry (authority_decision_envelope, once per decision entry; re-delivery returns the committed payload) and carries action_request_hash and identity_binding_hash. authority_request answers with proof {entry, checkpoint, inclusion, mmr} from a fresh checkpoint signed by the gateway key; server config gains optional ledger_signing and the gateway publishes ledger-trust.json beside the socket. A golden vector and tamper tests pin the wire format for the Cognate verifier. create_checkpoint no longer underflows when no entry follows the previous checkpoint.
+**Summary:** CI on PR #191: the ledger_signing config test used /var/lib/k, which is not absolute on Windows; it now builds the path from the temp dir. The macOS admission crash test timeout is unrelated to this change (run admission path) and is rechecked by CI.
 
 **Verified:**
 
+- cargo test -p sea-forge-server --lib config::tests (remote, after the Windows path fix): 26 passed, 0 failed
 - cargo test -p sea-forge-authority (remote job 20261206-035916-ece4a3): 446 passed, 0 failed, 7 ignored
 - cargo test -p sea-forge-server --test conformance_cep_authority (remote job 20261206-040821-37638d): 32 passed, 0 failed
 - cargo test -p sea-forge-server --lib (remote job 20261206-040500-f68411): 213 passed, 0 failed
