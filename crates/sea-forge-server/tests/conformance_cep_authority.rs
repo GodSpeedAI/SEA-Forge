@@ -1744,3 +1744,122 @@ async fn historical_decisions_missing_fields_cannot_be_reclassified_into_a_recei
         );
     }
 }
+
+async fn boot_signed(key_dir: &Path) -> (tempfile::TempDir, ServerConfig) {
+    let (root, mut config) = fixture(true, POLICY);
+    config.ledger_signing = Some(sea_forge_server::config::LedgerSigningConfig {
+        key_dir: key_dir.to_path_buf(),
+        key_id: "gateway-ledger-1".into(),
+    });
+    let socket = config.socket_path.clone();
+    let run_config = config.clone();
+    tokio::spawn(async move {
+        let _ = run(run_config).await;
+    });
+    for _ in 0..500 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (root, config)
+}
+
+#[tokio::test]
+async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
+    use sea_forge_ledger::signing::{verify_signature, VerifyingKey};
+    use sea_forge_ledger::types::verify_proof;
+    use std::os::unix::fs::PermissionsExt;
+    let keys = tempfile::tempdir().unwrap();
+    let (_root, config) = boot_signed(keys.path()).await;
+    let mut c = Client::connect(&config.socket_path).await;
+    let response = c
+        .call(verb(
+            request(&world_ref(), "op-proof", "action", "run.start"),
+            "op-proof",
+        ))
+        .await;
+    assert_eq!(decision(&response), "allow", "{response}");
+    assert!(response.get("proof_unavailable").is_none(), "{response}");
+
+    let trust_path = config
+        .socket_path
+        .parent()
+        .unwrap()
+        .join("ledger-trust.json");
+    assert_eq!(
+        std::fs::metadata(&trust_path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let trust: Value = serde_json::from_slice(&std::fs::read(&trust_path).unwrap()).unwrap();
+    assert_eq!(trust["key_id"], "gateway-ledger-1");
+    assert_eq!(trust["algorithm"], "ed25519");
+    let public: [u8; 32] = hex::decode(trust["public_key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let verifying = VerifyingKey::from_bytes(&public).unwrap();
+
+    let proof = &response["proof"];
+    let entry: sea_forge_ledger::LedgerEntry =
+        serde_json::from_value(proof["entry"].clone()).unwrap();
+    let checkpoint: sea_forge_ledger::LedgerCheckpoint =
+        serde_json::from_value(proof["checkpoint"].clone()).unwrap();
+    let inclusion: sea_forge_ledger::MerkleProof =
+        serde_json::from_value(proof["inclusion"].clone()).unwrap();
+    assert_eq!(entry.record_kind, "authority_decision_envelope");
+    assert_eq!(entry.payload, response["envelope"]);
+    let mmr: sea_forge_ledger::types::MmrState =
+        serde_json::from_value(proof["mmr"].clone()).unwrap();
+    assert_eq!(
+        sea_forge_ledger::types::stream_root(&mmr).unwrap(),
+        checkpoint.mmr_root
+    );
+    assert!(mmr
+        .peaks
+        .iter()
+        .any(|peak| verify_proof(&entry.entry_hash, peak, &inclusion)));
+    let mut preimage = serde_json::to_value(&checkpoint).unwrap();
+    preimage.as_object_mut().unwrap().remove("signature");
+    preimage.as_object_mut().unwrap().remove("checkpoint_hash");
+    let bytes = sea_forge_core::canonical::canonical_json(&preimage).unwrap();
+    verify_signature(&verifying, &bytes, &checkpoint.signature).unwrap();
+
+    // A re-delivery answers with the committed envelope and a fresh proof for it.
+    let again = c
+        .call(verb(
+            request(&world_ref(), "op-proof", "action", "run.start"),
+            "op-proof",
+        ))
+        .await;
+    assert_eq!(again["envelope"], response["envelope"], "{again}");
+    assert!(again["proof"]["entry"]["entry_hash"] == proof["entry"]["entry_hash"]);
+
+    // A refusal (an unknown world is an error, not a decision) carries no proof.
+    let refused = c
+        .call(verb(
+            request("world:unknown@sha256:00", "op-nope", "action", "run.start"),
+            "op-nope",
+        ))
+        .await;
+    assert!(refused.get("error_class").is_some(), "{refused}");
+    assert!(refused.get("proof").is_none(), "{refused}");
+}
+
+#[tokio::test]
+async fn without_ledger_signing_the_answer_says_why_it_has_no_proof() {
+    let (_root, socket) = boot(true).await;
+    let mut c = Client::connect(&socket).await;
+    let response = c
+        .call(verb(
+            request(&world_ref(), "op-noproof", "action", "run.start"),
+            "op-noproof",
+        ))
+        .await;
+    assert_eq!(decision(&response), "allow", "{response}");
+    assert!(response.get("proof").is_none(), "{response}");
+    assert_eq!(
+        response["proof_unavailable"],
+        "ledger_signing_not_configured"
+    );
+}

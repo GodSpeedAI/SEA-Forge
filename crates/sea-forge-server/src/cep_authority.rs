@@ -413,16 +413,106 @@ pub fn transitions(config: &ServerConfig, root: &Path) -> Value {
 pub fn respond(config: &ServerConfig, root: &Path, envelope: &Value, caller: &Actor) -> Value {
     with_service(config, root, |service| {
         match service.decide(envelope, caller) {
-            Ok(out) => json!({
-                "ok": true,
-                "authority_profile": profile_tag(config),
-                "envelope": out.envelope,
-                "decision_id": out.decision.decision_id,
-                "ledger_entry": out.committed.entry_ulid(),
-            }),
+            Ok(out) => {
+                let mut response = json!({
+                    "ok": true,
+                    "authority_profile": profile_tag(config),
+                    "envelope": out.envelope,
+                    "decision_id": out.decision.decision_id,
+                    "ledger_entry": out.committed.entry_ulid(),
+                });
+                attach_proof(&mut response, config, service, &out);
+                response
+            }
             Err(e) => refusal(e.class(), e),
         }
     })
+}
+
+/// Add `proof` (#190 D4), or say why there is none. The decision is already committed either way; a caller
+/// that needs the proof refuses a response without it.
+fn attach_proof(
+    response: &mut Value,
+    config: &ServerConfig,
+    service: &CepAuthorityService<'_>,
+    decision: &sea_forge_authority::cep::CepDecision,
+) {
+    let Some(signing) = &config.ledger_signing else {
+        response["proof_unavailable"] = json!("ledger_signing_not_configured");
+        return;
+    };
+    let proof =
+        sea_forge_ledger::signing::load_or_create_signing_key(&signing.key_dir, &signing.key_id)
+            .map_err(|e| e.to_string())
+            .and_then(|key| {
+                service
+                    .prove_decision(decision, &key, &signing.key_id)
+                    .map_err(|e| e.to_string())
+            });
+    match proof {
+        Ok(proof) => response["proof"] = json!(proof),
+        Err(error) => {
+            tracing::error!(%error, "authority decision proof failed");
+            response["proof_unavailable"] = json!("ledger_proof_failed");
+        }
+    }
+}
+
+/// File the gateway publishes beside its socket: the public half of the ledger signing key.
+pub const LEDGER_TRUST_FILE: &str = "ledger-trust.json";
+
+/// Load or create the configured ledger signing key and publish `ledger-trust.json` atomically in the socket's
+/// directory (mode 0640, socket group when one is set). Fail closed: any error refuses startup.
+pub(crate) fn publish_ledger_trust(
+    signing: &crate::config::LedgerSigningConfig,
+    socket_path: &Path,
+    socket_gid: Option<u32>,
+) -> Result<(), sea_forge_core::errors::ForgeError> {
+    use sea_forge_core::errors::ForgeError;
+    use std::io::Write;
+    let key =
+        sea_forge_ledger::signing::load_or_create_signing_key(&signing.key_dir, &signing.key_id)?;
+    let dir = socket_path
+        .parent()
+        .ok_or_else(|| ForgeError::Input("socket path has no directory".into()))?;
+    std::fs::create_dir_all(dir).map_err(|e| ForgeError::io("create ledger trust directory", e))?;
+    let body = serde_json::to_vec_pretty(&json!({
+        "key_id": signing.key_id,
+        "algorithm": "ed25519",
+        // Lowercase hex of the 32-byte Ed25519 public key.
+        "public_key": hex::encode(key.verifying_key().to_bytes()),
+    }))
+    .map_err(|e| ForgeError::Serialization(e.to_string()))?;
+    let tmp = dir.join(format!(".{LEDGER_TRUST_FILE}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o640);
+    }
+    let mut file = options
+        .open(&tmp)
+        .map_err(|e| ForgeError::io("create ledger trust file", e))?;
+    file.write_all(&body)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| ForgeError::io("write ledger trust file", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{chown, PermissionsExt};
+        // The creation mask may have narrowed the mode; the file is meant to be 0640 exactly.
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o640))
+            .map_err(|e| ForgeError::io("chmod ledger trust file", e))?;
+        if let Some(gid) = socket_gid {
+            chown(&tmp, None, Some(gid))
+                .map_err(|e| ForgeError::io("chgrp ledger trust file", e))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = socket_gid;
+    std::fs::rename(&tmp, dir.join(LEDGER_TRUST_FILE))
+        .map_err(|e| ForgeError::io("publish ledger trust file", e))
 }
 
 /// Accept a RealityTrace-derived `evidence_packet` for an allowed operation (`authority_evidence` verb).

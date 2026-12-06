@@ -62,6 +62,7 @@ supervisor: {}                  # see §5
 gateway: null                   # absent means no delegation
 identity: {}                    # see §7
 cep_authority: {}               # see §8
+ledger_signing: null            # absent means no decision proof; see §8
 mcp_servers: []                 # see §9
 postgres: []                    # see §10
 workload_read_paths: []         # absolute canonical read roots for isolated workloads
@@ -177,6 +178,24 @@ cep_authority:
 ```
 
 World `name`, `base`, `entry`, and `files` are required when a world is declared. `world_ref` is derived from DomainForge identity and is not configured.
+
+### `ledger_signing`
+
+Makes `authority_request` decisions verifiable (#190). Optional top-level key; unknown keys inside it are errors.
+
+```yaml
+ledger_signing:
+  key_dir: /var/lib/sea-forge/keys   # absolute; holds <key_id>.key (Ed25519, created 0600 on first start)
+  key_id: gateway-ledger-1           # [A-Za-z0-9._-], 1..=64, not starting with '.'
+```
+
+When set, the gateway loads or creates the key at startup (any failure refuses startup) and atomically writes
+`ledger-trust.json` (`{key_id, algorithm, public_key}`, public key as lowercase hex, mode 0640, group `socket_gid`
+when set) in the socket's directory. Each `authority_request` answer then carries
+`proof: {entry, checkpoint, inclusion, mmr}`: the committed envelope's ledger entry, a fresh signed checkpoint, the
+inclusion proof to its MMR peak, and the MMR state that hashes to the checkpoint root. Refusals carry no proof. When absent, the answer has no `proof` and says
+`"proof_unavailable": "ledger_signing_not_configured"`, which a verifying client refuses. A config reload does not
+change the key. The wire vector is `crates/sea-forge-authority/tests/fixtures/authority-decision-proof-v1.json`.
 
 ---
 

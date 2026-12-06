@@ -1656,10 +1656,11 @@ impl LedgerStream {
             .map(|cp| cp.last_ordinal + 1)
             .unwrap_or(0);
         let last_ordinal = last.as_ref().map(|e| e.append_ordinal).unwrap_or(0);
-        let entry_count = if last.is_some() {
-            last_ordinal - first_ordinal + 1
-        } else {
-            0
+        // No entry since the previous checkpoint (a re-checkpoint of an unchanged ledger): an empty range, not an
+        // underflow.
+        let entry_count = match &last {
+            Some(_) if last_ordinal >= first_ordinal => last_ordinal - first_ordinal + 1,
+            _ => 0,
         };
 
         let mut checkpoint = LedgerCheckpoint {

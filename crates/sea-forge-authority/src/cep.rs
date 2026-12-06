@@ -42,13 +42,20 @@ use sea_forge_core::types::{
     SettlementDeclarationRequest, Verdict,
 };
 use sea_forge_domainforge::WorldRegistry;
-use sea_forge_ledger::{CommittedRecordRef, LedgerEntry, LedgerStream};
+use sea_forge_ledger::signing::SigningKey;
+use sea_forge_ledger::types::MmrState;
+use sea_forge_ledger::{
+    CommittedRecordRef, LedgerCheckpoint, LedgerEntry, LedgerStream, MerkleProof,
+};
 use serde_json::{json, Value};
 use std::fmt;
 use std::path::Path;
 use time::Duration;
 
 pub const REQUEST_PROFILE: &str = "godspeed.authority_request";
+/// Record kind and idempotency-key prefix of the committed decision envelope (#190).
+pub const ENVELOPE_KIND: &str = "authority_decision_envelope";
+const ENVELOPE_KEY: &str = "authority_decision_envelope:";
 pub const DECISION_PROFILE: &str = "godspeed.authority_decision";
 pub const PROFILE_VERSION: &str = "1.0.0";
 pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
@@ -860,10 +867,29 @@ fn parse_condition_receipts(
 
 #[derive(Debug)]
 pub struct CepDecision {
+    /// The committed `authority_decision_envelope` payload (read back from the ledger on re-delivery).
     pub envelope: Value,
     pub decision: AuthorityDecision,
+    /// The `authority_decision` entry.
     pub committed: CommittedRecordRef,
+    /// The `authority_decision_envelope` entry that authenticates `envelope`.
+    pub envelope_committed: CommittedRecordRef,
 }
+
+/// What lets a verifier check a decision envelope without trusting the transport (#190 D3/D4): the envelope's
+/// ledger entry, a fresh signed checkpoint, and the MMR inclusion of that entry under the checkpoint root.
+/// `inclusion` reaches the MMR peak containing the entry (the ledger's `prove_entry`); `mmr` is the MMR state
+/// whose `stream_root` is `checkpoint.mmr_root`, so the peak is bound to the signed root.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DecisionProof {
+    pub entry: LedgerEntry,
+    pub checkpoint: LedgerCheckpoint,
+    pub inclusion: MerkleProof,
+    pub mmr: MmrState,
+}
+
+/// An append between the checkpoint and the proof moves the MMR under the proof; the pair is rebuilt.
+const PROOF_ATTEMPTS: usize = 4;
 
 pub struct CepAuthorityService<'a> {
     pub engine: &'a PolicyAuthorityEngine,
@@ -1521,6 +1547,7 @@ impl CepAuthorityService<'_> {
         ledger: &LedgerStream,
         envelope: &Value,
         request: &ParsedRequest,
+        caller: &Actor,
     ) -> Result<Option<CepDecision>, CepAuthorityError> {
         let key = escalation_key(&request.operation_id);
         let entries = ledger.read_entries()?;
@@ -1546,12 +1573,111 @@ impl CepAuthorityService<'_> {
             ));
         }
         let committed = committed_ref(entry);
-        let out = decision_envelope(envelope, request, &stored, &committed, &note)?;
-        Ok(Some(CepDecision {
-            envelope: out,
-            decision: stored,
+        let out = decision_envelope(
+            envelope,
+            request,
+            &stored,
+            &committed,
+            &note,
+            self.identity_binding_hash(caller).as_deref(),
+        )?;
+        Ok(Some(self.seal_envelope(ledger, out, stored, committed)?))
+    }
+
+    /// Checkpoint the ledger with `key` and prove the decision's envelope entry against that checkpoint.
+    /// Uses only the ledger's own locked operations (`create_checkpoint`, `prove_entry`), so it adds no lock
+    /// order. A concurrent append between the calls moves the MMR, which the root comparison detects; the set
+    /// is then rebuilt rather than returned inconsistent.
+    pub fn prove_decision(
+        &self,
+        decision: &CepDecision,
+        key: &SigningKey,
+        key_id: &str,
+    ) -> Result<DecisionProof, CepAuthorityError> {
+        let ledger = self.ledger()?;
+        let ulid = decision.envelope_committed.entry_ulid();
+        let entry = ledger
+            .read_entries()?
+            .into_iter()
+            .find(|e| e.entry_ulid == ulid)
+            .ok_or_else(|| CepAuthorityError::Internal("decision envelope entry missing".into()))?;
+        for _ in 0..PROOF_ATTEMPTS {
+            let checkpoint = ledger.create_checkpoint(key, key_id)?;
+            let inclusion = ledger.prove_entry(ulid)?;
+            let mmr = ledger.load_mmr()?;
+            // The proof reaches one peak; the peak must be in the MMR state that hashes to the signed root.
+            let bound = mmr.root()? == checkpoint.mmr_root
+                && mmr.peaks.iter().any(|peak| {
+                    sea_forge_ledger::types::verify_proof(&entry.entry_hash, peak, &inclusion)
+                });
+            if bound {
+                return Ok(DecisionProof {
+                    entry,
+                    checkpoint,
+                    inclusion,
+                    mmr,
+                });
+            }
+        }
+        Err(CepAuthorityError::Internal(
+            "ledger_integrity_error: inclusion proof does not match a fresh checkpoint".into(),
+        ))
+    }
+
+    /// The verified identity binding the policy bundle resolves for `caller`, as the engine saw it.
+    fn identity_binding_hash(&self, caller: &Actor) -> Option<String> {
+        self.bundle
+            .resolve_identity(&caller.actor_id, caller.role.clone())
+            .identity_binding_hash
+    }
+
+    /// Commit the built envelope as `authority_decision_envelope`, once per decision entry (D1 of #190). A
+    /// re-delivery returns the committed payload, never the rebuilt one (its `created_at` differs), so the
+    /// envelope a caller holds is always the one the ledger authenticates.
+    fn seal_envelope(
+        &self,
+        ledger: &LedgerStream,
+        built: Value,
+        decision: AuthorityDecision,
+        committed: CommittedRecordRef,
+    ) -> Result<CepDecision, CepAuthorityError> {
+        let key = format!("{ENVELOPE_KEY}{}", committed.entry_ulid());
+        let find = || -> Result<Option<LedgerEntry>, CepAuthorityError> {
+            Ok(ledger.read_entries()?.into_iter().find(|e| {
+                e.record_kind == ENVELOPE_KIND && e.idempotency_key.as_deref() == Some(key.as_str())
+            }))
+        };
+        let entry = match find()? {
+            Some(entry) => entry,
+            None => {
+                let subjects = vec![
+                    built["extensions"]["godspeed.authority_decision"]["operation_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    committed.entry_ulid().to_string(),
+                ];
+                match ledger.commit_typed_once(ENVELOPE_KIND, key.clone(), subjects, &built, vec![])
+                {
+                    Ok(done) => {
+                        return Ok(CepDecision {
+                            envelope: built,
+                            decision,
+                            committed,
+                            envelope_committed: done,
+                        })
+                    }
+                    // A concurrent delivery won the race with a different `created_at`: use its record.
+                    Err(error) => find()?.ok_or(error)?,
+                }
+            }
+        };
+        Ok(CepDecision {
+            envelope: entry.payload.clone(),
+            decision,
             committed,
-        }))
+            envelope_committed: entry.committed_ref(),
+        })
     }
 
     /// Decide one request as the verified `caller`. The decision is committed
@@ -1567,7 +1693,7 @@ impl CepAuthorityService<'_> {
         self.check_lineage_worlds(&request)?;
         let ledger = self.ledger()?;
         if request.approval_ref.is_none() {
-            if let Some(replay) = self.replay_decision(&ledger, envelope, &request)? {
+            if let Some(replay) = self.replay_decision(&ledger, envelope, &request, caller)? {
                 return Ok(replay);
             }
         }
@@ -1695,12 +1821,15 @@ impl CepAuthorityService<'_> {
                         approval_id,
                     )?;
                 }
-                let out = decision_envelope(envelope, &request, &decision, &committed, &note)?;
-                return Ok(CepDecision {
-                    envelope: out,
-                    decision,
-                    committed,
-                });
+                let out = decision_envelope(
+                    envelope,
+                    &request,
+                    &decision,
+                    &committed,
+                    &note,
+                    self.identity_binding_hash(caller).as_deref(),
+                )?;
+                return self.seal_envelope(&ledger, out, decision, committed);
             }
         }
 
@@ -1719,12 +1848,15 @@ impl CepAuthorityService<'_> {
             &decision,
             vec![],
         )?;
-        let out = decision_envelope(envelope, &request, &decision, &committed, &note)?;
-        Ok(CepDecision {
-            envelope: out,
-            decision,
-            committed,
-        })
+        let out = decision_envelope(
+            envelope,
+            &request,
+            &decision,
+            &committed,
+            &note,
+            self.identity_binding_hash(caller).as_deref(),
+        )?;
+        self.seal_envelope(&ledger, out, decision, committed)
     }
 
     /// Resolve an escalation as the verified `resolver`. The requester can never resolve their own request:
@@ -4862,6 +4994,7 @@ fn decision_envelope(
     decision: &AuthorityDecision,
     committed: &CommittedRecordRef,
     note: &ApprovalNote,
+    identity_binding_hash: Option<&str>,
 ) -> Result<Value, CepAuthorityError> {
     let now = sea_forge_core::timefmt::to_rfc3339_secs_z(sea_forge_core::timefmt::now());
     let disposition = cep_disposition(decision);
@@ -4875,6 +5008,16 @@ fn decision_envelope(
         "policy_bundle_hash".into(),
         json!(decision.determinism.policy_bundle_hash),
     );
+    // Hash of the canonical request envelope this decision answers (the ledger's `hash_canonical`), so a
+    // verifier can bind the decision to the request it sent.
+    ext.insert(
+        "action_request_hash".into(),
+        json!(sea_forge_ledger::types::hash_canonical(request_envelope)
+            .map_err(|e| CepAuthorityError::Internal(format!("request envelope hash: {e}")))?),
+    );
+    // The verified identity binding the policy engine resolved for the caller. JSON null, never omitted,
+    // when the policy bundle carries no binding for that actor: absence is then an explicit fact.
+    ext.insert("identity_binding_hash".into(), json!(identity_binding_hash));
     if let Some(approval_id) = &note.approval_id {
         ext.insert("approval_id".into(), json!(approval_id));
         if let Some(expires) = &note.issued_expires_at {

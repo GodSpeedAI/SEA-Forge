@@ -482,6 +482,8 @@ impl ServerState {
         // socket out from under its own connections and in-flight runs.
         next.root = self.root.clone();
         next.socket_path = self.config().socket_path.clone();
+        // The published `ledger-trust.json` names the startup key; a reload cannot swap the signer under it.
+        next.ledger_signing = self.config().ledger_signing.clone();
         // F30: the Windows server pipe's DACL admits the SIDs it was built with
         // at startup and cannot be rebuilt live. A reload that changes that set
         // would half-apply the identity bindings, so it is refused instead. The
@@ -1799,6 +1801,10 @@ async fn run_inner(
     #[cfg(unix)]
     validate_socket_directory_not_shared(&socket_path)?;
     let _socket_lock = lock_socket_path(&socket_path)?;
+    // #190 D5: load or create the ledger signing key and publish its public half beside the socket.
+    if let Some(signing) = &config.ledger_signing {
+        cep_authority::publish_ledger_trust(signing, &socket_path, socket_gid)?;
+    }
     // The case-advance supervisor is opt-in (D-3): capture the startup
     // snapshot before `config` moves into the state. A config reload does
     // not spawn, stop, resize, or re-attribute a running supervisor — that
