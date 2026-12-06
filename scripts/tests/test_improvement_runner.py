@@ -248,6 +248,20 @@ class ScoreReport(Base):
         return sha, self.invoke("score", "--contract", "c-1",
                                 "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
 
+    def test_report_with_unknown_usage_says_unknown_not_zero(self):
+        rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
+        sha = self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
+        self.observe(sha, "base"); self.observe(sha, "cand")
+        lines = pathlib.Path(os.path.join(self.evid, "observations.jsonl")).read_text().splitlines()
+        first = json.loads(lines[0]); first["tokens"] = None
+        pathlib.Path(os.path.join(self.evid, "observations.jsonl")).write_text("\n".join([json.dumps(first)] + lines[1:]) + "\n")
+        self.invoke("score", "--contract", "c-1", "--evidence-dir", self.evid, "--baseline", "base", "--candidate", "cand")
+        code, _, _ = self.invoke("report", "--contract", "c-1", "--evidence-dir", self.evid)
+        self.assertEqual(code, 0)
+        rep = json.loads(pathlib.Path(os.path.join(self.evid, "report.json")).read_text())
+        self.assertIsNone(rep["totals"]["tokens"])
+        self.assertEqual(rep["totals"]["unknown_usage_runs"], 1)
+
     def test_identical_arms_supported_with_mcnemar_and_report(self):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
         sha = self.write_contract(rule, self.tasks_dir, ("tasks.md", "regression.md"))
@@ -512,7 +526,7 @@ class ArmCeilingAndUsage(GitTasks):
         (code, _, _), _ = self.start("--arm-max-tokens", "150100", "--max-tokens", "1000", STUB_TOKENS=100)
         # cap 1000: runs allowed while spent + 1000 <= 150100 -> all 4 fit; nothing stops.
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "run-config.json")).read_text())["arm_max_tokens"], 150100)
+        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "run-config.json")).read_text())["arm_max_tokens"], {"base": 150100})
 
     def test_arm_ceiling_stops_mid_arm_and_is_not_raised(self):
         (code, _, _), _ = self.start("--arm-max-tokens", "2150", "--max-tokens", "2000", STUB_TOKENS=100)
@@ -521,7 +535,7 @@ class ArmCeilingAndUsage(GitTasks):
         out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
         self.assertEqual(out["basis"], "arm_token_ceiling")
         self.assertEqual(len(self.lines()), 2)
-        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "run-config.json")).read_text())["arm_max_tokens"], 2150)
+        self.assertEqual(json.loads(pathlib.Path(os.path.join(self.evid, "run-config.json")).read_text())["arm_max_tokens"], {"base": 2150})
 
     def test_arm_ceiling_off_by_default(self):
         (code, _, _), _ = self.start()
@@ -547,6 +561,88 @@ class ArmCeilingAndUsage(GitTasks):
         self.agent = bad
         (code, _, _), _ = self.start()
         self.assertEqual(json.loads(self.lines()[0])["status"], "usage_unknown")
+
+    def one_run_args(self, agent):
+        class A:
+            config_paths = pr.DEFAULT_CONFIG_PATHS
+            agent_cmd, model, max_seconds, max_tokens, test_cmd = agent, "m", 30, 150_000, "true"
+        return A
+
+    def test_stale_usage_file_from_an_earlier_attempt_is_not_reused(self):
+        repo = os.path.join(self.tmp.name, "r3")
+        os.makedirs(repo)
+        sh(repo, "git", "init", "-q", "-b", "main")
+        put(repo, "a.txt", "a")
+        sh(repo, "git", "add", "."); sh(repo, "git", "commit", "-qm", "one")
+        head = sh(repo, "git", "rev-parse", "HEAD")
+        noop = os.path.join(self.tmp.name, "noop")
+        put(self.tmp.name, "noop", "#!/bin/sh\nexit 0\n")
+        os.chmod(noop, 0o755)
+        scratch = os.path.join(self.tmp.name, "sc3")
+        os.makedirs(scratch)
+        put(scratch, "usage-pilot-T1-1.json", '{"tokens": 5}')
+        task = {"task_id": "T1", "parent": head, "commit": head, "test_files": "", "package": "."}
+        rec = pr.one_run(self.one_run_args(noop), repo, scratch, task, "pilot", head, 1, "do it")
+        self.assertEqual(rec["status"], "usage_unknown")
+        self.assertIsNone(rec["tokens"])
+
+    def test_parent_settings_do_not_leak_into_an_arm_without_them(self):
+        repo = os.path.join(self.tmp.name, "r4")
+        os.makedirs(os.path.join(repo, ".claude"))
+        sh(repo, "git", "init", "-q", "-b", "main")
+        put(os.path.join(repo, ".claude"), "settings.json", '{"permissions": {"deny": ["LEAK"]}}')
+        put(repo, "a.txt", "a")
+        sh(repo, "git", "add", "-f", "."); sh(repo, "git", "commit", "-qm", "one")
+        parent = sh(repo, "git", "rev-parse", "HEAD")
+        sh(repo, "git", "rm", "-q", "-r", ".claude"); sh(repo, "git", "commit", "-qm", "two")
+        arm = sh(repo, "git", "rev-parse", "HEAD")
+        seen = os.path.join(self.tmp.name, "seen4.txt")
+        probe = os.path.join(self.tmp.name, "probe4")
+        put(self.tmp.name, "probe4", "#!/bin/sh\ncat .claude/settings.json >> \"$SEEN\" 2>/dev/null; echo ok >> \"$SEEN\"\n"
+            "echo '{\"tokens\": 1}' > \"$IMPROVEMENT_USAGE_FILE\"\n")
+        os.chmod(probe, 0o755)
+        os.environ["SEEN"] = seen
+        scratch = os.path.join(self.tmp.name, "sc4")
+        os.makedirs(scratch)
+        task = {"task_id": "T1", "parent": parent, "commit": arm, "test_files": "", "package": "."}
+        pr.one_run(self.one_run_args(probe), repo, scratch, task, "base", arm, 1, "do it")
+        self.assertNotIn("LEAK", pathlib.Path(seen).read_text())
+
+    def test_resume_without_the_flag_cannot_drop_a_started_arms_ceiling(self):
+        (code, _, _), args = self.start("--arm-max-tokens", "2150", "--max-tokens", "2000", STUB_TOKENS=100)
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        self.assertEqual(len(self.lines()), 2)
+        os.remove(os.path.join(self.evid, "outcome.json"))  # an interrupted run has no outcome
+        resumed = args[:-4] + ["--max-tokens", "2000"]
+        code, _, _ = self.invoke(*resumed)
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        self.assertEqual(len(self.lines()), 2)  # nothing ran
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
+        self.assertEqual(out["basis"], "arm_ceiling_changed")
+
+    def test_resume_with_a_different_ceiling_is_refused_for_a_started_arm(self):
+        (code, _, _), args = self.start("--arm-max-tokens", "2150", "--max-tokens", "2000", STUB_TOKENS=100)
+        os.remove(os.path.join(self.evid, "outcome.json"))
+        code, _, _ = self.invoke(*args[:-4], "--arm-max-tokens", "9000", "--max-tokens", "2000")
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        self.assertEqual(len(self.lines()), 2)
+
+    def test_an_unstarted_arm_may_take_a_new_ceiling(self):
+        (code, _, _), args = self.start("--arm-max-tokens", "149999", STUB_TOKENS=100)  # stops before run 1
+        self.assertFalse(os.path.exists(os.path.join(self.evid, "observations.jsonl")))
+        os.remove(os.path.join(self.evid, "outcome.json"))
+        code, _, _ = self.invoke(*args[:-2])  # drop the flag: no run has started, so allowed
+        self.assertEqual(code, 0)
+
+    def test_stopped_run_totals_mark_unknown_usage(self):
+        noop = os.path.join(self.tmp.name, "noop")
+        put(self.tmp.name, "noop", "#!/bin/sh\nexit 0\n")
+        os.chmod(noop, 0o755)
+        self.agent = noop
+        self.start()
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
+        self.assertIsNone(out["tokens_total"])
+        self.assertEqual(out["unknown_usage_runs"], 1)
 
     def test_default_config_paths_include_claude_settings(self):
         self.assertIn(".claude/settings.json", pr.DEFAULT_CONFIG_PATHS)
@@ -598,14 +694,32 @@ class ClaudeWrapper(Base):
              "ARGS_OUT": os.path.join(self.tmp.name, "args.txt"), **env}
         return subprocess.run(["bash", self.WRAPPER], cwd=self.tmp.name, env=e, capture_output=True, text=True)
 
+    # Top-level usage excludes sub-agent calls (here cache creation 300); modelUsage includes them.
     FAKE = ('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_OUT"\n'
             'echo \'{"type":"result","usage":{"input_tokens":10,"output_tokens":20,'
-            '"cache_creation_input_tokens":300,"cache_read_input_tokens":4000}}\'\n')
+            '"cache_creation_input_tokens":300,"cache_read_input_tokens":4000},'
+            '"modelUsage":{"m-1":{"inputTokens":10,"outputTokens":20,"cacheCreationInputTokens":300,'
+            '"cacheReadInputTokens":4000},"sub-1":{"inputTokens":1,"outputTokens":2,'
+            '"cacheCreationInputTokens":3,"cacheReadInputTokens":50}}}\'\n')
 
-    def test_counts_cache_creation_but_records_cache_reads_separately(self):
+    def test_counts_every_model_including_subagents(self):
         p = self.run_wrapper(self.FAKE)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(pathlib.Path(self.usage).read_text()), {"tokens": 330, "cache_read_tokens": 4000})
+        self.assertEqual(json.loads(pathlib.Path(self.usage).read_text()),
+                         {"tokens": 336, "cache_read_tokens": 4050})
+
+    def test_missing_or_empty_model_usage_writes_nothing_even_with_usage(self):
+        for extra in ('', ',"modelUsage":{}'):
+            body = ('{"type":"result","usage":{"input_tokens":10,"output_tokens":20,'
+                    '"cache_creation_input_tokens":300}' + extra + '}')
+            p = self.run_wrapper("#!/bin/sh\ncat <<'EOF'\n" + body + "\nEOF\n")
+            self.assertFalse(os.path.exists(self.usage), extra)
+            self.assertNotEqual(p.returncode, 0)
+    def test_stale_usage_file_is_removed_when_claude_fails(self):
+        self.usage = os.path.join(self.tmp.name, "usage.json")
+        put(self.tmp.name, "usage.json", '{"tokens": 1}')
+        self.run_wrapper("#!/bin/sh\necho garbage; exit 1\n")
+        self.assertFalse(os.path.exists(self.usage))
 
     def test_default_permission_mode_is_auto_not_bypass(self):
         self.run_wrapper(self.FAKE)

@@ -302,24 +302,37 @@ def majority(repeats):
     return repeats // 2 + 1
 
 
+def token_sum(obs):
+    """(total, unknown_runs). The total is None when any run's usage is unknown: never a partial sum."""
+    toks = [o.get("tokens") for o in obs]
+    unknown = sum(1 for t in toks if t is None)
+    return (None if unknown else sum(toks)), unknown
+
+
 def total_tokens(obs, contract_sha):
-    return sum(o.get("tokens") or 0 for o in obs if o["contract_sha256"] == contract_sha)
+    return token_sum([o for o in obs if o["contract_sha256"] == contract_sha])[0]
 
 
 def arm_tokens(obs, contract_sha, arm):
-    return sum(o.get("tokens") or 0 for o in obs if o["contract_sha256"] == contract_sha and o["arm"] == arm)
+    return token_sum([o for o in obs if o["contract_sha256"] == contract_sha and o["arm"] == arm])[0]
 
 
 def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
     """Fresh worktree at the task's parent with the arm's configuration; agent; then the oracle."""
     tests = [t for t in task["test_files"].split(";") if t]
     with Worktree(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
-        for p in a.config_paths:
-            shutil.rmtree(os.path.join(wt, p), ignore_errors=True)
+        for p in a.config_paths:  # the parent's copy, file or directory, must not reach the arm
+            target = os.path.join(wt, p)
+            if os.path.islink(target) or os.path.isfile(target):
+                os.remove(target)
+            else:
+                shutil.rmtree(target, ignore_errors=True)
             if git(repo, "cat-file", "-e", f"{commit}:{p}", check=False).returncode == 0:
                 tar = subprocess.run(["git", "-C", repo, "archive", commit, "--", p], capture_output=True)
                 subprocess.run(["tar", "-x", "-C", wt], input=tar.stdout, capture_output=True)
         usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
+        if os.path.lexists(usage):
+            os.remove(usage)  # an earlier attempt's usage must never be read as this one's
         ifile = os.path.join(scratch, f"instruction-{arm}-{task['task_id']}-{repeat}.txt")
         pathlib.Path(ifile).write_text(instruction)
         env = {**os.environ, "IMPROVEMENT_INSTRUCTION_FILE": ifile, "IMPROVEMENT_USAGE_FILE": usage,
@@ -352,8 +365,10 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
 
 
 def stop_run(store, contract_sha, stop, obs):
+    mine = [o for o in obs if o["contract_sha256"] == contract_sha]
+    tokens, unknown = token_sum(mine)
     rec = {"outcome": rules.UNRESOLVED, "basis": stop.basis, "detail": stop.detail,
-           "tokens_total": total_tokens(obs, contract_sha),
+           "tokens_total": tokens, "unknown_usage_runs": unknown,
            "seconds_total": round(sum(o.get("seconds", 0) for o in obs
                                       if o["contract_sha256"] == contract_sha), 3),
            "recorded_at": utc_now()}
@@ -383,18 +398,34 @@ def cmd_run(a):
         return stop_run(store, contract_sha, s, store.observations())
     config = {"model": a.model, "agent_cmd": a.agent_cmd, "test_cmd": a.test_cmd,
               "repeats": a.repeats, "arms": dict(arms), "contract_sha256": contract_sha,
-              "max_tokens": a.max_tokens, "max_seconds": a.max_seconds,
-              "arm_max_tokens": a.arm_max_tokens}
+              "max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
     pinned = store.read_json("run-config.json")
     if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats")} != \
             {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats")}:
         print("refusing: model, agent command, test command and repeats are pinned for the run",
               file=sys.stderr)
         return 2
-    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": {**(pinned or {}).get("arms", {}), **dict(arms)}})
+    # An arm that has started keeps its saved commit and ceiling; only an unstarted arm may change them.
+    obs = store.observations()
+    started = {o["arm"] for o in obs if o["contract_sha256"] == contract_sha}
+    saved_arms = dict((pinned or {}).get("arms", {}))
+    saved_caps = dict((pinned or {}).get("arm_max_tokens") or {}) if isinstance((pinned or {}).get("arm_max_tokens"), dict) else {}
+    try:
+        for arm, commit in arms:
+            if arm not in started:
+                continue
+            if saved_arms.get(arm, commit) != commit:
+                raise Stop("arm_commit_changed", arm=arm, saved=saved_arms[arm], given=commit)
+            if saved_caps.get(arm, 0) != a.arm_max_tokens:
+                raise Stop("arm_ceiling_changed", arm=arm, saved=saved_caps.get(arm, 0), given=a.arm_max_tokens)
+    except Stop as s:
+        return stop_run(store, contract_sha, s, obs)
+    for arm, commit in arms:
+        if arm not in started:
+            saved_arms[arm], saved_caps[arm] = commit, a.arm_max_tokens
+    store.write_json("run-config.json", {**(pinned or {}), **config, "arms": saved_arms, "arm_max_tokens": saved_caps})
     margin = (claim_params(show, "paired_noninferiority") or {"margin": 0.05, "level": 0.90})
     scratch = a.scratch or tempfile.mkdtemp(prefix="improvement-run-")
-    obs = store.observations()
     done = {o["key"] for o in obs}
     try:
         for arm, commit in arms:
@@ -408,6 +439,8 @@ def cmd_run(a):
                     key = obs_key(contract_sha, arm, task["task_id"], repeat)
                     if key in done:
                         continue
+                    if total_tokens(obs, contract_sha) is None:  # unknown spend: no ceiling can be checked
+                        raise Stop("usage_unknown", task=task["task_id"], arm=arm)
                     if a.experiment_max_tokens and total_tokens(obs, contract_sha) >= a.experiment_max_tokens:
                         raise Stop("experiment_token_ceiling")
                     # Never start a run that could take the arm past its ceiling; never raise it mid-arm.
@@ -600,7 +633,7 @@ def cmd_report(a):
         "agent_cmd": config.get("agent_cmd"), "repeats": config.get("repeats"),
         "results": per_run, "rule_outputs": scores["claims"],
         "outcome_stop": store.read_json("outcome.json"),
-        "totals": {"tokens": sum(o.get("tokens", 0) for o in obs),
+        "totals": {"tokens": token_sum(obs)[0], "unknown_usage_runs": token_sum(obs)[1],
                    "seconds": round(sum(o.get("seconds", 0) for o in obs), 3)},
         "runner_version": VERSION, "verifier_sha256": verifier_sha256(),
     }
