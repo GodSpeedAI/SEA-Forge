@@ -7,9 +7,9 @@ import pathlib
 import os
 import stat
 import subprocess
-import shutil
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -262,6 +262,7 @@ class ScoreReport(Base):
         rep = json.loads(pathlib.Path(os.path.join(self.evid, "report.json")).read_text())
         self.assertIsNone(rep["totals"]["tokens"])
         self.assertEqual(rep["totals"]["unknown_usage_runs"], 1)
+        self.assertEqual(rep["totals"]["overshoot_tokens_by_arm"], {"base": 0, "cand": 0})
 
     def test_identical_arms_supported_with_mcnemar_and_report(self):
         rule = {"rule": "paired_noninferiority", "margin": 0.05, "level": 0.9}
@@ -650,6 +651,66 @@ class ArmCeilingAndUsage(GitTasks):
         os.remove(os.path.join(self.evid, "outcome.json"))
         code, _, _ = self.invoke(*args[:-2])  # drop the flag: no run has started, so allowed
         self.assertEqual(code, 0)
+
+    def make_git(self, name, build):
+        repo = os.path.join(self.tmp.name, name)
+        os.makedirs(repo)
+        sh(repo, "git", "init", "-q", "-b", "main")
+        build(repo)
+        sh(repo, "git", "add", "-f", "."); sh(repo, "git", "commit", "-qm", "one")
+        return repo, sh(repo, "git", "rev-parse", "HEAD")
+
+    def test_timeout_ends_the_whole_agent_process_tree(self):
+        repo, head = self.make_git("r5", lambda r: put(r, "a.txt", "a"))
+        pidf = os.path.join(self.tmp.name, "child.pid")
+        slow = os.path.join(self.tmp.name, "slow")
+        put(self.tmp.name, "slow", f"#!/bin/sh\nsleep 300 &\necho $! > {pidf}\nsleep 300\n")
+        os.chmod(slow, 0o755)
+        scratch = os.path.join(self.tmp.name, "sc5")
+        os.makedirs(scratch)
+        A = self.one_run_args(slow)
+        A.max_seconds = 1
+        task = {"task_id": "T1", "parent": head, "commit": head, "test_files": "", "package": "."}
+        rec = pr.one_run(A, repo, scratch, task, "base", head, 1, "do it")
+        self.assertEqual(rec["status"], "time_ceiling")
+        pid = int(pathlib.Path(pidf).read_text())
+        for _ in range(50):
+            try:
+                state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                break
+            if state == "Z":
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, 9)
+            self.fail("the agent's background child survived the timeout")
+
+    def test_a_symlinked_config_path_is_refused_and_its_target_untouched(self):
+        outside = os.path.join(self.tmp.name, "outside")
+        os.makedirs(outside)
+        put(outside, "settings.json", "KEEP")
+        def build(r):
+            put(r, "a.txt", "a")
+            os.symlink(outside, os.path.join(r, ".claude"))
+        repo, head = self.make_git("r6", build)
+        noop = os.path.join(self.tmp.name, "noop")
+        put(self.tmp.name, "noop", "#!/bin/sh\nexit 0\n")
+        os.chmod(noop, 0o755)
+        scratch = os.path.join(self.tmp.name, "sc6")
+        os.makedirs(scratch)
+        task = {"task_id": "T1", "parent": head, "commit": head, "test_files": "", "package": "."}
+        with self.assertRaises(pr.Stop) as cm:
+            pr.one_run(self.one_run_args(noop), repo, scratch, task, "base", head, 1, "do it")
+        self.assertEqual(cm.exception.basis, "config_path_symlink")
+        self.assertEqual(pathlib.Path(outside, "settings.json").read_text(), "KEEP")
+
+    def test_overshoot_is_recorded_per_run_and_per_arm(self):
+        (code, _, _), _ = self.start(STUB_TOKENS=200_000)
+        self.assertEqual(code, pr.EXIT_STOPPED)
+        self.assertEqual(json.loads(self.lines()[0])["overshoot_tokens"], 50_000)
+        out = json.loads(pathlib.Path(os.path.join(self.evid, "outcome.json")).read_text())
+        self.assertEqual(out["overshoot_tokens_by_arm"], {"base": 50_000})
 
     def test_stopped_run_totals_mark_unknown_usage(self):
         noop = os.path.join(self.tmp.name, "noop")

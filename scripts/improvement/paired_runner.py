@@ -16,6 +16,7 @@ import json
 import pathlib
 import os
 import re
+import signal
 import shlex
 import shutil
 import subprocess
@@ -317,10 +318,49 @@ def arm_tokens(obs, contract_sha, arm):
     return token_sum([o for o in obs if o["contract_sha256"] == contract_sha and o["arm"] == arm])[0]
 
 
+def check_config_path(wt, p):
+    """Refuse a config path that is, or sits under, a symlink or leaves the worktree: a symlinked
+    config path would let the removal or the copy reach outside the run's own worktree."""
+    root = os.path.realpath(wt)
+    cur = wt
+    for part in pathlib.PurePosixPath(p).parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            raise Stop("config_path_symlink", path=p, at=os.path.relpath(cur, wt))
+    real = os.path.realpath(os.path.join(wt, p))
+    if real != root and not real.startswith(root + os.sep):
+        raise Stop("config_path_outside_worktree", path=p)
+
+
+def run_agent(cmd, wt, env, instruction, timeout):
+    """Run the agent in its own process group; a timeout ends the whole tree. True if it timed out."""
+    proc = subprocess.Popen(cmd, cwd=wt, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    timed_out = False
+    try:
+        proc.communicate(instruction.encode(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=3)
+        except (subprocess.TimeoutExpired, ProcessLookupError):
+            pass
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # whatever the agent left running in its group
+        except ProcessLookupError:
+            pass
+        proc.wait()
+    return timed_out
+
+
 def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
     """Fresh worktree at the task's parent with the arm's configuration; agent; then the oracle."""
     tests = [t for t in task["test_files"].split(";") if t]
     with Worktree(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
+        for p in a.config_paths:
+            check_config_path(wt, p)
         for p in a.config_paths:  # the parent's copy, file or directory, must not reach the arm
             target = os.path.join(wt, p)
             if os.path.islink(target) or os.path.isfile(target):
@@ -339,10 +379,7 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
                "IMPROVEMENT_MODEL": a.model, "IMPROVEMENT_WORKTREE": wt}
         cmd = shlex.split(a.agent_cmd.replace("{model}", a.model))
         status, t0 = "ok", time.monotonic()
-        try:
-            subprocess.run(cmd, cwd=wt, env=env, input=instruction.encode(), capture_output=True,
-                           timeout=a.max_seconds)
-        except subprocess.TimeoutExpired:
+        if run_agent(cmd, wt, env, instruction, a.max_seconds):
             status = "time_ceiling"
         seconds = time.monotonic() - t0
         tokens = None  # unknown is not zero: a missing or unparsable usage file fails closed
@@ -360,8 +397,18 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
             apply_commit_files(repo, wt, task["commit"], tests)
             passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds, tests)
             digest = sha256_bytes(log)
-        return {"pass": passed, "tokens": tokens, "seconds": round(seconds, 3),
+        # The CLI cannot stop a run at the cap, so a run may spend past it; record by how much.
+        overshoot = max(0, tokens - a.max_tokens) if tokens is not None else None
+        return {"pass": passed, "tokens": tokens, "overshoot_tokens": overshoot, "seconds": round(seconds, 3),
                 "oracle_log_sha256": digest, "status": status}
+
+
+def overshoot_by_arm(obs):
+    """Tokens each arm spent past the per-run cap, summed over its runs (unknown runs add nothing)."""
+    out = {}
+    for o in obs:
+        out[o["arm"]] = out.get(o["arm"], 0) + (o.get("overshoot_tokens") or 0)
+    return out
 
 
 def stop_run(store, contract_sha, stop, obs):
@@ -369,6 +416,7 @@ def stop_run(store, contract_sha, stop, obs):
     tokens, unknown = token_sum(mine)
     rec = {"outcome": rules.UNRESOLVED, "basis": stop.basis, "detail": stop.detail,
            "tokens_total": tokens, "unknown_usage_runs": unknown,
+           "overshoot_tokens_by_arm": overshoot_by_arm(mine),
            "seconds_total": round(sum(o.get("seconds", 0) for o in obs
                                       if o["contract_sha256"] == contract_sha), 3),
            "recorded_at": utc_now()}
@@ -448,7 +496,9 @@ def cmd_run(a):
                         raise Stop("usage_unknown", task=task["task_id"], arm=arm)
                     if a.experiment_max_tokens and total_tokens(obs, contract_sha) >= a.experiment_max_tokens:
                         raise Stop("experiment_token_ceiling")
-                    # Never start a run that could take the arm past its ceiling; never raise it mid-arm.
+                    # Checked before each run only: the CLI cannot enforce --max-tokens mid-run, so a run may
+                    # overshoot it. An arm can therefore pass its ceiling by at most that one run's overshoot
+                    # (the run is recorded token_ceiling and the experiment stops); it is in overshoot_tokens.
                     if a.arm_max_tokens and arm_tokens(obs, contract_sha, arm) + a.max_tokens > a.arm_max_tokens:
                         raise Stop("arm_token_ceiling", arm=arm, ceiling=a.arm_max_tokens)
                     contract.verify(contract_sha)  # a contract changed mid-run stops the runner
@@ -491,7 +541,11 @@ def cmd_pilot(a):
     runs = []
     for task in picked:
         msg = git(repo, "log", "-1", "--format=%B", task["commit"]).stdout
-        rec = one_run(a, repo, scratch, task, "pilot", base_commit, 1, msg)
+        try:
+            rec = one_run(a, repo, scratch, task, "pilot", base_commit, 1, msg)
+        except Stop as s:
+            print(f"pilot: refused: {s.basis} {s.detail}", file=sys.stderr)
+            return 2
         capped = rec["status"] in ("token_ceiling", "time_ceiling")
         counted = a.max_tokens if capped else rec["tokens"]
         runs.append({"task_id": task["task_id"], "commit": task["commit"], "status": rec["status"],
@@ -639,6 +693,7 @@ def cmd_report(a):
         "results": per_run, "rule_outputs": scores["claims"],
         "outcome_stop": store.read_json("outcome.json"),
         "totals": {"tokens": token_sum(obs)[0], "unknown_usage_runs": token_sum(obs)[1],
+                   "overshoot_tokens_by_arm": overshoot_by_arm(obs),
                    "seconds": round(sum(o.get("seconds", 0) for o in obs), 3)},
         "runner_version": VERSION, "verifier_sha256": verifier_sha256(),
     }
