@@ -10,9 +10,9 @@ repository.workspace = true
 description = "SEA Forge authority fabric: policy, identity, and governance verdicts."
 
 [dependencies]
-sea-forge-core = { path = "../sea-forge-core", version = "0.6.0" }
-sea-forge-ledger = { path = "../sea-forge-ledger", version = "0.6.0" }
-sea-forge-domainforge = { path = "../sea-forge-domainforge", version = "0.6.0" }
+sea-forge-core = { path = "../sea-forge-core", version = "0.7.0" }
+sea-forge-ledger = { path = "../sea-forge-ledger", version = "0.7.0" }
+sea-forge-domainforge = { path = "../sea-forge-domainforge", version = "0.7.0" }
 time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -33,4 +33,4 @@ test-seams = []
 sea-forge-authority = { path = ".", features = ["contract-test-overrides", "test-seams"] }
 tempfile = "3"
 # Tests only: the race test drives the real SWE_SEED command transport.
-sea-forge-settlement = { path = "../sea-forge-settlement", version = "0.6.0" }
+sea-forge-settlement = { path = "../sea-forge-settlement", version = "0.7.0" }
