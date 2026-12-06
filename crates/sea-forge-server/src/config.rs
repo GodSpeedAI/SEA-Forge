@@ -127,6 +127,40 @@ impl Default for SupervisorConfig {
     }
 }
 
+/// The gateway's ledger signing key (#190 D5). When set, `authority_request` answers with an inclusion proof
+/// under a checkpoint signed by this key, and the gateway publishes the public half as `<socket file name>.ledger-trust.json`
+/// beside the socket. Absent, decisions carry no proof (`proof_unavailable`) and a verifying client refuses them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerSigningConfig {
+    /// Absolute directory holding `<key_id>.key` (created mode 0600 on first start).
+    pub key_dir: PathBuf,
+    /// File-name-safe identifier recorded in every checkpoint (`[A-Za-z0-9._-]`, not starting with `.`).
+    pub key_id: String,
+}
+
+impl LedgerSigningConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !self.key_dir.is_absolute() {
+            return Err("ledger_signing.key_dir must be an absolute path".into());
+        }
+        let ok = !self.key_id.is_empty()
+            && self.key_id.len() <= 64
+            && !self.key_id.starts_with('.')
+            && self
+                .key_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if !ok {
+            return Err(
+                "ledger_signing.key_id must be 1..=64 characters of [A-Za-z0-9._-] and not start with '.'"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// One semantic world this cell can bind CEP authority requests to (migration
 /// Stage 6). `base` is a directory relative to the cell root; `entry` and
 /// `files` are paths relative to `base` and are the world's *logical* URIs,
@@ -328,6 +362,9 @@ pub struct ServerConfig {
     /// The CEP authority loop for Cognate (migration Stage 6). Off unless enabled.
     #[serde(default)]
     pub cep_authority: CepAuthorityConfig,
+    /// The ledger signing key for verifiable authority decisions (#190). Absent: no proof is issued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_signing: Option<LedgerSigningConfig>,
     /// Upstream MCP servers offered to `isolated` ACP agents only, always
     /// through the per-workload broker socket (ADR-011 decision 7). Empty by
     /// default: agents get no MCP servers.
@@ -434,6 +471,7 @@ impl Default for ServerConfig {
             gateway: None,
             // Disabled by default: no CEP authority loop until an operator opts in.
             cep_authority: CepAuthorityConfig::default(),
+            ledger_signing: None,
             mcp_servers: Vec::new(),
             postgres: Vec::new(),
             workload_read_paths: Vec::new(),
@@ -497,6 +535,9 @@ impl ServerConfig {
             return Err("authority_profile rootless_dev cannot be combined with socket_gid".into());
         }
         self.validate_cep_worlds()?;
+        if let Some(signing) = &self.ledger_signing {
+            signing.validate()?;
+        }
         if let Some(rt) = &self.cep_authority.realitytrace {
             for (name, path) in [
                 ("bin", &rt.bin),
@@ -845,6 +886,35 @@ mod authority_profile_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ledger_signing_is_validated_and_refuses_unknown_keys() {
+        // An absolute path on every platform (`/k` is not absolute on Windows).
+        let abs = std::env::temp_dir().join("k");
+        let abs = abs.to_str().unwrap();
+        let ok = load_yaml(&format!(
+            "ledger_signing:\n  key_dir: '{abs}'\n  key_id: gw-1\n"
+        ))
+        .unwrap();
+        assert_eq!(ok.ledger_signing.unwrap().key_id, "gw-1");
+        for (yaml, needle) in [
+            (
+                "ledger_signing:\n  key_dir: rel\n  key_id: gw\n".to_owned(),
+                "absolute",
+            ),
+            (
+                format!("ledger_signing:\n  key_dir: '{abs}'\n  key_id: ../x\n"),
+                "key_id",
+            ),
+            (
+                format!("ledger_signing:\n  key_dir: '{abs}'\n  key_id: gw\n  extra: 1\n"),
+                "extra",
+            ),
+        ] {
+            let error = load_yaml(&yaml).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+    }
 
     #[test]
     fn load_rejects_invalid_agent_endpoint_with_asserted_status() {
