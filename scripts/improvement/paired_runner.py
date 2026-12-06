@@ -345,12 +345,12 @@ def run_agent(cmd, wt, env, instruction, timeout):
             os.killpg(proc.pid, signal.SIGTERM)
             proc.wait(timeout=3)
         except (subprocess.TimeoutExpired, ProcessLookupError):
-            pass
+            pass  # still running after SIGTERM, or the group already exited; the SIGKILL in finally ends it
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)  # whatever the agent left running in its group
         except ProcessLookupError:
-            pass
+            pass  # the group has already exited; nothing is left to kill
         proc.wait()
     return timed_out
 
