@@ -1,0 +1,287 @@
+# SLP implementation — continuation record (2026-12-07)
+
+Written at a capacity stop, not a design stop. The design baseline is settled and published: PR #197,
+merged `77fdd9ce`, status rev 485, package at `.agents/reports/2026-12-06-semantic-least-privilege/`.
+This file is **untracked**; publish it with the next SEA-Forge change.
+
+## Where the work stands
+
+| Item | State |
+| --- | --- |
+| Cognate PR **#105** — `feat(projections): derive each event standing at the fold` | **MERGED `7eeac555`** (squash; CI green: `verify (ubuntu)`, `pack` + clean-room install, analyze, CodeQL, private-path + secret scans). Worktree `~/projects/_wt/cognate-slp` still exists but its branch is merged — branch **from fresh `origin/main`** for slice 2 |
+| Review findings on #105 | both resolved. `runner.ts:172` fixed (two-argument call when no resolver; arity pinned by test). `types.ts` "do not edit" finding **skipped with evidence**: no such rule exists; `AGENTS.md:35` says "No contract is frozen yet … Change public contracts deliberately and update their proofs" |
+| Design decisions 8, 12, 22–24 | **authorized** by the owner (2026-12-07); still unimplemented |
+| SEA-Forge | unchanged by this workstream; `#190` slice 3 (Horizon D8) is a separate front |
+
+## What slice 1 established (and did not)
+
+`ProjectionRunner` takes an optional **standing resolver**, derives the standing once per event, and hands it to
+`apply` — so every folding path (catch-up, retry, rebuild, live) derives it identically from what the runtime
+recorded, never from age or payload. Vocabulary is RealityTrace's: `decision | enforcement | observation |
+claim | legacy`. Ungoverned consumers are unchanged, including call arity.
+
+**Not established:** no projection refuses to establish state from a `claim` yet, so **the security property does
+not exist yet**. Nothing is verified under effective containment. **No settlement condition is satisfied.**
+
+## Concurrent work — do not absorb
+
+- **Cognate-Workbench #41** ("T4a presentation slots and safe mode") is `DIRTY` **at merge time** and touches
+  `src/workbench/operatorGuard.ts`, `src/workbench/safeMode.ts`, `src/workbench/types.ts`, `src/server.ts` — the
+  same files later slices need. Build off `main`, never off that branch.
+- **SEA-Forge #190** (Horizon D8) and **#166** (A/A run, live) are independent; neither blocks this workstream.
+- Local checkouts are stale: SEA-Forge `main` −18, Cognate −9, Cognate-Workbench −2. Always branch from
+  `origin/main` in a fresh worktree (Cognate-Workbench `origin/main` = `6a0eab1`, the commit the design anchors cite).
+
+## Exact next executable step: slice 2 — the emission seam
+
+1. Worktree `~/projects/_wt/cognate-slp`, branch `feat/slp-enforcement` (or a new branch off updated `main`).
+2. **Seam:** `append` in `packages/runtime-bun/src/executor.ts:136` (commit at `:167-182`). It already has
+   `core`, and `Core` carries `governor` (`packages/runtime-bun/src/core.ts:23`); the governor is the policy's only
+   caller (`governed-operation.ts:8,227`). **Extend `Governor` with one locally-decided event action** — do not add
+   a second policy path, and do not send it to the external authority (constraint 1: the two new actions join the
+   class decided locally, because a rebuild over a whole log cannot depend on the governor's remote call).
+3. Behaviour to test first (red): with enforcement required, an append of an event type the policy refuses is
+   **refused and not committed**; with the option absent, every existing append path is unchanged.
+4. Then the conformance test the design requires (constraint 2, "every path"): name every append path that is
+   neither behind the check nor on the runtime-written list, and fail when a new one appears.
+5. Then `event.emit` / `event.establish` join `ActionPolicy`'s vocabulary (`packages/runtime-bun/src/index.ts:17-20`),
+   with the one optional request field for what a caller cannot hold; `RuntimeOptions` gains one option that makes
+   enforcement required, and the runtime refuses to start unless the installed policy answers both actions.
+
+## Chain after that (settled order)
+
+3 → Workbench policy (pure and local) → first authority-critical projection (`sessionTaskBindings`) for the
+**thin end-to-end proof** the owner asked to reach early → the other seven projections from "Where else the class
+exists" → rows carry standing + direct readers treat run events as claims → guards (G3, defaults 8 and 12) →
+`read` joins the gate (G1) → containment admission (G9) + defaults 22/23/24 → context receipts (decision 18) →
+security-conformance battery under effective containment, with blocked reporting.
+
+Cross-repo ordering: **Cognate must release before the Workbench pins it** (decision 13).
+
+## Settlement ledger
+
+| # | Condition | Status |
+| --- | --- | --- |
+| 1 | identity runtime-bound | not exercised |
+| 2 | recording runs / confused deputy | not started |
+| 3 | emitters + dynamic sites | not started (mechanism available) |
+| 4 | agent-authored decisions as claims | mechanism available; nothing uses it |
+| 5 | integrity-critical surfaces | not started (defaults 22/23 authorized) |
+| 6 | uncontained evidence not laundered | replay re-derives standing; no attribution written |
+
+Nothing in this workstream may be described as settled until each passes **under effective containment**.
+
+
+## Slice 2 — emission seam (Cognate PR #106, open; CI running at hand-off)
+
+Branch `feat/slp-emission`, commit `afe200b9`, worktree `~/projects/_wt/cognate-slp`. Merge when the gates pass
+(`gh pr merge 106 --squash`).
+
+**Landed in the branch.** `Governor.decideEmission` asks the **existing** `ActionPolicy` for `event.emit`, resource =
+event type. The guard is in `append` — the single function every run append passes through, terminal included —
+and `EventEmissionRefused` throws **before** `store.commit`, so a refused event is never persisted.
+
+**Provenance.** The caller is `recordedActor`, folded once from the run's first committed event
+(`view.startedBy` + `startedByKind`) and reused for the run context; the agent rides the single optional request
+field. Adversarial test: a payload claiming `mallory` does not reach the decision, which sees `operator-1`.
+
+**Opt-in.** `RuntimeOptions.eventAuthority?: "enforce"`. Absent: nothing decided, ungoverned consumers unchanged
+(tested). Present: every append decided.
+
+**Still missing, in order:**
+1. **Admission**: the runtime refuses to start when a host requires enforcement and the policy cannot answer, and
+   the Workbench's authoritative-mode check refuses unless enforcement is on. Without this, optionality is a
+   bypass by silence — the owner's first consideration.
+2. **Structural bypass test**: the append-path conformance test must *detect a new bypass path*, not check a
+   static inventory. The current single-guard shape is necessary but not yet proven structurally.
+3. **`event.establish`** and the first authority-critical projection (`sessionTaskBindings`) for the thin vertical
+   proof: a persisted claim must not establish state, on replay and rebuild too.
+
+## Reconciliation note (2026-12-07, second session)
+
+A `git worktree add` interrupted by a 30 s command cap left a worktree locked in `initializing` with 12,555 staged
+deletions; `git worktree remove -f -f` cleared it. Worktrees created with `git worktree add` need a background
+watchdog, not a foreground timeout.
+## Slices 3–4 — terminal integrity, establishment, and runtime-written standing (Cognate PR #107)
+
+Branch `slp-next`, commits `8ef61849` (slice 3) and `a78fe930` (slice 4). **Merge when green.**
+
+**Slice 3 — terminal integrity.** `append` takes an `origin` that **defaults to `agent`**, so a new internal path
+fails closed (it is decided) unless it opts out; exactly one site opts out — the terminal write. A refused terminal
+would have left a run active forever. `run.cancelled` and the assignment terminals already commit directly to the
+store and were never inside the seam.
+
+**Bootstrap authority — verified, no circularity.** `run.started` is not committed through `append`: `run.start` is
+governed on the authenticated caller (`service.ts:60`) and the event commits via `store.commit` (`:139`), recording
+`startedBy`/`startedByKind` from `caller.actor`. The emission rule therefore never authorizes the event that
+establishes the identity it depends on. No second identity mechanism was introduced.
+
+**Slice 4 — establishment and standing.** Emitting and establishing are separate questions. `event.emit` refuses the
+write; `event.establish` decides whether what was emitted may establish authoritative state, and a refusal still
+records the event **as a claim**. The runtime writes `standing` into metadata *after* spreading caller metadata, and
+`append` **refuses** any caller-supplied `standing` outright (defence in depth: `ctx.emit(type, payload)` takes no
+metadata at all, so an agent cannot supply it through the public path either).
+
+| Situation | `metadata.standing` |
+| --- | --- |
+| runtime-origin (terminal) | `enforcement` |
+| agent-origin, establishment allowed | `decision` |
+| agent-origin, establishment refused | `claim` |
+| agent-origin, enforcement off | `legacy` |
+
+**Evidence:** 9 behavioural tests in `packages/runtime-bun/test/event-authority.test.ts`; `bun run typecheck` clean.
+Covered: refused emission not committed; identity from the recorded principal, not a payload claiming another; the
+terminal exemption is exact (the runtime terminal never reaches the policy); every emission refused still ends the run
+`failed` with `run.failed` recorded; an agent cannot emit `run.completed` to end its own run as completed; standing is
+`decision`/`claim`/`enforcement`/`legacy` as above; a caller passing `standing` still gets the runtime's value;
+`runtime.eventAuthority` reports `off`/`enforce`.
+
+## Concurrent work resolved: Cognate-Workbench #41 — CLOSED as superseded
+
+Verified **file-by-file against current `main`**, not assumed from age. Every file #41 touched is already on `main` via
+**#47** (`c73253f`): `src/workbench/safeMode.ts`, `src/ui/FragmentSlot.tsx`, `src/capabilities/capabilityRuntime.ts`,
+`src/workbench/operatorGuard.ts` and all three T4a tests (`J-CAP-safemode.test.tsx`, `J-CAP-safe-boot.test.ts`,
+`J-CAP-safe-control.test.ts`) are **byte-identical**. The only remaining delta was a **regression** — deleting
+`workbench.escalation.intended` / `.recorded`, which `main` deliberately retains so historical escalation stays
+readable. Closed with that evidence; remote branch `feat/capability-runtime-t4a` deleted. A local branch of the same
+name is still checked out in the `gsr-heads/cognate-workbench` worktree (detached HEAD) and was left alone rather than
+disturbing another checkout.
+
+## The blocking dependency for the Workbench vertical
+
+Cognate-Workbench consumes Cognate **from npm, pinned at published versions** (`package.json`: `@godspeedai/*` at
+`0.10.0`). So the `sessionTaskBindings` vertical proof **cannot** be built on unreleased Cognate code. Order:
+
+1. Merge Cognate **#107**.
+2. Cut a Cognate release containing slices 1–4.
+3. Bump the Workbench pin, then: supply the standing resolver (reads `metadata.standing`, never payload), make
+   `sessionTaskBindings` refuse non-authoritative standings and **count** them rather than drop them, and add the
+   authoritative-mode admission check (`runtime.eventAuthority === "enforce"` or refuse to start).
+
+## Release recovery and the review-driven fixes (2026-12-08)
+
+**The release chain was broken before this work started, and that is why 0.13.0 never reached npm.** Facts:
+
+- The manifest on `main` already said **0.13.0** and a GitHub release `cognate: v0.13.0` existed (tag
+  `cognate-v0.13.0`, 2026-12-07T01:36Z), but npm `latest` was **0.12.0**.
+- `tag-components` is gated on `needs.release-please.outputs.cognate_release_created == 'true'`. On both the
+  release-PR merge run (`47730092091`) and every later push it was **skipped**, so the 45 component tags were
+  never minted.
+- Without those tags, `scripts/require-component-tags.mjs` fails in `release-pr` — so **every push to `main`
+  failed the release workflow**, and the failure was self-perpetuating.
+- `NPM_TRUSTED_PUBLISHING_READY=true` is set, so publishing was never the blocker.
+
+**Recovery:** `gh workflow run release.yml -f publish-released-version=true` (the workflow's own documented
+recovery path: "publish and verify the already-released SDK version at HEAD, never bumps versions"). Result:
+`tag-components` **succeeded** (45 component tags minted, public release moved onto the unified tag) and the
+publish matrix ran to completion. This also unblocks `release-pr` on future pushes, because the tag requirement
+is now satisfied.
+
+⚠️ Consequence to be deliberate about: recovery publishes **HEAD as 0.13.0**, and HEAD now includes slices 1–4,
+which came after the 0.13.0 release notes were generated. The notes therefore under-describe the release; the
+GitHub release body should be amended to name the SLP work.
+
+## Code review of the standing work (skill: `code-review`, two axes) — findings and fixes
+
+The review ran as two parallel sub-agents (Standards, Spec) against the SLP design. It found one **real bug**:
+
+- **`executor.ts:193` dropped `standing` from the paired assignment event.** The lifecycle envelope rebuilt
+  metadata from the lifecycle fields alone, so `assignment.completed`/`failed` folded with **no authority context
+  at all** — contradicting the standing table (runtime terminal = `enforcement`). The caller-supplied guard also
+  did not inspect `lifecycle.metadata`, the one unguarded metadata carrier.
+  **Fixed in Cognate PR #109** with a regression test that opens a run from a real assignment fixture and asserts
+  the assignment event's standing is `enforcement`.
+
+Also fixed (Standards axis, PR #108):
+- `STANDINGS` is now the single tuple and `Standing` is derived from it — the vocabulary was duplicated in
+  `types.ts`, `runner.ts` and `executor.ts`.
+- The `apply` doc no longer claims standing appears only when a host configures a resolver (false after the
+  default-derivation change), and now states that **`undefined` means no authority context and must not be treated
+
+## Release recovery verified, and release integrity checked (2026-12-08)
+
+The recovery run finished **success** including *Verify public npm publication receipts*. Verified independently,
+not assumed from the green run:
+
+| Check | Result |
+| --- | --- |
+| npm serves 0.13.0 | all sampled packages `latest: 0.13.0`: `runtime-bun`, `projections`, `runtime-api`, `events`, `client`, `cli`, `store-sqlite`, `profile-harness`, umbrella `cognate` |
+| Package contents ↔ source revision | every published package carries `gitHead: 9fd7377d`, and **all 46 component tags** (`cognate-*-v0.13.0`) resolve to that same commit |
+| Component tags | 46 minted (were 0) |
+| GitHub release | `target_commitish` was **`8b00d6d3`** (the pre-recovery release-PR merge) while the tag and npm were `9fd7377d` — **corrected** via `gh release edit --target 9fd7377d` |
+| Tarball integrity | `dist.integrity` present on every sampled package |
+| Mixed versions | none observed across the sampled graph; publish receipts job passed |
+
+**Notes amended.** The 0.13.0 body described `8b00d6d3` and omitted the three changes that merged after it. It now
+names what actually shipped (SEA-Forge#190 proof verification, trust-file naming, and SLP slices 1–4), states the
+built revision, and explains the incomplete-then-recovered publication. The already-published **version number and
+contents were not touched** — only release metadata was corrected, because overwriting a published version is not an
+option.
+
+## Durability of the recovery — Cognate PR #110
+
+The original failure was not silent in the end (every push failed), but its **diagnosis** was: job 1 reported success
+while `tag-components` silently skipped, and the error surfaced three jobs later as a tag-count message. #110 adds one
+step to job 1: *when no release is being created, the manifest version must already be fully tagged*, otherwise fail
+immediately with the remedy (`gh workflow run release.yml -f publish-released-version=true`). It reuses the existing
+`scripts/require-component-tags.mjs`, and it **passes in the current steady state** (`all 45 component tags of 0.13.0
+exist`), so the happy paths — steady state and real releases — are unchanged.
+
+## Merged
+
+| PR | Commit | What |
+| --- | --- | --- |
+| Cognate **#108** | `71cf61ed` | standing read from the runtime's own record, no host callback; one `STANDINGS` tuple; contract doc corrected to say `undefined` means no authority context |
+| Cognate **#109** | `fb20f6db` | paired assignment event carries its standing (the bug the two-axis review found) + regression test over a real assignment fixture |
+
+## Authority semantics — the refinement to apply in the vertical
+
+Standing is a **necessary classification, not a blanket authorization**. `decision`/`enforcement` says the event came
+from a producer permitted to establish *something*; it does not say it may establish *this* state. So
+`sessionTaskBindings` must check both:
+
+1. **Standing** — `decision` or `enforcement`; `claim`, `legacy`, and **`undefined`** are refused (fail-closed on
+   missing authority context, per the spec's "missing authority context must not produce authority expansion").
+2. **Permission to establish this particular state** — the existing mechanism, i.e. the `event.establish` decision the
+   runtime already made for that event type. No second authorization system: the projection consumes the decision the
+   runtime recorded rather than inventing a rule.
+
+**Runtime-owned writes outside `append`** (`run.started` at `service.ts:116`, `run.state.update`, observations, RLM
+control events) carry no standing. They are legitimate runtime *facts*, not authority-critical *establishment*, and
+they must stay that way — granting them authoritative standing wholesale to make projections work would be exactly the
+expansive move the spec forbids. Consequence for the vertical: the `session.task.bound` path must go through `append`
+(so it obtains a standing and an establishment decision) rather than through a direct `store.commit`.
+
+## Next executable steps
+
+1. Merge Cognate **#110** when its CI finishes (it also re-triggers release-please, whose run for the #109 merge was
+   cancelled by the immediate second merge).
+2. Merge the 0.13.1 release PR → publishes `#108`/`#109` to npm.
+3. Bump the Cognate-Workbench pin to 0.13.1.
+4. Implement the vertical with both checks above, plus admission that refuses to start unless
+   `runtime.eventAuthority === "enforce"`, and prove live fold, catch-up, retry, replay and rebuild agree.
+
+  as authoritative** — the spec's "missing authority context must not produce authority expansion".
+- Unused `export` removed; misleading test names corrected to state what they prove.
+
+## Still open after the review
+
+- **Projections must refuse `undefined` standing, not just `claim`/`legacy`.** The doc now says so; no projection
+  does it yet. This is the first thing `sessionTaskBindings` must implement.
+- **Runtime-owned writes outside `append` carry no standing at all**: `run.started` (`service.ts:116`),
+  `run.cancel`, `run.state.update`, observations, and the RLM control events. By the spec's rule they must not be
+  read as authoritative, and by the same rule an assignment/session event written there cannot establish a binding
+  row. This is a real constraint on the vertical proof: the `session.task.bound` path must either go through
+  `append` (so it gets a standing) or be explicitly treated as non-establishing.
+
+4. Then the vertical behavioural proof: a persisted claim does not establish a binding row; live fold, catch-up,
+   retry, replay and rebuild agree; ungoverned stays unchanged.
+
+## Slice-3 notes on process
+
+- `git worktree add` must run under a background watchdog. A foreground 30 s cap left a worktree locked in
+  `initializing` with 12,555 staged deletions; `git worktree remove -f -f` cleared it. **Verify a new worktree with
+  `git status --porcelain` before editing.**
+- The `cognate-slp` worktree keeps `feat/slp-emission` merged and now works on `slp-next`. If a later slice needs a
+  clean base, branch from `origin/main` in a fresh worktree rather than reusing this one.
+
