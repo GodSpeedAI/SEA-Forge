@@ -70,3 +70,35 @@ Cross-repo ordering: **Cognate must release before the Workbench pins it** (deci
 | 6 | uncontained evidence not laundered | replay re-derives standing; no attribution written |
 
 Nothing in this workstream may be described as settled until each passes **under effective containment**.
+
+
+## Slice 2 — emission seam (Cognate PR #106, open; CI running at hand-off)
+
+Branch `feat/slp-emission`, commit `afe200b9`, worktree `~/projects/_wt/cognate-slp`. Merge when the gates pass
+(`gh pr merge 106 --squash`).
+
+**Landed in the branch.** `Governor.decideEmission` asks the **existing** `ActionPolicy` for `event.emit`, resource =
+event type. The guard is in `append` — the single function every run append passes through, terminal included —
+and `EventEmissionRefused` throws **before** `store.commit`, so a refused event is never persisted.
+
+**Provenance.** The caller is `recordedActor`, folded once from the run's first committed event
+(`view.startedBy` + `startedByKind`) and reused for the run context; the agent rides the single optional request
+field. Adversarial test: a payload claiming `mallory` does not reach the decision, which sees `operator-1`.
+
+**Opt-in.** `RuntimeOptions.eventAuthority?: "enforce"`. Absent: nothing decided, ungoverned consumers unchanged
+(tested). Present: every append decided.
+
+**Still missing, in order:**
+1. **Admission**: the runtime refuses to start when a host requires enforcement and the policy cannot answer, and
+   the Workbench's authoritative-mode check refuses unless enforcement is on. Without this, optionality is a
+   bypass by silence — the owner's first consideration.
+2. **Structural bypass test**: the append-path conformance test must *detect a new bypass path*, not check a
+   static inventory. The current single-guard shape is necessary but not yet proven structurally.
+3. **`event.establish`** and the first authority-critical projection (`sessionTaskBindings`) for the thin vertical
+   proof: a persisted claim must not establish state, on replay and rebuild too.
+
+## Reconciliation note (2026-12-07, second session)
+
+A `git worktree add` interrupted by a 30 s command cap left a worktree locked in `initializing` with 12,555 staged
+deletions; `git worktree remove -f -f` cleared it. Worktrees created with `git worktree add` need a background
+watchdog, not a foreground timeout.

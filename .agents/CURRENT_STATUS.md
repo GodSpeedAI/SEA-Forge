@@ -1,17 +1,17 @@
 # Current status
 
-**Status revision:** 486
+**Status revision:** 487
 
-**Stage:** Semantic Least Privilege: implementation slice 1 merged in Cognate; continuation published
+**Stage:** Semantic Least Privilege: slice 2 (emission seam) open as Cognate PR #106
 
-**Summary:** Implementation of the settled SLP design has begun. Slice 1 (the consumption boundary of the producer-authority invariant) is merged in Cognate as 7eeac555: ProjectionRunner takes an optional standing resolver, derives each event standing once from what the runtime recorded about its origin, and hands it to apply, so catch-up, retry, rebuild and live folding all derive it identically. The vocabulary is SEA-Forge RealityTrace own (decision, enforcement, observation, claim, legacy). Ungoverned consumers are unchanged, including call arity, which a test pins. Two review findings were resolved: the two-argument call was restored when no resolver is configured, and a finding that claimed src/types.ts is protected was skipped with evidence because AGENTS.md states no contract is frozen. This revision publishes IMPLEMENTATION-CONTINUATION.md beside the design: the merge, the evidence, the six-condition settlement ledger, the concurrent-work constraints (Cognate-Workbench #41 is DIRTY and touches the same files), and the exact next step. No settlement condition is satisfied: no projection refuses a claim yet, so the security property does not exist, and nothing is verified under effective containment.
+**Summary:** Slice 2 of the SLP implementation is open as Cognate PR #106 (feat/slp-emission, afe200b9): Governor decides event.emit through the existing ActionPolicy, the guard sits in append so every run append including the terminal is decided, and a refusal throws before store.commit, so an unauthorised event is never persisted. The caller is the principal the runtime folded from the run first committed event, reused for the run context, so a payload claiming another identity cannot reach the decision; the agent rides the single optional request field. Opt-in through one RuntimeOptions option. The continuation record carries the slice-2 detail and the three remaining steps: runtime admission, the structural bypass test, and event.establish with the sessionTaskBindings vertical proof. No settlement condition is satisfied and nothing is verified under effective containment.
 
 **Verified:**
 
-- Cognate #105 merged as 7eeac555 with CI green (verify ubuntu, pack + clean-room install, analyze, CodeQL, private-path and secret scans)
-- Cognate packages/projections: 24 tests pass across both store backends, including a rebuild that re-derives standing for every replayed event and an arity test proving an ungoverned call is unchanged
-- bun run typecheck clean in Cognate before the merge
-- reconciled against live state: Cognate origin/main 7eeac555, Cognate-Workbench origin/main 6a0eab1, the append seam still at packages/runtime-bun/src/executor.ts:136, #41 still DIRTY since 2026-11-20
+- Cognate PR #106: three behavioural tests pass (refused emission not committed and the run fails; the decision sees the recorded principal and agent whatever the payload claims; without the option nothing is decided and the run completes)
+- Cognate: bun run typecheck clean on feat/slp-emission
+- PR #198 (continuation record, rev 486) merged to SEA-Forge main
+- reconciled: execution of git worktree add must run under a background watchdog; a foreground 30s cap left a locked initializing worktree with 12555 staged deletions, cleared with git worktree remove -f -f
 
 **Limits:**
 
@@ -36,5 +36,7 @@
 - SLP implementation: no settlement condition is satisfied. The standing mechanism exists but no projection uses it, so an emitted claim can still establish state.
 - Nothing in this workstream is verified under effective containment; a passing unit test must not be read as the security property.
 - Cognate-Workbench #41 is DIRTY and touches operatorGuard.ts, safeMode.ts, types.ts and server.ts, the files later slices need. Reconcile with it, never overwrite it.
+- SLP slice 2: optionality is not yet an enforcement guarantee. Without the admission check the next slice adds, a governed host could run unenforced by silence.
+- The append-path bypass test does not exist yet, so coverage is asserted by one guard rather than proven structurally.
 
-**Next:** Slice 2 of the SLP implementation: the emission seam at executor.ts:136, extending Governor (Core.governor is the policy only caller) with one locally-decided event action; test red first that a refused append is not committed, then the structural conformance test that detects a new bypass path rather than checking a static list. Then runtime admission and sessionTaskBindings for the first vertical proof.
+**Next:** Merge Cognate PR #106 when green; then slice 3: runtime admission (refuse to start when enforcement is required and the policy cannot answer, and the Workbench authoritative-mode check refuses unless enforcement is on), the structural append-path conformance test, then event.establish through sessionTaskBindings for the vertical proof.
