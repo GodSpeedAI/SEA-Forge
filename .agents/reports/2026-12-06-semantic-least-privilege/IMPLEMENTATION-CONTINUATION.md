@@ -102,3 +102,69 @@ field. Adversarial test: a payload claiming `mallory` does not reach the decisio
 A `git worktree add` interrupted by a 30 s command cap left a worktree locked in `initializing` with 12,555 staged
 deletions; `git worktree remove -f -f` cleared it. Worktrees created with `git worktree add` need a background
 watchdog, not a foreground timeout.
+## Slices 3–4 — terminal integrity, establishment, and runtime-written standing (Cognate PR #107)
+
+Branch `slp-next`, commits `8ef61849` (slice 3) and `a78fe930` (slice 4). **Merge when green.**
+
+**Slice 3 — terminal integrity.** `append` takes an `origin` that **defaults to `agent`**, so a new internal path
+fails closed (it is decided) unless it opts out; exactly one site opts out — the terminal write. A refused terminal
+would have left a run active forever. `run.cancelled` and the assignment terminals already commit directly to the
+store and were never inside the seam.
+
+**Bootstrap authority — verified, no circularity.** `run.started` is not committed through `append`: `run.start` is
+governed on the authenticated caller (`service.ts:60`) and the event commits via `store.commit` (`:139`), recording
+`startedBy`/`startedByKind` from `caller.actor`. The emission rule therefore never authorizes the event that
+establishes the identity it depends on. No second identity mechanism was introduced.
+
+**Slice 4 — establishment and standing.** Emitting and establishing are separate questions. `event.emit` refuses the
+write; `event.establish` decides whether what was emitted may establish authoritative state, and a refusal still
+records the event **as a claim**. The runtime writes `standing` into metadata *after* spreading caller metadata, and
+`append` **refuses** any caller-supplied `standing` outright (defence in depth: `ctx.emit(type, payload)` takes no
+metadata at all, so an agent cannot supply it through the public path either).
+
+| Situation | `metadata.standing` |
+| --- | --- |
+| runtime-origin (terminal) | `enforcement` |
+| agent-origin, establishment allowed | `decision` |
+| agent-origin, establishment refused | `claim` |
+| agent-origin, enforcement off | `legacy` |
+
+**Evidence:** 9 behavioural tests in `packages/runtime-bun/test/event-authority.test.ts`; `bun run typecheck` clean.
+Covered: refused emission not committed; identity from the recorded principal, not a payload claiming another; the
+terminal exemption is exact (the runtime terminal never reaches the policy); every emission refused still ends the run
+`failed` with `run.failed` recorded; an agent cannot emit `run.completed` to end its own run as completed; standing is
+`decision`/`claim`/`enforcement`/`legacy` as above; a caller passing `standing` still gets the runtime's value;
+`runtime.eventAuthority` reports `off`/`enforce`.
+
+## Concurrent work resolved: Cognate-Workbench #41 — CLOSED as superseded
+
+Verified **file-by-file against current `main`**, not assumed from age. Every file #41 touched is already on `main` via
+**#47** (`c73253f`): `src/workbench/safeMode.ts`, `src/ui/FragmentSlot.tsx`, `src/capabilities/capabilityRuntime.ts`,
+`src/workbench/operatorGuard.ts` and all three T4a tests (`J-CAP-safemode.test.tsx`, `J-CAP-safe-boot.test.ts`,
+`J-CAP-safe-control.test.ts`) are **byte-identical**. The only remaining delta was a **regression** — deleting
+`workbench.escalation.intended` / `.recorded`, which `main` deliberately retains so historical escalation stays
+readable. Closed with that evidence; remote branch `feat/capability-runtime-t4a` deleted. A local branch of the same
+name is still checked out in the `gsr-heads/cognate-workbench` worktree (detached HEAD) and was left alone rather than
+disturbing another checkout.
+
+## The blocking dependency for the Workbench vertical
+
+Cognate-Workbench consumes Cognate **from npm, pinned at published versions** (`package.json`: `@godspeedai/*` at
+`0.10.0`). So the `sessionTaskBindings` vertical proof **cannot** be built on unreleased Cognate code. Order:
+
+1. Merge Cognate **#107**.
+2. Cut a Cognate release containing slices 1–4.
+3. Bump the Workbench pin, then: supply the standing resolver (reads `metadata.standing`, never payload), make
+   `sessionTaskBindings` refuse non-authoritative standings and **count** them rather than drop them, and add the
+   authoritative-mode admission check (`runtime.eventAuthority === "enforce"` or refuse to start).
+4. Then the vertical behavioural proof: a persisted claim does not establish a binding row; live fold, catch-up,
+   retry, replay and rebuild agree; ungoverned stays unchanged.
+
+## Slice-3 notes on process
+
+- `git worktree add` must run under a background watchdog. A foreground 30 s cap left a worktree locked in
+  `initializing` with 12,555 staged deletions; `git worktree remove -f -f` cleared it. **Verify a new worktree with
+  `git status --porcelain` before editing.**
+- The `cognate-slp` worktree keeps `feat/slp-emission` merged and now works on `slp-next`. If a later slice needs a
+  clean base, branch from `origin/main` in a fresh worktree rather than reusing this one.
+
