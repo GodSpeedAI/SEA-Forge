@@ -297,6 +297,68 @@ it cannot typecheck until `cognate-store-memory@0.14.0` exists. What is in it:
 | `ESTABLISHING_EVENT_TYPES` — establishment is a **per-type grant**, so the app's permissive default does not silently make every event authoritative | `src/server.ts` |
 | `event.establish` decided explicitly in the action policy | `src/server.ts` |
 | Projection accepts only `decision`/`enforcement`; refuses `claim`, `legacy`, **`undefined`**; **counts** refusals instead of dropping them; version `1.1.0` (forces rebuild) | `src/projections/sessionTaskBindings.ts` |
+
+## Correction and the real state of the missing package (2026-12-08)
+
+**I was wrong, and the record should say so.** I reported `cognate-store-memory@0.14.0` as a release-pipeline defect with
+"no publish job produced". Neither part held up:
+
+- The publish job **existed and succeeded** (`publish packages/store-memory`, started 05:14:57Z in run `47990861098`).
+- Its log shows a real publish with signed provenance: `+ @godspeedai/cognate-store-memory@0.14.0`, transparency log
+  entry `4293833593`, shasum `25157ffb…`.
+- npm printed *"Your package is being processed and may take a few minutes to become available"*, and my `curl` against
+  the version endpoint returned 404 through that window. The package answers 200 now.
+
+My matrix queries filtered on `conclusion` and silently omitted jobs that were still queued, which is what produced the
+"no job" claim. **Lesson recorded: a 404 on a version endpoint immediately after a publish is not evidence of a
+pipeline defect; read the job log before concluding.**
+
+## Workbench vertical — verified and up for review
+
+Draft PR: **Cognate-Workbench #49**, branch `feat/slp-standing` (3 commits). Verified, not assumed:
+
+| Check | Result |
+| --- | --- |
+| `bun run typecheck` | clean |
+| `bun test test/slp-authority.test.ts` | **7 pass** — establishment allowed writes the row; `claim`/`legacy`/`undefined` establish nothing and are counted; refusals accumulate; replay reaches the same row; policy grants establishment for the dependent type only while emitting stays allowed |
+| Resolved graph (lock + `node_modules`, not just `package.json`) | every `@godspeedai/cognate-*` at **0.14.0**; `@godspeedai/domainforge@0.22.2` is an independently-versioned optional transitive dep of `cognate-domainforge`, not a pin mismatch |
+| `session.task.bound` provenance | emitted by the `agent.config` agent through `ctx.emit` → `append`, so it genuinely receives a standing and an establishment decision |
+
+**The `overrides` trap, again:** `package.json` pins Cognate in **two** places. Bumping only `dependencies` leaves bun
+installing the old version while the manifest claims the new one — `bun pm ls` is the check that catches it.
+
+## Dependency-closure completeness as a release invariant — Cognate #112
+
+Reused the existing gate rather than adding a system. `verify-sdk-publication.mjs` already derived the closure from the
+release manifests (`loadReleaseTargets`) and checked availability plus `gitHead` ↔ release commit. Two gaps closed:
+
+1. **Tarball integrity** — `dist.integrity` must be a valid `sha512-…` and is recorded in the receipt, so "the version
+   endpoint answers" no longer passes as "published".
+2. **Clean install** — `scripts/verify-closure-install.mjs` installs the whole closure into an empty directory from the
+   public registry and fails unless every package resolves at the released version. Both run in the existing
+   `verify-publication` job, so an incomplete closure fails **release completion**.
+
+**Recovery needed no new mechanism:** the publish matrix already skips packages already on the registry (idempotent
+recovery), and the gate now names the missing artifact.
+
+**Tests (15 pass)** reproduce the failure instead of describing it: a missing package fails and names itself; a package
+with no integrity metadata fails even though its version endpoint answers; a package built from another revision fails;
+a clean install resolving a wrong or missing version is not consumable.
+
+**Pre-existing defect found and fixed:** the target-loading test asserted **45** packages against a config with **46**
+paths, so it was already failing on `main`. It now derives the expected size from the release config — the same
+"no hand-kept inventory" principle this invariant applies to publication.
+
+## Next executable steps
+
+1. Merge Cognate **#112** when its CI passes (auto-merge is disabled in this repository — merge manually).
+2. Merge the Workbench draft **#49** after review (authority code: review deliberately precedes merge).
+3. Then continue the SLP chain: the remaining authority-critical projections under the same invariant, then the guards
+   (G3, defaults 8 and 12), `read` joining the gate (G1), containment admission (G9) with defaults 22–24, context
+   receipts (decision 18), and the security-conformance battery under effective containment.
+
+**Settlement is unchanged: no condition is satisfied, and nothing is verified under effective containment.**
+
 | Admission refuses to start when `runtime.eventAuthority !== "enforce"` | `src/server.ts` |
 | Behavioural tests: establishment allowed writes the row; claim/legacy/undefined establish nothing and are counted; refusals accumulate; replay reaches the same row; policy grants establishment for the dependent type only while emitting stays allowed | `test/slp-authority.test.ts` |
 | Dependency pins **and the `overrides` block** moved to 0.14.0 | `package.json` |

@@ -1,17 +1,18 @@
 # Current status
 
-**Status revision:** 490
+**Status revision:** 491
 
-**Stage:** SLP: 0.14.0 published except cognate-store-memory; Workbench vertical implemented, awaiting that package
+**Stage:** SLP: Workbench vertical verified (draft PR #49); closure completeness made a release invariant (Cognate #112)
 
-**Summary:** 0.14.0 is partly published. Forty-three of the Workbench forty-four pinned dependencies serve 0.14.0, including runtime-bun, projections, runtime-api and events; cognate-store-memory is still missing and four publish jobs were cancelled on the release run, with a recovery dispatch queued. The release workflow idempotent skip makes re-dispatch safe. The first Workbench vertical is implemented on branch feat/slp-standing but deliberately not merged: the runtime is created with eventAuthority enforce, establishment is granted per event type through ESTABLISHING_EVENT_TYPES rather than the app permissive default, the session-task-bindings projection accepts only decision or enforcement standing and counts refusals, and admission refuses to start when the runtime is not enforcing. It cannot typecheck until the last package publishes.
+**Summary:** The missing package was not a pipeline defect and the record corrects that. cognate-store-memory@0.14.0 published successfully with signed provenance at 05:15; the 404s were npm processing lag on the version endpoint, and my earlier matrix queries omitted still-queued jobs. The Workbench vertical is now verified: typecheck clean, seven behavioural tests passing, and the resolved dependency graph — checked against the lock and node_modules, not only package.json — carries every Cognate package at 0.14.0. It is up for review as draft PR #49. Dependency-closure completeness became a release invariant in Cognate #112 by extending the existing gate: tarball integrity is required and recorded, a clean install of the whole closure must resolve every package at the released version, both run in the verify-publication job, and fifteen tests reproduce partial publication including a package that answers on the version endpoint without integrity metadata. A pre-existing test defect was found and fixed: the target-loading test asserted 45 packages against a config with 46 paths.
 
 **Verified:**
 
-- registry checked package by package: 43 of 44 pinned Cognate dependencies serve 0.14.0, including runtime-bun, projections, runtime-api, events, client, execution, capabilities and store-sqlite
-- release run 47990861098 cancelled the publish jobs for packages/a2a, packages/cognate, packages/domainforge and packages/events; events appeared after a second dispatch
-- session.task.bound reaches append through the agent.config agent (session.recorded to ctx.emit), so it does receive a standing and an establishment decision
-- bun resolves the overrides block, not only the dependencies block: with dependencies at 0.14.0 but overrides at 0.12.0 the installed packages stayed 0.12.0
+- publish job for store-memory succeeded with signed provenance (transparency log 4293833593); the 404 was npm processing lag
+- Workbench #49: bun run typecheck clean and 7 tests pass, covering allowed establishment, claim/legacy/undefined refusals, counted refusals, replay equality and the per-type establishment grant
+- resolved graph verified against bun.lock and node_modules: every @godspeedai/cognate-* at 0.14.0; domainforge 0.22.2 is an independent optional transitive line
+- Cognate #112: 15 tests pass in tests/release-publication.test.mjs, including three new partial-publication cases and three clean-install cases
+- pre-existing failure identified: release target loading asserted 45 against a 46-path config; now derived from the config
 
 **Limits:**
 
@@ -44,5 +45,7 @@
 - The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
 - cognate-store-memory@0.14.0 does not exist on npm, so the Workbench pin cannot install and the vertical cannot be verified.
 - The Workbench vertical branch feat/slp-standing is unpushed, unmerged and unverified by design: merging unverified authority code would be worse than leaving it clearly parked.
+- Workbench #49 is a draft for review; the vertical is verified at the projection and policy seam but not end to end through a governed server boot, and not under effective containment.
+- Cognate #112 is awaiting CI; auto-merge is disabled in that repository so it must be merged manually.
 
-**Next:** Confirm cognate-store-memory@0.14.0 returns 200 after the queued recovery dispatch (or re-dispatch), then in ~/projects/_wt/wb-slp run bun install, bun run typecheck and bun test test/slp-authority.test.ts, push feat/slp-standing, and only then merge.
+**Next:** Merge Cognate #112 when green, merge Workbench #49 after review, then continue the SLP chain: the remaining authority-critical projections, the guards (G3, defaults 8 and 12), read joining the gate, containment admission with defaults 22-24, context receipts, and the security-conformance battery under containment.
