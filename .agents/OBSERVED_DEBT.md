@@ -1467,3 +1467,11 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
 - Confidence: high
 - Closure: add a deterministic in-flight signal to the stub before suspending (or have `installAndStart` return one), then
   assert without retry. `test/J-CAP-suspend.test.ts` and the mcp stub helper. Size S.
+
+### SLP-CW-1: `plans` keys authoritative state on a payload field, and agent runs may establish its events
+- Date: 2026-12-08
+- Location: `cognate-workbench/src/projections/plans.ts:40,50` (key = `${event.tenant}/${payload.sessionId}`); the grant is `ESTABLISHING_PRODUCERS["plan.*"] = ["agent.coding"]` in `src/server.ts:484` area
+- Debt: The owner authorized `agent.coding` to establish the four enumerated `plan.*` types *scoped to the agent's authorized planning context*. The grant is implemented; the scoping is not. The projection derives its row key from `payload.sessionId`, which the emitter chooses, so a coding run that emitted a plan event naming a different session would write that session's plan row. That is the one place left where authority-critical state is keyed on a payload field rather than on a runtime-established fact (`event.scopeId` exists for exactly this, and nothing else in the SLP work trusts a payload).
+- Evidence: `plans.ts:40` and `:50` both build the key from `payload.sessionId`; `src/agents/agentCoding.ts:580,587,773,785,791` emit with the run's own `sessionId`, so the legitimate path is correct. Exploiting it needs *agent code* to choose a foreign session — the model cannot, because no tool exposes an emit with a caller-supplied `sessionId`. So it is a violated invariant with no current attacker path, not a live exploit.
+- Confidence: high (code read, both lines).
+- Closure: bind the run to its session at start (`scopeId` = session id, the runtime's existing notion of a run's scope) and key authoritative plan events on `event.scopeId`, keeping `payload.sessionId` only as the legacy fallback so history stays readable. Needs a decision on whether `scopeId` becomes the session binding for session runs. Files: `src/projections/plans.ts`, the session run-start path, `test/slp-authority.test.ts`. Size M.

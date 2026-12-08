@@ -689,3 +689,59 @@ Workbench has no seam for injecting a test agent that emits a producer-mismatche
 Option 3 is the cheapest if a real path exists; option 1 is the most faithful. **This needs a decision before the
 battery is written**, because the choice determines whether the claim "verified under effective containment" means
 "with an agent in the loop" or not.
+
+## Slice 15: the battery, and settlement condition 4 proven
+
+Workbench **#54** carries both halves I can honestly prove today.
+
+**The gate is armed under real containment** (`test/SLP-containment-conformance.test.ts`): boots a governed server inside
+the contained process and asserts the runtime took `eventAuthority: enforce`, every authority-critical projection is
+wrapped with an empty exemption list, and every declared type has a producer row, a runtime stamp or a stated
+no-producer reason. Registered in `scripts/test-containment.sh`, where `COGNATE_REQUIRE_BWRAP=1` turns a skip into a
+failure. Verified both ways locally (skips without opt-in, passes with it).
+
+**Condition 4 is now behavioural, not structural.** An agent run may legitimately emit `authority.decision.recorded`
+(the operator guard does it for every refusal) and the settled table permits it to establish that row — so the property
+cannot be that the write is refused; it is what the row can reach. An approval-shaped record writes only its own
+`decision/` row and touches no `grant`, `capability`, `review`, `task` or `settlement` namespace. `claim` and absent
+standing are refused and counted with no decision row; `legacy` keeps its row readable and marks it as qualifying for
+nothing.
+
+**A correction to my own expectation:** I first asserted that `legacy` writes nothing. It failed, correctly — the settled
+rule keeps historical rows readable and marks them. The test caught my misreading, which is the argument for writing it
+against the real projection rather than a comfortable stub.
+
+## The one gap the owner authorization named, and it is real
+
+**SLP-CW-1, recorded in `.agents/OBSERVED_DEBT.md`.** The owner required plan establishment be *scoped to the agent's
+authorized planning context*. The grant is implemented; the scoping is not. `plans.ts:40,50` build the row key from
+`payload.sessionId` — the one remaining place where authority-critical state is keyed on a payload field, when
+`event.scopeId` exists for exactly that purpose.
+
+Severity, stated honestly: the legitimate emitters pass the run's own session, and the model cannot choose a session
+(the emit is agent code, not a tool input), so there is **no current attacker path**. It is a violated invariant, not a
+live exploit. Closing it needs a decision I should not make alone: whether `scopeId` becomes the run's session binding
+for session runs, which touches the run-start path and every projection that would key on it.
+
+## Frontier after this session
+
+Merged: Cognate #113, #115, #116; Workbench #52, #53, #54 (pending CI). `PENDING_AUTHORITY` is empty.
+
+Remaining, in dependency order:
+
+1. **Merge Workbench #54** (8 checks were still running at hand-off; nothing failed).
+2. **SLP-CW-1** — the plan-context scoping, pending the `scopeId`-as-session decision above.
+3. **Condition 1's remaining check** — no capability derives a `runId` from its input; owed as a behavioural test
+   (a capability invoked with a payload claiming another run must not affect that run).
+4. **Condition 2** — system-started recording runs as confused deputies. The producer table closes the *event type* half
+   (`session.task.bound`, `session.harness.bound`, `workbench.checkout.*` are recorder-only), and default 8 closes the
+   capability half; the target-identity half is SLP-CW-1's shape and should be closed together with it.
+5. **Condition 5** — the workspace-containment refusal (default 22) is one-directional by design; the remaining work is
+   asserting it on each supported contained world.
+6. **Condition 6** — evidence carries the determination of the world that *produced* it, so a replayed uncontained result
+   cannot acquire trusted status under containment. Not started.
+
+**Settlement stands exactly where it did: condition 4 is now behaviourally verified in an uncontained unit environment.
+Nothing is verified under effective containment, and no condition is settled.** The battery proves the gate is armed
+where containment runs; it does not prove an agent's emission is refused there, and it says so in its own header rather
+than implying otherwise.
