@@ -197,6 +197,70 @@ Also fixed (Standards axis, PR #108):
   `types.ts`, `runner.ts` and `executor.ts`.
 - The `apply` doc no longer claims standing appears only when a host configures a resolver (false after the
   default-derivation change), and now states that **`undefined` means no authority context and must not be treated
+
+## Release recovery verified, and release integrity checked (2026-12-08)
+
+The recovery run finished **success** including *Verify public npm publication receipts*. Verified independently,
+not assumed from the green run:
+
+| Check | Result |
+| --- | --- |
+| npm serves 0.13.0 | all sampled packages `latest: 0.13.0`: `runtime-bun`, `projections`, `runtime-api`, `events`, `client`, `cli`, `store-sqlite`, `profile-harness`, umbrella `cognate` |
+| Package contents ↔ source revision | every published package carries `gitHead: 9fd7377d`, and **all 46 component tags** (`cognate-*-v0.13.0`) resolve to that same commit |
+| Component tags | 46 minted (were 0) |
+| GitHub release | `target_commitish` was **`8b00d6d3`** (the pre-recovery release-PR merge) while the tag and npm were `9fd7377d` — **corrected** via `gh release edit --target 9fd7377d` |
+| Tarball integrity | `dist.integrity` present on every sampled package |
+| Mixed versions | none observed across the sampled graph; publish receipts job passed |
+
+**Notes amended.** The 0.13.0 body described `8b00d6d3` and omitted the three changes that merged after it. It now
+names what actually shipped (SEA-Forge#190 proof verification, trust-file naming, and SLP slices 1–4), states the
+built revision, and explains the incomplete-then-recovered publication. The already-published **version number and
+contents were not touched** — only release metadata was corrected, because overwriting a published version is not an
+option.
+
+## Durability of the recovery — Cognate PR #110
+
+The original failure was not silent in the end (every push failed), but its **diagnosis** was: job 1 reported success
+while `tag-components` silently skipped, and the error surfaced three jobs later as a tag-count message. #110 adds one
+step to job 1: *when no release is being created, the manifest version must already be fully tagged*, otherwise fail
+immediately with the remedy (`gh workflow run release.yml -f publish-released-version=true`). It reuses the existing
+`scripts/require-component-tags.mjs`, and it **passes in the current steady state** (`all 45 component tags of 0.13.0
+exist`), so the happy paths — steady state and real releases — are unchanged.
+
+## Merged
+
+| PR | Commit | What |
+| --- | --- | --- |
+| Cognate **#108** | `71cf61ed` | standing read from the runtime's own record, no host callback; one `STANDINGS` tuple; contract doc corrected to say `undefined` means no authority context |
+| Cognate **#109** | `fb20f6db` | paired assignment event carries its standing (the bug the two-axis review found) + regression test over a real assignment fixture |
+
+## Authority semantics — the refinement to apply in the vertical
+
+Standing is a **necessary classification, not a blanket authorization**. `decision`/`enforcement` says the event came
+from a producer permitted to establish *something*; it does not say it may establish *this* state. So
+`sessionTaskBindings` must check both:
+
+1. **Standing** — `decision` or `enforcement`; `claim`, `legacy`, and **`undefined`** are refused (fail-closed on
+   missing authority context, per the spec's "missing authority context must not produce authority expansion").
+2. **Permission to establish this particular state** — the existing mechanism, i.e. the `event.establish` decision the
+   runtime already made for that event type. No second authorization system: the projection consumes the decision the
+   runtime recorded rather than inventing a rule.
+
+**Runtime-owned writes outside `append`** (`run.started` at `service.ts:116`, `run.state.update`, observations, RLM
+control events) carry no standing. They are legitimate runtime *facts*, not authority-critical *establishment*, and
+they must stay that way — granting them authoritative standing wholesale to make projections work would be exactly the
+expansive move the spec forbids. Consequence for the vertical: the `session.task.bound` path must go through `append`
+(so it obtains a standing and an establishment decision) rather than through a direct `store.commit`.
+
+## Next executable steps
+
+1. Merge Cognate **#110** when its CI finishes (it also re-triggers release-please, whose run for the #109 merge was
+   cancelled by the immediate second merge).
+2. Merge the 0.13.1 release PR → publishes `#108`/`#109` to npm.
+3. Bump the Cognate-Workbench pin to 0.13.1.
+4. Implement the vertical with both checks above, plus admission that refuses to start unless
+   `runtime.eventAuthority === "enforce"`, and prove live fold, catch-up, retry, replay and rebuild agree.
+
   as authoritative** — the spec's "missing authority context must not produce authority expansion".
 - Unused `export` removed; misleading test names corrected to state what they prove.
 

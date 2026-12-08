@@ -1,17 +1,19 @@
 # Current status
 
-**Status revision:** 489
+**Status revision:** 490
 
-**Stage:** SLP: release chain recovered; code review found and fixed a standing bug (Cognate #108, #109)
+**Stage:** SLP: 0.13.0 recovery verified end to end; #108/#109 merged; release gate made loud (#110)
 
-**Summary:** The Cognate release chain was broken before this work and is now recovered. The manifest already said 0.13.0 and a public v0.13.0 release existed, but tag-components was skipped because cognate_release_created never arrived, so the 45 component tags were never minted and every push to main failed the release workflow at the tag requirement; npm stayed at 0.12.0. The workflow documented recovery path was dispatched, tag-components succeeded, and the publish matrix ran. Because recovery publishes HEAD as 0.13.0 and HEAD now includes slices 1-4, the GitHub release notes under-describe the release and should be amended. A two-axis code review (Standards and Spec) of the standing work found one real bug: the paired assignment event dropped the standing, so an assignment terminal folded with no authority context; fixed in Cognate #109 with a regression test over a real assignment fixture. PR #108 deduplicates the standing vocabulary, corrects the contract doc, and states that an undefined standing means no authority context.
+**Summary:** The Cognate 0.13.0 recovery is complete and verified independently of the green run: npm serves 0.13.0 for every sampled package, all 46 component tags and every published package gitHead point at 9fd7377d, and tarball integrity is present. The GitHub release pointed at the older 8b00d6d3 and its notes omitted the three changes that merged after it; the target was corrected to 9fd7377d and the notes were rewritten to describe what actually shipped, without touching the published version or its contents. Two review-driven fixes merged (#108 standing read from the runtime record with one vocabulary tuple, #109 the paired assignment event now carrying its standing). A release gate was added (#110) so the silent skip that stranded 0.13.0 fails at the cause with the remedy; it passes in the current steady state so the happy paths are unchanged. The authority semantics for the vertical were refined: standing is a necessary classification, not blanket authorization, so sessionTaskBindings must also rely on the establishment decision the runtime already made, and runtime-owned writes outside append stay non-establishing rather than being granted authority wholesale.
 
 **Verified:**
 
-- release recovery run 47983397781: tag-components succeeded and minted the 45 component tags; publish matrix completed 18 of its packages before the job re-queued
-- Cognate #108: 26 tests pass in packages/projections/test and bun run typecheck is clean
-- Cognate #109: 11 tests pass in packages/runtime-bun/test/event-authority.test.ts including a regression test over a real assignment fixture, with bun run typecheck clean
-- root cause established from run 47730092091 and the workflow source: tag-components is gated on packages/cognate--release_created, was skipped, so require-component-tags fails on every push
+- release recovery run 47983397781 completed success including the public npm publication receipts job
+- npm latest is 0.13.0 for runtime-bun, projections, runtime-api, events, client, cli, store-sqlite, profile-harness and the umbrella cognate
+- all 46 cognate-*-v0.13.0 component tags resolve to 9fd7377d, matching the gitHead recorded on every published package
+- v0.13.0 release target corrected from 8b00d6d3 to 9fd7377d and its notes rewritten to name SEA-Forge#190 proof verification, trust-file naming and SLP slices 1-4
+- Cognate #108 merged as 71cf61ed and #109 as fb20f6db, both with clean-room install passing once 0.13.0 was live
+- Cognate #110 passes locally in the steady state: require-component-tags reports all 45 component tags of 0.13.0 exist
 
 **Limits:**
 
@@ -44,5 +46,7 @@
 - No projection refuses an undefined or claim standing yet; the contract doc now requires that refusal but only sessionTaskBindings will implement it.
 - Runtime-owned writes outside append (run.started, run.state.update, observations, RLM control events) carry no standing, so they cannot establish authoritative state; the session.task.bound path must go through append or be treated as non-establishing.
 - 0.13.0 on npm, once published, contains slices 1-4 but its release notes were generated before them and need amending.
+- 0.13.1 is not published yet; it carries #108 and #109. The Workbench pin cannot move to it until it is on npm.
+- The release run for the #109 merge was cancelled by the immediately following merge, so release-please has not yet opened the 0.13.1 PR; merging #110 re-triggers it.
 
-**Next:** Verify npm serves 0.13.0, amend the v0.13.0 release notes to name the SLP work, merge Cognate #108 and #109, bump the Cognate-Workbench pin from 0.12.0, then implement the vertical: sessionTaskBindings refuses anything that is not decision or enforcement (including undefined) and counts it, authoritative-mode admission refuses to start unless runtime.eventAuthority is enforce, and the behavioural proof covers live fold, catch-up, retry, replay and rebuild.
+**Next:** Merge Cognate #110 when green (it re-triggers release-please), merge the 0.13.1 release PR, bump the Cognate-Workbench pin, then implement the vertical: sessionTaskBindings refuses anything that is not decision or enforcement including undefined and relies on the runtime establishment decision rather than inventing a rule, admission refuses to start unless runtime.eventAuthority is enforce, and the proof spans live fold, catch-up, retry, replay and rebuild.
