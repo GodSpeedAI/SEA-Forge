@@ -1,16 +1,17 @@
 # Current status
 
-**Status revision:** 485
+**Status revision:** 486
 
-**Stage:** Semantic Least Privilege: design settled and published (report, no code)
+**Stage:** Semantic Least Privilege: implementation slice 1 merged in Cognate; continuation published
 
-**Summary:** The SLP design package is published for review. A grilling pass on 2026-12-07 settled the last open choice (the coding analogs of S01-S08 and the parity corpus live in the Cognate-Workbench repository, beside the security-conformance tests that must run under containment) and added three findings with a default decision each for the owner to rule on: a workspace that contains the store puts it inside the writable bind; a projection rebuild is not tied to the drain and can straddle a resumed run; and the operator learns 'blocked' only by attempting the transition. The design now carries 24 decisions, no open owner choice, and five defaults awaiting the owner (rows 8, 12, 22, 23, 24). Two answers offered during the grilling were overtaken by later decisions before publication and are deliberately NOT in the document: a new assertion event kind with a RealityTrace category (superseded by decision 20, which adds no record kind to SEA-Forge), and a runtime-carried taskId on child run start (superseded by decision 17, which reads the child's Task from recorded lineage). Nothing is implemented: this change is documentation only.
+**Summary:** Implementation of the settled SLP design has begun. Slice 1 (the consumption boundary of the producer-authority invariant) is merged in Cognate as 7eeac555: ProjectionRunner takes an optional standing resolver, derives each event standing once from what the runtime recorded about its origin, and hands it to apply, so catch-up, retry, rebuild and live folding all derive it identically. The vocabulary is SEA-Forge RealityTrace own (decision, enforcement, observation, claim, legacy). Ungoverned consumers are unchanged, including call arity, which a test pins. Two review findings were resolved: the two-argument call was restored when no resolver is configured, and a finding that claimed src/types.ts is protected was skipped with evidence because AGENTS.md states no contract is frozen. This revision publishes IMPLEMENTATION-CONTINUATION.md beside the design: the merge, the evidence, the six-condition settlement ledger, the concurrent-work constraints (Cognate-Workbench #41 is DIRTY and touches the same files), and the exact next step. No settlement condition is satisfied: no projection refuses a claim yet, so the security property does not exist, and nothing is verified under effective containment.
 
 **Verified:**
 
-- design_draft.md: 1056 lines, 24 decision rows (grep '^| 2[0-9] ' = 5), 7 findings, choice 8 struck and marked settled 2026-12-07
-- the report directory holds 12 files: README, concepts_brief, grill-me, working-record, goldfish-review, egm-review/ (6), design_draft
-- no concurrent edit at publication: the file's last mtime is the grilling's own final edit, and every added marker is present exactly once
+- Cognate #105 merged as 7eeac555 with CI green (verify ubuntu, pack + clean-room install, analyze, CodeQL, private-path and secret scans)
+- Cognate packages/projections: 24 tests pass across both store backends, including a rebuild that re-derives standing for every replayed event and an arity test proving an ungoverned call is unchanged
+- bun run typecheck clean in Cognate before the merge
+- reconciled against live state: Cognate origin/main 7eeac555, Cognate-Workbench origin/main 6a0eab1, the append seam still at packages/runtime-bun/src/executor.ts:136, #41 still DIRTY since 2026-11-20
 
 **Limits:**
 
@@ -32,5 +33,8 @@
 - Five defaults await the owner's ruling (rows 8, 12, 22, 23, 24); the design is not settled until they are ruled on.
 - The six settlement conditions in the design have not been run; each is a gate, and the security claim is unproven until they pass under effective containment.
 - This revision records a design only. No mechanism, guard, projection change or containment admission is implemented by it.
+- SLP implementation: no settlement condition is satisfied. The standing mechanism exists but no projection uses it, so an emitted claim can still establish state.
+- Nothing in this workstream is verified under effective containment; a passing unit test must not be read as the security property.
+- Cognate-Workbench #41 is DIRTY and touches operatorGuard.ts, safeMode.ts, types.ts and server.ts, the files later slices need. Reconcile with it, never overwrite it.
 
-**Next:** Owner ruling on the five defaults; then the settle-by-reading and settle-by-test items under the six conditions (child Task lineage, the unproduced family, the emit-side type validation, agent-authored decision rows as claims); implementation follows decision 11's incremental order from the shared enforcement mechanism outward. The #190 slice 3 work (Horizon D8) remains the other open front.
+**Next:** Slice 2 of the SLP implementation: the emission seam at executor.ts:136, extending Governor (Core.governor is the policy only caller) with one locally-decided event action; test red first that a refused append is not committed, then the structural conformance test that detects a new bypass path rather than checking a static list. Then runtime admission and sessionTaskBindings for the first vertical proof.
