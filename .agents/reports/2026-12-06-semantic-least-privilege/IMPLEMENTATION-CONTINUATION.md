@@ -795,3 +795,19 @@ which is more surface for the same property.
 
 Everything else on the frontier is dependency-ready without that decision: condition 1's `runId` check and condition 5's
 per-world assertion are test work on mechanisms that already exist.
+
+## Slice 17: condition 1 verified, condition 5 asserted on a real world
+
+**Condition 1 is now behaviourally verified.** Cognate **#117**: an agent puts a foreign run id, stream, scope, principal
+and `standing: decision` in its payload, and none of it reaches the identity fields - `runId`, `streamId`, `scopeId`
+and `metadata.standing` are the runtime's. The hostile values survive only inside `payload`, which is data rather than
+identity. That separation is what makes the caller-supplied-`standing` refusal meaningful instead of cosmetic, and it is
+the same distinction the remaining work turns on.
+
+**Condition 5 is asserted where containment actually runs.** Workbench **#55** adds one assertion to the containment
+conformance test: `workspace.select` on a path containing the data home is refused against a real booted server inside
+the contained process, with the reason naming the event store, projections and runtime config. The refusal existed
+(`workspaceSelect.ts:61`) and was unit-tested; what was missing was the world-level assertion.
+
+Both are *tests over mechanisms that already existed* - the pattern worth noting, because it is now three conditions in a
+row (1, 4, 5) where the mechanism was in place and the honest gap was that nothing proved it.

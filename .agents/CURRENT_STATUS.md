@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 505
+**Status revision:** 506
 
-**Stage:** SLP: conditions 1, 2 and 6 blocked on ONE decision (scopeId as the run's session), everything else dependency-ready
+**Stage:** SLP: conditions 1, 3, 4 verified; condition 5 asserted on the containment job; 2 and 6 blocked on one decision
 
-**Summary:** An agent-authored decision record cannot establish authority: an approval-shaped record from an agent run writes only its own decision/ row and touches no grant, capability, review, task or settlement namespace, while claim and absent standing are refused and counted. The containment conformance test proves the gate is ARMED inside a contained process. One real gap the owner authorization named remains: plan establishment is granted to agent.coding but not yet scoped to its planning context, because plans.ts keys on a payload sessionId (SLP-CW-1). Workbench #54 merged: the containment job passed with the new conformance test inside it, so the armed-gate property is containment-verified. Settlement conditions 1-5 now have work landed with explicit remaining gaps, listed in the continuation record; condition 6 is not started. Nothing is settled. Conditions 1, 2 and 6 fail for one reason: three facts authority depends on are read from the emitter's payload instead of from what the runtime established (plan session, harness posture, producing world). The runtime already refuses a caller-supplied standing, so the fix is to apply that pattern, not add a mechanism - but it needs a decision on whether scopeId becomes the run's session binding.
+**Summary:** Condition 1 verified: an agent's payload claiming a foreign run, stream, scope, principal and standing cannot change what the runtime recorded (Cognate #117). Condition 5 asserted on a real contained world: workspace.select on a path containing the data home is refused inside the contained process (Workbench #55). Conditions 2 and 6 remain blocked on the single scopeId-as-session decision recorded at rev 505.
 
 **Verified:**
 
@@ -36,6 +36,8 @@
 - Cognate rebuild-before-resume ordering pinned and merged (#116)
 - containment (linux) passed with test/SLP-containment-conformance.test.ts in it, so the armed-gate property is verified under effective containment
 - J-CAP-t3-review-r4 passes 38/38 three times locally on a branch that touches no MCP file; the CI failure was a 400 ms timing race, recorded as debt
+- event-authority 13 pass: run identity fields are the runtime's under a hostile payload (condition 1)
+- containment conformance 5 assertions: the data home is refused as a workspace inside the contained process (condition 5)
 
 **Limits:**
 
@@ -81,5 +83,6 @@
 - Re-dispatching publish-released-version after finalization fails at the tag step, which is not idempotent; it fails safe but reports a complete closure as a failure.
 - The security-conformance battery is not written: it needs a decision on how a test agent is injected into a governed Workbench, or acceptance of a projection-level assertion instead.
 - SLP-CW-1: plan establishment is not yet scoped to the agent's planning context, because the projection keys on payload.sessionId; no current attacker path, but the invariant is violated.
+- Condition 1 is verified in an uncontained unit environment; condition 5 on the containment job's world only.
 
-**Next:** Owner decision: does scopeId become the run's session binding? If yes, SLP-CW-1 and condition 2's target-identity half close together and condition 6 has a place to stamp the producing world; if no, each needs its own runtime-established field. Independently dependency-ready without it: condition 1's runId check and condition 5's per-world assertion.
+**Next:** Owner decision on scopeId-as-session (closes conditions 2 and 6 and SLP-CW-1). Then the remaining settlement work is condition 6 implementation and re-running the battery on the other contained worlds.
