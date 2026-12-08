@@ -529,3 +529,20 @@ under `read.scope`; `J-WB-steering` + `J-TASK-session-scope` 7 pass; `tsc` clean
 **Correction to the frontier table below:** `read.scope` needs no `ActionPolicy` change. The remaining items that
 genuinely need a release boundary are default 23 (the rebuild lives in Cognate's `ProjectionRunner`), the two pending
 projections, and the containment battery that depends on them. Default 24 remains a product decision with no consumer.
+
+## Finding that shapes the next slice (do not lose this)
+
+The `workbench` projection stays in `PENDING_AUTHORITY` because a type-only declaration cannot express the design's
+table: the same event type may legitimately come from a recording run **or** an agent run, and the wrapper only sees
+`standing`, not who produced it. `event.establish` is decided by `authorize({ caller, action, resource })`, so the
+**policy already sees the producer** — which means the table belongs there, not in the projection:
+
+* `ESTABLISHING_EVENT_TYPES: Set<string>` becomes a producer-aware rule (type → the producer classes that may establish
+  it), transcribed from the design's mapping table ("The mapping. These are the only rows.").
+* The wrapper then needs no change: standing becomes the encoding of that decision, exactly as it is now.
+* A type with no row is never establishing. `workbench.kernel.observed.*` has no producer at all.
+
+That is the next slice, and it is what lets `workbench` and `session-assignment-bindings` leave
+`PENDING_AUTHORITY` — the latter because `run.started` is runtime-authored and would need a row naming the runtime as
+producer rather than a new standing class. Sequence it before the security-conformance battery, which needs the
+enumerated set to assert against.
