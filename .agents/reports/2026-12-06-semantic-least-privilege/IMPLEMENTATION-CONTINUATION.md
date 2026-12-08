@@ -657,3 +657,35 @@ over-reports — but it is wrong and should be fixed.
 **Frontier now:** merge #53 and #115; then default 23 (the rebuild drain gate, which lives in Cognate's
 `ProjectionRunner` and so needs the same release train); then the security-conformance battery under effective
 containment, which is now unblocked because every projection declares what it establishes.
+
+## Slice 14: default 23 needed no machinery
+
+Reading the rebuild path settled it: `runtime.ts` rebuilds a version-mismatched projection and starts each runner
+inside one loop (`:402-405`), and the recovery loop that resumes unfinished runs runs **after** it (`:408`). A resumed
+run therefore cannot fold against a half-rebuilt projection, and nothing can append behind a rebuild that has not
+reached the end of the log. The drain gate the design asked for is an **ordering property that already holds**, not a
+mechanism to add — so Cognate #116 pins it with a test rather than introducing a gate nobody would maintain.
+
+The test asserts the property where it is observable: with a shared store and a projection whose version changed
+between two runtimes, the checkpoint already carries the new version by the time `createRuntime` returns. A regression
+that deferred the rebuild to live folding, or moved recovery ahead of it, fails it.
+
+Merged this round: Workbench **#53** (`c0ed43f3`, the last projection) and Cognate **#115** (`ci(release)` propagation
+window). Open: Cognate **#116**.
+
+## What the security-conformance battery still needs (design question, not typing)
+
+The battery must run under effective containment and assert that a persisted `claim` establishes no authoritative
+state, end to end, inside a real contained world. The blocker is a fixture question I should not improvise: a governed
+Workbench has no seam for injecting a test agent that emits a producer-mismatched type, so either
+
+1. a test-only agent registration seam is added (a real surface, needing its own review as it weakens "no test hooks in
+   production builds" if done carelessly), or
+2. the battery asserts at the projection and policy seam inside a contained process — weaker (no agent involved) but
+   honest, or
+3. the battery drives an existing agent through a capability that emits a recorder-only type, which needs one such path
+   to exist and be reachable from a run.
+
+Option 3 is the cheapest if a real path exists; option 1 is the most faithful. **This needs a decision before the
+battery is written**, because the choice determines whether the claim "verified under effective containment" means
+"with an agent in the loop" or not.

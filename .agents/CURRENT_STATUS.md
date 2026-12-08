@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 501
+**Status revision:** 502
 
-**Stage:** SLP: Cognate 0.15.0 shipped and verified (45/45 packages); every projection gated, PENDING_AUTHORITY empty (Workbench #53)
+**Stage:** SLP: every projection gated on main; default 23 settled as an ordering property; containment battery blocked on a fixture decision
 
-**Summary:** Workbench #52 and Cognate #113 merged, release-please cut 0.15.0, and the release then failed its own publication gate on a package that npm had not yet propagated - the same window that caught me by hand on 0.14.0. The gate now retries inside a bounded window (Cognate #115) instead of teaching everyone to re-run, and the closure is verified complete independently: all 45 packages answer 200 at 0.15.0. The pin moved in both dependencies and overrides, J-WP23-assignment-binding passes 4/4 proving the stamped run.started reaches the gated projection, and a nine-suite sweep passes 47/47. PENDING_AUTHORITY is empty.
+**Summary:** Workbench #52 and Cognate #113 merged, release-please cut 0.15.0, and the release then failed its own publication gate on a package that npm had not yet propagated - the same window that caught me by hand on 0.14.0. The gate now retries inside a bounded window (Cognate #115) instead of teaching everyone to re-run, and the closure is verified complete independently: all 45 packages answer 200 at 0.15.0. The pin moved in both dependencies and overrides, J-WP23-assignment-binding passes 4/4 proving the stamped run.started reaches the gated projection, and a nine-suite sweep passes 47/47. PENDING_AUTHORITY is empty. Workbench #53 and Cognate #115 merged; PENDING_AUTHORITY is empty on main. Default 23 needed no machinery: the runtime rebuilds before it starts the runners and before recovery resumes runs, so the drain gate is an ordering property that already holds - Cognate #116 pins it rather than adding a gate. The security-conformance battery is blocked on a genuine fixture decision: a governed Workbench has no seam for injecting a test agent, so the battery cannot yet assert 'an agent's claim establishes nothing' end to end under containment.
 
 **Verified:**
 
@@ -30,6 +30,7 @@
 - J-WP23-assignment-binding 4 pass with the 0.15.0 pin: the stamped run.started reaches the gated projection
 - nine-suite sweep 47 pass / 0 fail after the pin bump
 - Cognate tests/release-publication 16 pass including the propagation-retry case
+- Cognate projection-rebuild-gate test passes: the checkpoint carries the new version when createRuntime returns
 
 **Limits:**
 
@@ -73,5 +74,6 @@
 - A literal grep is not an emitter census: loop-driven emissions and test helpers were missed and only an actual refused event found them.
 - J-CAP-suspend:113 is intermittently red in CI for a fixture race, recorded in OBSERVED_DEBT; it is not caused by the authority work and passed on re-run.
 - Re-dispatching publish-released-version after finalization fails at the tag step, which is not idempotent; it fails safe but reports a complete closure as a failure.
+- The security-conformance battery is not written: it needs a decision on how a test agent is injected into a governed Workbench, or acceptance of a projection-level assertion instead.
 
-**Next:** Merge Workbench #53 and Cognate #115, then default 23 (the rebuild drain gate in Cognate ProjectionRunner, needing the same release train), then the security-conformance battery under effective containment.
+**Next:** Merge Cognate #116. Then decide the containment-battery fixture question (test-agent seam, projection-level assertion, or driving an existing agent through a recorder-only emission path), write the battery in the containment job, and only then claim verification under effective containment.
