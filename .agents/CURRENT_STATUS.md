@@ -1,16 +1,17 @@
 # Current status
 
-**Status revision:** 489
+**Status revision:** 490
 
-**Stage:** SLP: 0.13.0 recovery verified; 0.14.0 released; Workbench vertical implemented
+**Stage:** SLP: 0.14.0 published except cognate-store-memory; Workbench vertical implemented, awaiting that package
 
-**Summary:** Cognate 0.13.0 is published and its integrity verified independently of the green run: npm latest is 0.13.0, all 46 component tags and every package gitHead resolve to 9fd7377d, and the GitHub release was corrected to that commit with notes rewritten to describe what actually shipped. The recovery's root cause is now loud at its source. Cognate 0.14.0 was merged and is publishing the two review-driven fixes. On the Workbench the first vertical is implemented against the settled authority semantics: the runtime is created with eventAuthority enforce, the action policy grants establishment per event type rather than inheriting the app default, the session-task-bindings projection refuses any standing that is not decision or enforcement and counts refusals instead of dropping them, and admission refuses to start when the runtime reports it is not enforcing.
+**Summary:** 0.14.0 is partly published. Forty-three of the Workbench forty-four pinned dependencies serve 0.14.0, including runtime-bun, projections, runtime-api and events; cognate-store-memory is still missing and four publish jobs were cancelled on the release run, with a recovery dispatch queued. The release workflow idempotent skip makes re-dispatch safe. The first Workbench vertical is implemented on branch feat/slp-standing but deliberately not merged: the runtime is created with eventAuthority enforce, establishment is granted per event type through ESTABLISHING_EVENT_TYPES rather than the app permissive default, the session-task-bindings projection accepts only decision or enforcement standing and counts refusals, and admission refuses to start when the runtime is not enforcing. It cannot typecheck until the last package publishes.
 
 **Verified:**
 
-- 0.13.0: npm latest confirmed, 46 component tags and package gitHead all at 9fd7377d, release target corrected from 8b00d6d3, notes rewritten
-- 0.14.0 merged as 350a5016 and publishing #108 (standing read from the runtime record) and #109 (paired assignment event carries its standing)
-- Workbench: sessionTaskBindings projection refuses undefined, claim and legacy standing; ESTABLISHING_EVENT_TYPES is a per-type grant; admission refuses a runtime that is not enforcing
+- registry checked package by package: 43 of 44 pinned Cognate dependencies serve 0.14.0, including runtime-bun, projections, runtime-api, events, client, execution, capabilities and store-sqlite
+- release run 47990861098 cancelled the publish jobs for packages/a2a, packages/cognate, packages/domainforge and packages/events; events appeared after a second dispatch
+- session.task.bound reaches append through the agent.config agent (session.recorded to ctx.emit), so it does receive a standing and an establishment decision
+- bun resolves the overrides block, not only the dependencies block: with dependencies at 0.14.0 but overrides at 0.12.0 the installed packages stayed 0.12.0
 
 **Limits:**
 
@@ -41,5 +42,7 @@
 - SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
 - SLP settlement: no condition is satisfied and nothing is verified under effective containment.
 - The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
+- cognate-store-memory@0.14.0 does not exist on npm, so the Workbench pin cannot install and the vertical cannot be verified.
+- The Workbench vertical branch feat/slp-standing is unpushed, unmerged and unverified by design: merging unverified authority code would be worse than leaving it clearly parked.
 
-**Next:** Pin the Workbench to 0.14.0 when the publish completes, run the vertical tests (establishment allowed, refused, undefined standing, replay and rebuild), then bring the remaining authority-critical projections under the same invariant and then the guards and containment admission.
+**Next:** Confirm cognate-store-memory@0.14.0 returns 200 after the queued recovery dispatch (or re-dispatch), then in ~/projects/_wt/wb-slp run bun install, bun run typecheck and bun test test/slp-authority.test.ts, push feat/slp-standing, and only then merge.

@@ -259,6 +259,56 @@ expansive move the spec forbids. Consequence for the vertical: the `session.task
 2. Merge the 0.13.1 release PR → publishes `#108`/`#109` to npm.
 3. Bump the Cognate-Workbench pin to 0.13.1.
 4. Implement the vertical with both checks above, plus admission that refuses to start unless
+
+## 0.14.0 publication: nearly complete, one package short (2026-12-08, hand-off)
+
+0.14.0 (carrying `#108` and `#109`) is **partly published**. Verified against the registry, package by package:
+
+- **43 of the Workbench's 44 pinned dependencies** are live at 0.14.0, including `cognate-runtime-bun`,
+  `cognate-projections`, `cognate-runtime-api`, `cognate-events`, `cognate-client`, `cognate-execution`,
+  `cognate-capabilities`, `cognate-store-sqlite`.
+- **`@godspeedai/cognate-store-memory` is missing at 0.14.0** (404).
+- On the release run `47990861098`, the publish jobs for **`packages/a2a`**, **`packages/cognate`**,
+  **`packages/domainforge`** and **`packages/events`** were **cancelled** (`events` later appeared via a second
+  dispatch).
+- The first `publish-released-version` recovery for 0.14.0 (`47990861098`) published the bulk; a second dispatch
+  (`47992168607`) is queued/`pending` at hand-off. The workflow's *Skip packages already on the registry* step makes
+  re-dispatch safe and idempotent — it only fills the gaps.
+
+**Exact next step:** when `47992168607` (or a fresh `gh workflow run release.yml -f publish-released-version=true`)
+reports, confirm `curl -o /dev/null -w '%{http_code}' https://registry.npmjs.org/@godspeedai/cognate-store-memory/0.14.0`
+returns `200`. Then finish the Workbench verification:
+
+```bash
+cd ~/projects/_wt/wb-slp          # branch feat/slp-standing, commits cfa2ddc + 04590bc
+bun install                        # pin + overrides already at 0.14.0
+bun run typecheck
+bun test test/slp-authority.test.ts
+```
+
+## Workbench vertical: implemented, NOT verified
+
+Branch **`feat/slp-standing`** in `~/projects/_wt/wb-slp`, two commits, **not pushed, not merged, not verified** —
+it cannot typecheck until `cognate-store-memory@0.14.0` exists. What is in it:
+
+| Change | File |
+| --- | --- |
+| Runtime created with `eventAuthority: "enforce"` | `src/server.ts` |
+| `ESTABLISHING_EVENT_TYPES` — establishment is a **per-type grant**, so the app's permissive default does not silently make every event authoritative | `src/server.ts` |
+| `event.establish` decided explicitly in the action policy | `src/server.ts` |
+| Projection accepts only `decision`/`enforcement`; refuses `claim`, `legacy`, **`undefined`**; **counts** refusals instead of dropping them; version `1.1.0` (forces rebuild) | `src/projections/sessionTaskBindings.ts` |
+| Admission refuses to start when `runtime.eventAuthority !== "enforce"` | `src/server.ts` |
+| Behavioural tests: establishment allowed writes the row; claim/legacy/undefined establish nothing and are counted; refusals accumulate; replay reaches the same row; policy grants establishment for the dependent type only while emitting stays allowed | `test/slp-authority.test.ts` |
+| Dependency pins **and the `overrides` block** moved to 0.14.0 | `package.json` |
+
+**The `overrides` trap, worth knowing:** `package.json` pins Cognate twice — `dependencies` *and* `overrides`. Bumping
+only `dependencies` leaves `bun` installing the old version while the manifest claims the new one (this cost real time
+here: installed 0.12.0 with `package.json` at 0.14.0). Move both together.
+
+`session.task.bound` reaches `append` through the `agent.config` **agent** (`session.recorded` → `ctx.emit`), so it
+does receive a standing and an establishment decision — the vertical is viable for the reason the owner asked to
+verify, not by assumption.
+
    `runtime.eventAuthority === "enforce"`, and prove live fold, catch-up, retry, replay and rebuild agree.
 
   as authoritative** — the spec's "missing authority context must not produce authority expansion".
