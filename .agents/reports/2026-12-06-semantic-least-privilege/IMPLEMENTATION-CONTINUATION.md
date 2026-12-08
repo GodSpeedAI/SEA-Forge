@@ -772,3 +772,26 @@ does not own, and fixing it would be scope I was told not to add.
 **Nothing is settled, and no condition is verified end to end under effective containment except the armed-gate property in
 condition 4's neighbourhood.** The remaining work is enumerated above with its blocker, so the next session does not have
 to rediscover it.
+
+## The decision that blocks the remaining conditions (one, not several)
+
+Conditions 1, 2 and 6 all fail for the **same reason**, and it is worth stating once instead of three times: three facts
+that authority depends on are still read from the emitter's payload instead of from something the runtime established.
+
+| Fact | Where it is read today | What it should be |
+|---|---|---|
+| The session a plan event belongs to (condition 2, SLP-CW-1) | `plans.ts:40,50` — `payload.sessionId` | the run's session, established at run start |
+| The harness posture a binding claims (SLP-CW-2) | `sessionHarnessBindings.ts:44` — `payload.posture` | the observation that proves the posture |
+| The world that produced a piece of evidence (condition 6, SLP-CW-2) | nothing records it | stamped at production |
+
+The runtime already has the mechanism for exactly this — `standing` is computed by the runtime and a caller-supplied one
+is **refused**, not overwritten (`executor.ts:159`) — so the work is to apply that pattern to target identity and
+producing world, not to invent a second one.
+
+**The decision I need, and will not make alone:** does `scopeId` become the run's session binding for session runs? If
+yes, the plan projection keys on `event.scopeId`, SLP-CW-1 closes, condition 2's target-identity half closes with it, and
+condition 6 has a place to stamp the producing world. If no, each of the three needs its own runtime-established field,
+which is more surface for the same property.
+
+Everything else on the frontier is dependency-ready without that decision: condition 1's `runId` check and condition 5's
+per-world assertion are test work on mechanisms that already exist.

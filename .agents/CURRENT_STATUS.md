@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 504
+**Status revision:** 505
 
-**Stage:** SLP: containment battery merged and containment-verified; four of six settlement conditions have work landed, none settled
+**Stage:** SLP: conditions 1, 2 and 6 blocked on ONE decision (scopeId as the run's session), everything else dependency-ready
 
-**Summary:** An agent-authored decision record cannot establish authority: an approval-shaped record from an agent run writes only its own decision/ row and touches no grant, capability, review, task or settlement namespace, while claim and absent standing are refused and counted. The containment conformance test proves the gate is ARMED inside a contained process. One real gap the owner authorization named remains: plan establishment is granted to agent.coding but not yet scoped to its planning context, because plans.ts keys on a payload sessionId (SLP-CW-1). Workbench #54 merged: the containment job passed with the new conformance test inside it, so the armed-gate property is containment-verified. Settlement conditions 1-5 now have work landed with explicit remaining gaps, listed in the continuation record; condition 6 is not started. Nothing is settled.
+**Summary:** An agent-authored decision record cannot establish authority: an approval-shaped record from an agent run writes only its own decision/ row and touches no grant, capability, review, task or settlement namespace, while claim and absent standing are refused and counted. The containment conformance test proves the gate is ARMED inside a contained process. One real gap the owner authorization named remains: plan establishment is granted to agent.coding but not yet scoped to its planning context, because plans.ts keys on a payload sessionId (SLP-CW-1). Workbench #54 merged: the containment job passed with the new conformance test inside it, so the armed-gate property is containment-verified. Settlement conditions 1-5 now have work landed with explicit remaining gaps, listed in the continuation record; condition 6 is not started. Nothing is settled. Conditions 1, 2 and 6 fail for one reason: three facts authority depends on are read from the emitter's payload instead of from what the runtime established (plan session, harness posture, producing world). The runtime already refuses a caller-supplied standing, so the fix is to apply that pattern, not add a mechanism - but it needs a decision on whether scopeId becomes the run's session binding.
 
 **Verified:**
 
@@ -82,4 +82,4 @@
 - The security-conformance battery is not written: it needs a decision on how a test agent is injected into a governed Workbench, or acceptance of a projection-level assertion instead.
 - SLP-CW-1: plan establishment is not yet scoped to the agent's planning context, because the projection keys on payload.sessionId; no current attacker path, but the invariant is violated.
 
-**Next:** Close SLP-CW-1 (plan establishment scoping, needs the scopeId-as-session decision), condition 1's runId check, condition 2's target-identity half, condition 5 on every contained world, then condition 6 (evidence carries the producing world's determination) which is the only unstarted condition.
+**Next:** Owner decision: does scopeId become the run's session binding? If yes, SLP-CW-1 and condition 2's target-identity half close together and condition 6 has a place to stamp the producing world; if no, each needs its own runtime-established field. Independently dependency-ready without it: condition 1's runId check and condition 5's per-world assertion.
