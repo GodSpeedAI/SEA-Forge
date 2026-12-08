@@ -1,18 +1,19 @@
 # Current status
 
-**Status revision:** 491
+**Status revision:** 493
 
-**Stage:** SLP: Workbench vertical verified (draft PR #49); closure completeness made a release invariant (Cognate #112)
+**Stage:** SLP slice 5: one establishment seam over ten projections; the operator-only guard that never denied
 
-**Summary:** The missing package was not a pipeline defect and the record corrects that. cognate-store-memory@0.14.0 published successfully with signed provenance at 05:15; the 404s were npm processing lag on the version endpoint, and my earlier matrix queries omitted still-queued jobs. The Workbench vertical is now verified: typecheck clean, seven behavioural tests passing, and the resolved dependency graph — checked against the lock and node_modules, not only package.json — carries every Cognate package at 0.14.0. It is up for review as draft PR #49. Dependency-closure completeness became a release invariant in Cognate #112 by extending the existing gate: tarball integrity is required and recorded, a clean install of the whole closure must resolve every package at the released version, both run in the verify-publication job, and fifteen tests reproduce partial publication including a package that answers on the version endpoint without integrity metadata. A pre-existing test defect was found and fixed: the target-loading test asserted 45 packages against a config with 46 paths.
+**Summary:** Cognate #112 (closure completeness as a release invariant) and Workbench #49 (the first vertical) merged. The standing rule moved out of session-task-bindings into one shared seam applied per projection at registration, with nine projections declaring their authority-critical event types beside it and three conformance tests that fail when a registered projection is neither wrapped nor explicitly excused. Following the design, a legacy event now keeps its rows so an upgraded app keeps its bindings and workspaces while qualifying as nothing; claim and absent standing establish nothing and are counted. Two projections stay pending with their reasons in code. The finding worth carrying: OPERATOR_ONLY_POLICY_IDS was not denying agents anything, because the permissive default at the end of the policy chain answered instead, so an agent run could rebind its own Task; the refusal now happens where it denies. Default 12 stamps steering with the caller principal and discards a spoofed one. G3 verified by reading: task.contract.update already refuses while RUNNING and an existing test asserts it. Corrected and narrowed the same day: the operator-only refusal covers only the three governing-context capabilities, because the first version preempted the per-handler operator guard that buildPolicy documents as the fine-grained gate. The E2E test that prompted the look is environmental: it fails identically on pristine origin/main in a clean worktree and references none of the guarded capabilities. Full suite 157 pass, 1 fail (that test, pre-existing).
 
 **Verified:**
 
-- publish job for store-memory succeeded with signed provenance (transparency log 4293833593); the 404 was npm processing lag
-- Workbench #49: bun run typecheck clean and 7 tests pass, covering allowed establishment, claim/legacy/undefined refusals, counted refusals, replay equality and the per-type establishment grant
-- resolved graph verified against bun.lock and node_modules: every @godspeedai/cognate-* at 0.14.0; domainforge 0.22.2 is an independent optional transitive line
-- Cognate #112: 15 tests pass in tests/release-publication.test.mjs, including three new partial-publication cases and three clean-install cases
-- pre-existing failure identified: release target loading asserted 45 against a 46-path config; now derived from the config
+- Workbench: tsc clean; 13 tests in test/slp-authority.test.ts including three conformance tests
+- J-WB-steering: 2 pass, including an adversarial steer that spoofs an agent origin and is stamped operator
+- J-TASK-session-scope: 5 pass — the binding still establishes end to end with the wrapped projection
+- the operator-only finding reproduced: before the fix authorize returned the permissive default for an agent principal invoking session.task.bind
+- E2E-case-assignment-handoff fails identically on a clean origin/main worktree (exit 1, 65s, waitFor timeout) — environmental, not caused by this work
+- Workbench full suite: 157 pass, 1 fail (that test)
 
 **Limits:**
 
@@ -47,5 +48,7 @@
 - The Workbench vertical branch feat/slp-standing is unpushed, unmerged and unverified by design: merging unverified authority code would be worse than leaving it clearly parked.
 - Workbench #49 is a draft for review; the vertical is verified at the projection and policy seam but not end to end through a governed server boot, and not under effective containment.
 - Cognate #112 is awaiting CI; auto-merge is disabled in that repository so it must be merged manually.
+- Two authority-critical projections remain pending with stated reasons: session-assignment-bindings (folds run.started, a runtime-owned write outside append with no standing) and workbench (surface not yet enumerated).
+- Default 12 records provenance but the presentation half — never showing an agent steer as operator instruction in the UI — is not implemented.
 
-**Next:** Merge Cognate #112 when green, merge Workbench #49 after review, then continue the SLP chain: the remaining authority-critical projections, the guards (G3, defaults 8 and 12), read joining the gate, containment admission with defaults 22-24, context receipts, and the security-conformance battery under containment.
+**Next:** Merge Workbench #50 when CI passes. Then defaults 24 and 22 (operator preflight, and refusing a workspace that contains the data home), then read joining the authority plane as read.scope, then context receipts, then the security-conformance battery under effective containment.

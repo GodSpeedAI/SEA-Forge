@@ -397,3 +397,73 @@ verify, not by assumption.
 - The `cognate-slp` worktree keeps `feat/slp-emission` merged and now works on `slp-next`. If a later slice needs a
   clean base, branch from `origin/main` in a fresh worktree rather than reusing this one.
 
+
+## Slice 5: one establishment seam, and the operator-only guard that was not guarding
+
+**Cognate #112 merged** (`a55e113a`) — closure completeness is a release invariant. **Workbench #49 merged**
+(`3f71e356`) — the vertical.
+
+The standing rule moved out of `session-task-bindings` into `withEstablishmentAuthority`
+(`src/workbench/establishment.ts`), applied **once per projection at registration** in `PROJECTION_REGISTRY`. Nine
+projections declare the event types they derive authority-critical state from, beside their registration, so the rule is
+not copied into nineteen `apply` functions that a new one can forget.
+
+**The rule now follows the design's own words** (§"Nothing is trusted for having been replayed"): `decision`/
+`enforcement` establish; **`legacy` keeps its rows** so an upgraded app keeps its bindings and workspaces, marked as
+qualifying for nothing; `claim` and absent standing establish nothing and are counted. The first vertical refused
+`legacy`, which would have deleted every workspace, model config and plan decision written before enforcement — the
+design says those rows remain. `session-task-bindings` bumped to 1.2.0, so a 1.1.0 checkpoint rebuilds.
+
+Three conformance tests make it self-policing: every registered projection must be wrapped, deliberately
+non-authoritative, or pending **with a stated reason**; no pending entry may name an unregistered projection; every
+declared type must be one the policy actually grants.
+
+**Two projections are pending, each with its reason in code** (`PENDING_AUTHORITY`): `session-assignment-bindings`
+folds `run.started`, a runtime-owned write outside `append` with no standing; `workbench` needs its authority-critical
+surface enumerated first.
+
+### The finding worth carrying forward
+
+`OPERATOR_ONLY_POLICY_IDS` **was not denying anything to an agent**. It only withheld the *explicit* grant, and the
+permissive default at the end of the policy chain answered instead — so an agent run could invoke `session.task.bind`
+or `task.move` and change the governing context its own execution is evaluated against. Found by asserting on the chain
+that ends in a decision rather than on the set that feeds it. The refusal now happens where it denies and carries
+`policyId: slp-operator-only`. **Any future "deny" added to a rule list needs the same check: does a later default
+answer for it?**
+
+**Default 12** now stamps a steer with the principal that enqueued it, read from the run context and never from the
+input; a payload claiming a different origin is discarded. `J-WB-steering` enqueues with a spoofed agent origin and
+asserts the stored one is the operator's.
+
+**G3 verified by reading, not by new code:** `task.contract.update` already refuses while a task is `RUNNING`
+(`workbench.ts:308`), and `J-WB-task-contract.test.ts:47` already asserts it. The guard is preserved, unchanged.
+
+**Evidence:** `tsc` clean; `test/slp-authority.test.ts` 13 pass; `J-WB-steering` 2 pass; `J-TASK-session-scope` 5 pass
+(the binding still establishes end to end through the runtime with the wrapped projection).
+
+**Not claimed:** no settlement condition is satisfied. Nothing is verified under effective containment.
+
+### Next executable steps
+
+1. Merge Workbench #50 when its CI passes.
+2. Default 22: refuse a workspace whose root contains the data home (`storeConfigForHome`), expressed in
+   `decideContainment`'s vocabulary so it yields a determination with a reason rather than a new rule type.
+3. Default 23: the projection rebuild takes the drain gate.
+4. Default 24: the operator preflight before a blocked transition.
+5. `read` joins the authority plane as `read.scope` (G1), decided and recorded by the gate.
+6. Context receipts (decision 18), then the security-conformance battery under effective containment.
+
+### Correction to the operator-only finding (same day)
+
+The first fix refused **every** operator-only capability to an agent principal and carried `policyId: slp-operator-only`.
+That is broader than default 8 asks for, and it preempts the fine-grained operator guard each handler already has —
+`buildPolicy` says so in its own comment. It was narrowed to `GOVERNING_CONTEXT_CAPABILITIES`
+(`session.task.bind`, `task.move`, `session.harness.bind`), `policyId: slp-governing-context`. Everything else in the
+operator-only set keeps its previous behaviour.
+
+The narrowing was prompted by `E2E-case-assignment-handoff` timing out. **That failure is not ours:** the same test
+fails the same way on pristine `origin/main` in a clean worktree (exit 1, 65s, `waitFor: Timeout 30000ms exceeded` on
+the "Record reconciliation" button), and the test references none of the guarded capabilities. It is environmental and
+pre-existing, and it is recorded as such rather than fixed by weakening anything.
+
+**Full suite:** 157 pass, 1 fail (that test). No other regression.
