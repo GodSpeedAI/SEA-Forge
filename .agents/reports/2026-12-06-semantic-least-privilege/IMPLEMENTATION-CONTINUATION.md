@@ -513,3 +513,19 @@ Two defects surfaced once the containment job went green and the shards ran:
 | Default 24, the operator preflight | a new read surface with no consumer yet; that is a product decision, not an implementation gap |
 | `workbench` and `session-assignment-bindings` out of `PENDING_AUTHORITY` | enumeration of ~50 families / a standing for `run.started`, which is a `store.commit` outside `append` |
 | Security-conformance battery under containment | needs the enumerated set above to assert against |
+
+## Slice 8: G1 — reads are decided (Workbench #51)
+
+Reads fell through `authority.check` as `not-applicable`, so the `filesystem.read` grant a task contract declares — the
+same one the UI shows as the session's read scope — was **never applied**. `decideRead` now decides it under
+`read.scope`, and a path that escapes is decided by the separate `outsideWorkspace` grant (`read.outside`), so a read
+grant cannot widen scope. No Cognate change was needed after all: `tool.read` is a capability and the agent loop already
+calls `authority.check` for every tool, so the decision is recorded like any other. The earlier note that G1 needed a
+release was wrong, and this replaces it.
+
+**Evidence:** 19 tests in `slp-authority`; an end-to-end assertion in `J-WB-protected-evidence` that a read is decided
+under `read.scope`; `J-WB-steering` + `J-TASK-session-scope` 7 pass; `tsc` clean.
+
+**Correction to the frontier table below:** `read.scope` needs no `ActionPolicy` change. The remaining items that
+genuinely need a release boundary are default 23 (the rebuild lives in Cognate's `ProjectionRunner`), the two pending
+projections, and the containment battery that depends on them. Default 24 remains a product decision with no consumer.
