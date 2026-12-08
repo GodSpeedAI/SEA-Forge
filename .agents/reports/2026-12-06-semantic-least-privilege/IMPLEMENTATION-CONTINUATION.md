@@ -467,3 +467,23 @@ the "Record reconciliation" button), and the test references none of the guarded
 pre-existing, and it is recorded as such rather than fixed by weakening anything.
 
 **Full suite:** 157 pass, 1 fail (that test). No other regression.
+
+## Slice 6: default 22, and a guard that was too strict
+
+A workspace whose root is, or contains, the app data home is now refused at `workspace.select`, before anything is
+recorded (`workspaceSelect.ts`, `containsDataHome`). Textual path comparison, no filesystem access, so the guard cannot
+itself fail open on a world whose file system is remote.
+
+**CI caught an over-broad first attempt, and it was mine.** The first version refused overlap **in both directions**. The
+converse is not a hole: a contained world binds only the workspace, so a workspace *inside* the data home but outside the
+store writes nothing the store owns. The real-bubblewrap suite selects exactly that layout, and `containment (linux)`
+went red — a required, fail-closed job that refuses a skipped test. The check is now one direction, and `/` is handled
+explicitly. Recorded because the mistake is instructive: **a containment guard must be justified by what the sandbox
+actually binds, not by symmetry.**
+
+**Evidence:** `tsc` clean; 16 tests in `test/slp-authority.test.ts` (three for default 22, including the fixture layout
+that CI rejected and the prefix case `.database` vs `.data`).
+
+**Note on what this does and does not prove:** the guard is unit-verified at the predicate. The end-to-end refusal is
+covered by the containment suite only insofar as that suite selects workspaces, so the real proof belongs with the
+security-conformance battery under effective containment, not here.

@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 493
+**Status revision:** 494
 
-**Stage:** SLP slice 5: one establishment seam over ten projections; the operator-only guard that never denied
+**Stage:** SLP slice 5: one establishment seam over ten projections; the operator-only guard that never denied; default 22 (workspace may not contain the app data home)
 
-**Summary:** Cognate #112 (closure completeness as a release invariant) and Workbench #49 (the first vertical) merged. The standing rule moved out of session-task-bindings into one shared seam applied per projection at registration, with nine projections declaring their authority-critical event types beside it and three conformance tests that fail when a registered projection is neither wrapped nor explicitly excused. Following the design, a legacy event now keeps its rows so an upgraded app keeps its bindings and workspaces while qualifying as nothing; claim and absent standing establish nothing and are counted. Two projections stay pending with their reasons in code. The finding worth carrying: OPERATOR_ONLY_POLICY_IDS was not denying agents anything, because the permissive default at the end of the policy chain answered instead, so an agent run could rebind its own Task; the refusal now happens where it denies. Default 12 stamps steering with the caller principal and discards a spoofed one. G3 verified by reading: task.contract.update already refuses while RUNNING and an existing test asserts it. Corrected and narrowed the same day: the operator-only refusal covers only the three governing-context capabilities, because the first version preempted the per-handler operator guard that buildPolicy documents as the fine-grained gate. The E2E test that prompted the look is environmental: it fails identically on pristine origin/main in a clean worktree and references none of the guarded capabilities. Full suite 157 pass, 1 fail (that test, pre-existing).
+**Summary:** Cognate #112 (closure completeness as a release invariant) and Workbench #49 (the first vertical) merged. The standing rule moved out of session-task-bindings into one shared seam applied per projection at registration, with nine projections declaring their authority-critical event types beside it and three conformance tests that fail when a registered projection is neither wrapped nor explicitly excused. Following the design, a legacy event now keeps its rows so an upgraded app keeps its bindings and workspaces while qualifying as nothing; claim and absent standing establish nothing and are counted. Two projections stay pending with their reasons in code. The finding worth carrying: OPERATOR_ONLY_POLICY_IDS was not denying agents anything, because the permissive default at the end of the policy chain answered instead, so an agent run could rebind its own Task; the refusal now happens where it denies. Default 12 stamps steering with the caller principal and discards a spoofed one. G3 verified by reading: task.contract.update already refuses while RUNNING and an existing test asserts it. Corrected and narrowed the same day: the operator-only refusal covers only the three governing-context capabilities, because the first version preempted the per-handler operator guard that buildPolicy documents as the fine-grained gate. The E2E test that prompted the look is environmental: it fails identically on pristine origin/main in a clean worktree and references none of the guarded capabilities. Full suite 157 pass, 1 fail (that test, pre-existing). Default 22 landed: workspace.select refuses a root that is or contains the data home. CI caught an over-broad first attempt of mine that refused overlap in both directions; the converse is not a hole because a contained world binds only the workspace, and the real-bubblewrap suite selects exactly that layout. The guard is one-directional now. 16 tests pass.
 
 **Verified:**
 
@@ -14,6 +14,7 @@
 - the operator-only finding reproduced: before the fix authorize returned the permissive default for an agent principal invoking session.task.bind
 - E2E-case-assignment-handoff fails identically on a clean origin/main worktree (exit 1, 65s, waitFor timeout) — environmental, not caused by this work
 - Workbench full suite: 157 pass, 1 fail (that test)
+- default 22: containsDataHome unit-verified in both the refused and the deliberately-allowed layouts, including the fixture layout the containment job rejected
 
 **Limits:**
 
@@ -50,5 +51,6 @@
 - Cognate #112 is awaiting CI; auto-merge is disabled in that repository so it must be merged manually.
 - Two authority-critical projections remain pending with stated reasons: session-assignment-bindings (folds run.started, a runtime-owned write outside append with no standing) and workbench (surface not yet enumerated).
 - Default 12 records provenance but the presentation half — never showing an agent steer as operator instruction in the UI — is not implemented.
+- Default 22 verifies the predicate, not the end-to-end refusal under a contained world; that belongs with the containment battery.
 
 **Next:** Merge Workbench #50 when CI passes. Then defaults 24 and 22 (operator preflight, and refusing a workspace that contains the data home), then read joining the authority plane as read.scope, then context receipts, then the security-conformance battery under effective containment.
