@@ -1,18 +1,17 @@
 # Current status
 
-**Status revision:** 488
+**Status revision:** 489
 
-**Stage:** Semantic Least Privilege: slices 3-4 open as Cognate PR #107; Workbench #41 closed as superseded
+**Stage:** SLP: release chain recovered; code review found and fixed a standing bug (Cognate #108, #109)
 
-**Summary:** Slices 3 and 4 of the SLP implementation are open as Cognate PR #107. Slice 3 closes the failure mode where a refused terminal would strand a run active forever: append takes an origin that defaults to agent, so a new internal path is decided unless it opts out, and exactly one site opts out, the terminal write. Bootstrap authority was verified with no circularity: run.started is not appended, run.start is governed on the authenticated caller and the event commits directly, recording startedBy from the caller. Slice 4 separates emitting from establishing: event.emit refuses the write, event.establish decides whether the event may establish authoritative state, and the runtime writes the resulting standing into metadata after spreading caller metadata, refusing any caller-supplied standing outright. Cognate-Workbench #41 was closed as superseded after file-by-file verification that all its work landed via #47 and that its only remaining delta was a regression deleting legacy escalation event names; the remote branch was deleted. The Workbench vertical proof is blocked on a Cognate release, because the Workbench consumes Cognate from npm at published versions.
+**Summary:** The Cognate release chain was broken before this work and is now recovered. The manifest already said 0.13.0 and a public v0.13.0 release existed, but tag-components was skipped because cognate_release_created never arrived, so the 45 component tags were never minted and every push to main failed the release workflow at the tag requirement; npm stayed at 0.12.0. The workflow documented recovery path was dispatched, tag-components succeeded, and the publish matrix ran. Because recovery publishes HEAD as 0.13.0 and HEAD now includes slices 1-4, the GitHub release notes under-describe the release and should be amended. A two-axis code review (Standards and Spec) of the standing work found one real bug: the paired assignment event dropped the standing, so an assignment terminal folded with no authority context; fixed in Cognate #109 with a regression test over a real assignment fixture. PR #108 deduplicates the standing vocabulary, corrects the contract doc, and states that an undefined standing means no authority context.
 
 **Verified:**
 
-- Cognate PR #107: 9 behavioural tests pass in packages/runtime-bun/test/event-authority.test.ts and bun run typecheck is clean
-- provenance verified at origin: run.started commits via store.commit (service.ts:139) after run.start is governed on the authenticated caller (service.ts:60); startedBy and startedByKind come from caller.actor, so the emission rule never authorises the event that establishes the identity it relies on
-- terminal integrity: with every emission refused the run still ends failed with run.failed recorded; the runtime terminal is provably not sent to the policy (exact-array assertion); an agent emitting run.completed is refused
-- standing: decision when establishment is allowed, claim when refused, enforcement for the runtime terminal, legacy when nothing is enforced; a caller that passes standing still receives the runtime value
-- Cognate-Workbench #41 verified superseded by #47 with byte-identical files and one regression-only delta; closed with evidence and the remote branch deleted
+- release recovery run 47983397781: tag-components succeeded and minted the 45 component tags; publish matrix completed 18 of its packages before the job re-queued
+- Cognate #108: 26 tests pass in packages/projections/test and bun run typecheck is clean
+- Cognate #109: 11 tests pass in packages/runtime-bun/test/event-authority.test.ts including a regression test over a real assignment fixture, with bun run typecheck clean
+- root cause established from run 47730092091 and the workflow source: tag-components is gated on packages/cognate--release_created, was skipped, so require-component-tags fails on every push
 
 **Limits:**
 
@@ -42,5 +41,8 @@
 - SLP: the structural append-path bypass test is still not written; coverage rests on one guarded chokepoint plus a fail-closed default, which is not the same as a test that detects a new bypass path.
 - SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
 - SLP settlement: no condition is satisfied and nothing is verified under effective containment.
+- No projection refuses an undefined or claim standing yet; the contract doc now requires that refusal but only sessionTaskBindings will implement it.
+- Runtime-owned writes outside append (run.started, run.state.update, observations, RLM control events) carry no standing, so they cannot establish authoritative state; the session.task.bound path must go through append or be treated as non-establishing.
+- 0.13.0 on npm, once published, contains slices 1-4 but its release notes were generated before them and need amending.
 
-**Next:** Merge Cognate PR #107 when green; cut a Cognate release containing slices 1-4; bump the Cognate-Workbench pin; then supply the standing resolver, make sessionTaskBindings refuse and count non-authoritative standings, add the authoritative-mode admission check, and run the vertical behavioural proof. Write the structural append-path test alongside it.
+**Next:** Verify npm serves 0.13.0, amend the v0.13.0 release notes to name the SLP work, merge Cognate #108 and #109, bump the Cognate-Workbench pin from 0.12.0, then implement the vertical: sessionTaskBindings refuses anything that is not decision or enforcement (including undefined) and counts it, authoritative-mode admission refuses to start unless runtime.eventAuthority is enforce, and the behavioural proof covers live fold, catch-up, retry, replay and rebuild.

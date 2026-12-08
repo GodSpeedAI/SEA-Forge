@@ -157,6 +157,59 @@ Cognate-Workbench consumes Cognate **from npm, pinned at published versions** (`
 3. Bump the Workbench pin, then: supply the standing resolver (reads `metadata.standing`, never payload), make
    `sessionTaskBindings` refuse non-authoritative standings and **count** them rather than drop them, and add the
    authoritative-mode admission check (`runtime.eventAuthority === "enforce"` or refuse to start).
+
+## Release recovery and the review-driven fixes (2026-12-08)
+
+**The release chain was broken before this work started, and that is why 0.13.0 never reached npm.** Facts:
+
+- The manifest on `main` already said **0.13.0** and a GitHub release `cognate: v0.13.0` existed (tag
+  `cognate-v0.13.0`, 2026-12-07T01:36Z), but npm `latest` was **0.12.0**.
+- `tag-components` is gated on `needs.release-please.outputs.cognate_release_created == 'true'`. On both the
+  release-PR merge run (`47730092091`) and every later push it was **skipped**, so the 45 component tags were
+  never minted.
+- Without those tags, `scripts/require-component-tags.mjs` fails in `release-pr` — so **every push to `main`
+  failed the release workflow**, and the failure was self-perpetuating.
+- `NPM_TRUSTED_PUBLISHING_READY=true` is set, so publishing was never the blocker.
+
+**Recovery:** `gh workflow run release.yml -f publish-released-version=true` (the workflow's own documented
+recovery path: "publish and verify the already-released SDK version at HEAD, never bumps versions"). Result:
+`tag-components` **succeeded** (45 component tags minted, public release moved onto the unified tag) and the
+publish matrix ran to completion. This also unblocks `release-pr` on future pushes, because the tag requirement
+is now satisfied.
+
+⚠️ Consequence to be deliberate about: recovery publishes **HEAD as 0.13.0**, and HEAD now includes slices 1–4,
+which came after the 0.13.0 release notes were generated. The notes therefore under-describe the release; the
+GitHub release body should be amended to name the SLP work.
+
+## Code review of the standing work (skill: `code-review`, two axes) — findings and fixes
+
+The review ran as two parallel sub-agents (Standards, Spec) against the SLP design. It found one **real bug**:
+
+- **`executor.ts:193` dropped `standing` from the paired assignment event.** The lifecycle envelope rebuilt
+  metadata from the lifecycle fields alone, so `assignment.completed`/`failed` folded with **no authority context
+  at all** — contradicting the standing table (runtime terminal = `enforcement`). The caller-supplied guard also
+  did not inspect `lifecycle.metadata`, the one unguarded metadata carrier.
+  **Fixed in Cognate PR #109** with a regression test that opens a run from a real assignment fixture and asserts
+  the assignment event's standing is `enforcement`.
+
+Also fixed (Standards axis, PR #108):
+- `STANDINGS` is now the single tuple and `Standing` is derived from it — the vocabulary was duplicated in
+  `types.ts`, `runner.ts` and `executor.ts`.
+- The `apply` doc no longer claims standing appears only when a host configures a resolver (false after the
+  default-derivation change), and now states that **`undefined` means no authority context and must not be treated
+  as authoritative** — the spec's "missing authority context must not produce authority expansion".
+- Unused `export` removed; misleading test names corrected to state what they prove.
+
+## Still open after the review
+
+- **Projections must refuse `undefined` standing, not just `claim`/`legacy`.** The doc now says so; no projection
+  does it yet. This is the first thing `sessionTaskBindings` must implement.
+- **Runtime-owned writes outside `append` carry no standing at all**: `run.started` (`service.ts:116`),
+  `run.cancel`, `run.state.update`, observations, and the RLM control events. By the spec's rule they must not be
+  read as authoritative, and by the same rule an assignment/session event written there cannot establish a binding
+  row. This is a real constraint on the vertical proof: the `session.task.bound` path must either go through
+  `append` (so it gets a standing) or be explicitly treated as non-establishing.
+
 4. Then the vertical behavioural proof: a persisted claim does not establish a binding row; live fold, catch-up,
    retry, replay and rebuild agree; ungoverned stays unchanged.
 
