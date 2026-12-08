@@ -573,3 +573,53 @@ agent. I recommend the first, on the evidence above.
 **This is the concrete blocker**, and it is the one the previous entry predicted: the table, not the mechanism, is what
 remains. Everything else in the frontier needs that row to be settled first, because the containment battery asserts
 against the enumerated set.
+
+## Slice 9: the producer table, transcribed and then corrected by evidence
+
+The owner resolved the plan-family gap: `agent.coding` may establish the four plan event types **directly**, enumerated
+one by one, scoped to planning context. `ESTABLISHING_PRODUCERS` now maps each type to the agents that may establish it,
+and the policy compares against `request.agent` — the run's agent, which the runtime recorded and a caller cannot supply.
+
+The plan grant is proven not to leak: a plan-mode transition writes only the session plan key and `task.review.decide`
+stays refused to a run; a to-do update writes no `task/` or `review/` key and leaves the contract untouched; a review
+request — and even a decided review — never touches the task review row.
+
+**Three of my classifications were wrong, and each was caught by an event rather than by review:**
+
+| I assumed | The evidence | Correction |
+| --- | --- | --- |
+| the four `plan.*` types come from the recording agent | `agentCoding.ts:580,587,773,785,791` | `agent.coding` |
+| `harness.session.recorded` comes from the recording agent | `agentHarness.ts:98` | `agent.harness` |
+| capability-lifecycle and grant families are recorder-only | `SLP-REFUSED workbench capability.bundle.registered claim` | the recording run writes them too → `agent.config` row |
+
+I also classified nine types as "no emitter" from a literal pattern match; loop-driven emissions (`emit(t, …)` over
+`SESSION_EVENTS`) and test helpers write them. `workbench.capability_runtime.remediation_verified` is the clearest case
+— the design already records that two tests write it — and it broke `J-CAP-suspend` until it got a row. **A literal
+grep is not an emitter census.**
+
+## Slice 10: the workbench projection is gated, and the recorder is stamped
+
+`workbench` folds 64 event types and was the last real gap. Two writers had no authority context: agent runs (now rowed)
+and the **lifecycle recorder** — the one `store.commit` outside the append seam (`lifecycleRecorder.ts:62`). The recorder
+now stamps `enforcement`, the same class the runtime stamps for a runtime-origin append, so the design's "system
+recorder" producer has an authority context at last. The append path still throws on a caller-supplied `standing`, so
+this opens no second way in.
+
+All 64 types are declared, and the conformance test now requires every declared type to be **accounted for**: a producer
+row, the recorder stamp, or an explicit no-producer entry. Anything else fails. Only the three
+`workbench.kernel.observed.*` types have no producer.
+
+**Evidence:** `slp-authority` 24 pass; `J-CAP-suspend` + `J-CAP-mcp` 34 pass; a sweep of eight suites
+(`J-WB-protected-evidence`, `J-WB-review-gate`, `J-WB-task-contract`, `J-E-plan`, `J-TASK-session-scope`, `J-CAP-reload`,
+`J-CAP-prerequisite`, `J-CAP-safemode`) 27 pass, 6,345 assertions; `tsc` clean.
+
+## Slice 11: the last write without a standing (Cognate #113)
+
+`run.started` was composed by the runtime inside `run.start` from the authenticated caller but committed outside the
+seam, so `session-assignment-bindings` — the last `PENDING_AUTHORITY` entry — could not be gated without dropping every
+assignment binding. It is now stamped `enforcement`, with a test asserting the stored event carries it alongside
+`startedBy`. That needs a release and a pin bump before the Workbench side can be wrapped.
+
+**Frontier after this:** merge Workbench #52 and Cognate #113; release Cognate; bump the pin; wrap
+`session-assignment-bindings` (then `PENDING_AUTHORITY` is empty); default 23 needs the same release train because the
+rebuild lives in `ProjectionRunner`; then the security-conformance battery under effective containment.
