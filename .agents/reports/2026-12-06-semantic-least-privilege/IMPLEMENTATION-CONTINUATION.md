@@ -811,3 +811,27 @@ the contained process, with the reason naming the event store, projections and r
 
 Both are *tests over mechanisms that already existed* - the pattern worth noting, because it is now three conditions in a
 row (1, 4, 5) where the mechanism was in place and the honest gap was that nothing proved it.
+
+## State at this hand-off
+
+Merged and on `main`: Cognate **#117** (`43805637`, condition 1) and Workbench **#55** (`471503f7`, condition 5). The
+durable record itself rides SEA-Forge **#234**, which is armed and running the full CI set (it did not take the docs-only
+fast path because `.agents/**` is not in that allowlist).
+
+Also unblocked this session, outside SLP: SEA-Forge **#195** (release-please 0.7.1) was stuck on six workflow runs in
+`action_required` — the same bot-approval gate that held #185 — and all six are now approved, so that release train moves.
+
+### The single blocking decision
+
+**Does `scopeId` become the run's session binding for session runs?** It closes SLP-CW-1, condition 2's target-identity
+half, and gives condition 6 a place to stamp the producing world (SLP-CW-2). If the answer is no, each of those three
+needs its own runtime-established field, which is more surface for the same property. The reason it is one decision and
+not three: the runtime already computes and refuses-to-overwrite `standing`, so the pattern to extend is known — what is
+undecided is where target identity comes from.
+
+### Dependency-ready without that decision
+
+Nothing material. Condition 3 is closed, and conditions 1, 4, 5 are verified as far as an uncontained unit or the
+containment job's world allows. The remaining honest statement about settlement is unchanged: **no condition is settled,
+and no condition is verified end to end under effective containment except the armed-gate and store-refusal properties
+inside the containment job.**

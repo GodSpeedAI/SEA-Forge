@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 506
+**Status revision:** 507
 
-**Stage:** SLP: conditions 1, 3, 4 verified; condition 5 asserted on the containment job; 2 and 6 blocked on one decision
+**Stage:** SLP hand-off: conditions 1, 3, 4 verified and 5 asserted in the containment job; one decision blocks 2 and 6
 
-**Summary:** Condition 1 verified: an agent's payload claiming a foreign run, stream, scope, principal and standing cannot change what the runtime recorded (Cognate #117). Condition 5 asserted on a real contained world: workspace.select on a path containing the data home is refused inside the contained process (Workbench #55). Conditions 2 and 6 remain blocked on the single scopeId-as-session decision recorded at rev 505.
+**Summary:** Condition 1 verified: an agent's payload claiming a foreign run, stream, scope, principal and standing cannot change what the runtime recorded (Cognate #117). Condition 5 asserted on a real contained world: workspace.select on a path containing the data home is refused inside the contained process (Workbench #55). Conditions 2 and 6 remain blocked on the single scopeId-as-session decision recorded at rev 505. Merged and on main: Cognate #117 (condition 1) and Workbench #55 (condition 5). SEA-Forge #195 was unblocked by approving six action_required runs. The single open decision is whether scopeId becomes the run's session binding, which closes SLP-CW-1, condition 2's target-identity half and gives condition 6 a place to stamp the producing world.
 
 **Verified:**
 
@@ -85,4 +85,4 @@
 - SLP-CW-1: plan establishment is not yet scoped to the agent's planning context, because the projection keys on payload.sessionId; no current attacker path, but the invariant is violated.
 - Condition 1 is verified in an uncontained unit environment; condition 5 on the containment job's world only.
 
-**Next:** Owner decision on scopeId-as-session (closes conditions 2 and 6 and SLP-CW-1). Then the remaining settlement work is condition 6 implementation and re-running the battery on the other contained worlds.
+**Next:** Owner decision: scopeId as the run's session binding. Then condition 6 implementation (stamp the producing world at production) and re-running the battery on the other contained worlds. No material work is dependency-ready before it.
