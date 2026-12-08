@@ -546,3 +546,30 @@ That is the next slice, and it is what lets `workbench` and `session-assignment-
 `PENDING_AUTHORITY` — the latter because `run.started` is runtime-authored and would need a row naming the runtime as
 producer rather than a new standing class. Sequence it before the security-conformance battery, which needs the
 enumerated set to assert against.
+
+## Stopped before the producer-aware table: the mapping has a real gap
+
+I verified the emitters of the declared types before writing the producer rule, rather than assuming they were all
+recording-run writes. The first one I checked broke the assumption:
+
+| Type | Emitter | Line |
+| --- | --- | --- |
+| `plan.mode.changed` | `agent.coding` — **an agent run** | `src/agents/agentCoding.ts:580,587` |
+| `plan.todos.updated` | `agent.coding` | `src/agents/agentCoding.ts:773` |
+| `plan.review.requested` | `agent.coding` | `src/agents/agentCoding.ts:785` |
+| `workspace.added`, `settings.changed`, `model.configured`, `execution.world.connected`, `plugin.installed` | `agent.config` — the recording agent | `src/agents/agentConfig.ts` |
+
+**The design's mapping table has no row for the plan family.** Its last row is "Anything else — no producer may
+establish", and plan mode (J-E-plan) is designed so an agent run emits `plan.mode.changed` / `plan.todos.updated` /
+`plan.review.*` and the `plans` projection folds session state from them. Applying the table strictly would refuse every
+plan event and plan mode would stop working. Granting agent runs the plan family without a row would be exactly the
+silent widening the invariant exists to prevent.
+
+So the producer-aware policy was **not** implemented. Nothing is broken: the type-keyed grant is unchanged, `plans` still
+folds, and the two projections stay in `PENDING_AUTHORITY`. What is needed is an owner decision: the mapping table gains
+a row for the plan family (agent runs may establish `plan.*`), or plan mode is reworked to record through the recording
+agent. I recommend the first, on the evidence above.
+
+**This is the concrete blocker**, and it is the one the previous entry predicted: the table, not the mechanism, is what
+remains. Everything else in the frontier needs that row to be settled first, because the containment battery asserts
+against the enumerated set.
