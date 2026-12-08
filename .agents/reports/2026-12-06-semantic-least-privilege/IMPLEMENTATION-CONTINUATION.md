@@ -745,3 +745,30 @@ Remaining, in dependency order:
 Nothing is verified under effective containment, and no condition is settled.** The battery proves the gate is armed
 where containment runs; it does not prove an agent's emission is refused there, and it says so in its own header rather
 than implying otherwise.
+
+## Slice 16: the battery landed, and the one flake it met
+
+Workbench **#54** merged (`0f07d008`). The containment job **passed with the new test inside it** under
+`COGNATE_REQUIRE_BWRAP=1`, so "the producer-authority gate is armed where containment actually runs" is now a
+containment-verified result rather than a local one. Note what that does and does not buy: it verifies the *gate is armed*,
+not that an agent's emission is refused there — the test says so in its own header.
+
+Shard 2 failed once on `J-CAP-t3-review-r4.test.ts:175`, an MCP handshake assertion that races a 400 ms grace/kill budget.
+I did not take "probably flaky" on trust: the branch touches no MCP file and the suite passes **38/38 three times locally**,
+and the rerun of that job passed. Recorded as debt rather than fixed here — it is a test-fixture race in a suite this work
+does not own, and fixing it would be scope I was told not to add.
+
+## Where settlement actually stands (do not read this as more than it is)
+
+| # | Condition | State |
+|---|---|---|
+| 1 | Runtime-bound identity | Partly verified: the runtime stamps `runId`/`scopeId`/`standing` and refuses a caller-supplied `standing`; the identity the policy sees is the recorded principal, tested adversarially with a payload claiming `mallory`. **Owed:** the "no capability takes a runId from input" check. |
+| 2 | Recording runs as confused deputies | **Half closed by construction:** `session.task.bound`, `session.harness.bound`, `workbench.checkout.*` are recorder-only in the producer table, and default 8 refuses `session.task.bind`/`task.move` to runs. **Open:** the target-identity half — same shape as SLP-CW-1. |
+| 3 | Emitters and dynamic sites | Closed: the producer table enumerates every dynamic site, `workbench.kernel.observed.*` is a no-producer row that is **counted** (`unattributed/<family>`), and the emit-side validation stops a capability choosing a privileged type. |
+| 4 | Agent-authored decisions are not authority | **Behaviourally verified (uncontained):** an approval-shaped record from an agent run writes only its `decision/` row and touches no grant, capability, review, task or settlement namespace. |
+| 5 | Integrity-critical surfaces | Default 22 implemented (one-directional, so it does not break the real bubblewrap fixture). **Owed:** asserting it on each supported contained world. |
+| 6 | Replayed uncontained evidence | **Not started.** |
+
+**Nothing is settled, and no condition is verified end to end under effective containment except the armed-gate property in
+condition 4's neighbourhood.** The remaining work is enumerated above with its blocker, so the next session does not have
+to rediscover it.

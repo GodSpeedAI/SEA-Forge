@@ -1475,3 +1475,11 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
 - Evidence: `plans.ts:40` and `:50` both build the key from `payload.sessionId`; `src/agents/agentCoding.ts:580,587,773,785,791` emit with the run's own `sessionId`, so the legitimate path is correct. Exploiting it needs *agent code* to choose a foreign session — the model cannot, because no tool exposes an emit with a caller-supplied `sessionId`. So it is a violated invariant with no current attacker path, not a live exploit.
 - Confidence: high (code read, both lines).
 - Closure: bind the run to its session at start (`scopeId` = session id, the runtime's existing notion of a run's scope) and key authoritative plan events on `event.scopeId`, keeping `payload.sessionId` only as the legacy fallback so history stays readable. Needs a decision on whether `scopeId` becomes the session binding for session runs. Files: `src/projections/plans.ts`, the session run-start path, `test/slp-authority.test.ts`. Size M.
+
+### J-CAP-t3-review-r4 handshake assertion is timing-flaky in CI
+- Date: 2026-12-08
+- Location: `cognate-workbench/test/J-CAP-t3-review-r4.test.ts:175` — `expect(client.invoke("capability.mcp.start", …)).rejects.toThrow(/handshake/)`
+- Debt: The assertion depends on a handshake failing before `graceMs`/`killMs` (both 400 ms in the test) elapse. In CI shard 2 it resolved instead of rejecting, failing the shard on a branch that does not touch MCP: `mcpManage.ts:326-335` only rejects after `McpClient.connect` throws. A test that can pass by winning a 400 ms race will keep failing unrelated PRs, and the usual response (rerun) hides real regressions in the same shard.
+- Evidence: failed on Workbench #54 (`verify` run 48169833712, `Expected promise that rejects` / `Received promise that resolved`). Same test passes **38/38 three times locally** on the failing branch, and the branch touches no MCP file. Rerun of the failed job was the only remedy available.
+- Confidence: high (log line plus three local runs).
+- Closure: make the junk server's handshake failure deterministic (an unresponsive stub with a shorter, injected timeout) instead of racing the supervisor's grace/kill budget. Test-only change; files: `test/J-CAP-t3-review-r4.test.ts` and whatever fixture provides the junk server. Size S.

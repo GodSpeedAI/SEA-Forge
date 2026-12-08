@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 503
+**Status revision:** 504
 
-**Stage:** SLP: settlement condition 4 behaviourally verified; the containment battery proves the gate is armed where containment runs
+**Stage:** SLP: containment battery merged and containment-verified; four of six settlement conditions have work landed, none settled
 
-**Summary:** An agent-authored decision record cannot establish authority: an approval-shaped record from an agent run writes only its own decision/ row and touches no grant, capability, review, task or settlement namespace, while claim and absent standing are refused and counted. The containment conformance test proves the gate is ARMED inside a contained process. One real gap the owner authorization named remains: plan establishment is granted to agent.coding but not yet scoped to its planning context, because plans.ts keys on a payload sessionId (SLP-CW-1).
+**Summary:** An agent-authored decision record cannot establish authority: an approval-shaped record from an agent run writes only its own decision/ row and touches no grant, capability, review, task or settlement namespace, while claim and absent standing are refused and counted. The containment conformance test proves the gate is ARMED inside a contained process. One real gap the owner authorization named remains: plan establishment is granted to agent.coding but not yet scoped to its planning context, because plans.ts keys on a payload sessionId (SLP-CW-1). Workbench #54 merged: the containment job passed with the new conformance test inside it, so the armed-gate property is containment-verified. Settlement conditions 1-5 now have work landed with explicit remaining gaps, listed in the continuation record; condition 6 is not started. Nothing is settled.
 
 **Verified:**
 
@@ -34,6 +34,8 @@
 - slp-authority 27 pass including condition 4: an approval-shaped agent decision record touches no authority namespace
 - containment conformance passes with COGNATE_BWRAP_TESTS=1: eventAuthority is enforce and every projection is wrapped with an empty exemption list
 - Cognate rebuild-before-resume ordering pinned and merged (#116)
+- containment (linux) passed with test/SLP-containment-conformance.test.ts in it, so the armed-gate property is verified under effective containment
+- J-CAP-t3-review-r4 passes 38/38 three times locally on a branch that touches no MCP file; the CI failure was a 400 ms timing race, recorded as debt
 
 **Limits:**
 
@@ -80,4 +82,4 @@
 - The security-conformance battery is not written: it needs a decision on how a test agent is injected into a governed Workbench, or acceptance of a projection-level assertion instead.
 - SLP-CW-1: plan establishment is not yet scoped to the agent's planning context, because the projection keys on payload.sessionId; no current attacker path, but the invariant is violated.
 
-**Next:** Merge Workbench #54, then close SLP-CW-1 (needs the scopeId-as-session decision), condition 1's runId check, condition 2's target-identity half, condition 5 on every contained world, and condition 6 (evidence carries the producing world's determination).
+**Next:** Close SLP-CW-1 (plan establishment scoping, needs the scopeId-as-session decision), condition 1's runId check, condition 2's target-identity half, condition 5 on every contained world, then condition 6 (evidence carries the producing world's determination) which is the only unstarted condition.
