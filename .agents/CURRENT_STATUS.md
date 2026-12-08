@@ -1,17 +1,18 @@
 # Current status
 
-**Status revision:** 487
+**Status revision:** 488
 
-**Stage:** Semantic Least Privilege: slice 2 (emission seam) open as Cognate PR #106
+**Stage:** Semantic Least Privilege: slices 3-4 open as Cognate PR #107; Workbench #41 closed as superseded
 
-**Summary:** Slice 2 of the SLP implementation is open as Cognate PR #106 (feat/slp-emission, afe200b9): Governor decides event.emit through the existing ActionPolicy, the guard sits in append so every run append including the terminal is decided, and a refusal throws before store.commit, so an unauthorised event is never persisted. The caller is the principal the runtime folded from the run first committed event, reused for the run context, so a payload claiming another identity cannot reach the decision; the agent rides the single optional request field. Opt-in through one RuntimeOptions option. The continuation record carries the slice-2 detail and the three remaining steps: runtime admission, the structural bypass test, and event.establish with the sessionTaskBindings vertical proof. No settlement condition is satisfied and nothing is verified under effective containment.
+**Summary:** Slices 3 and 4 of the SLP implementation are open as Cognate PR #107. Slice 3 closes the failure mode where a refused terminal would strand a run active forever: append takes an origin that defaults to agent, so a new internal path is decided unless it opts out, and exactly one site opts out, the terminal write. Bootstrap authority was verified with no circularity: run.started is not appended, run.start is governed on the authenticated caller and the event commits directly, recording startedBy from the caller. Slice 4 separates emitting from establishing: event.emit refuses the write, event.establish decides whether the event may establish authoritative state, and the runtime writes the resulting standing into metadata after spreading caller metadata, refusing any caller-supplied standing outright. Cognate-Workbench #41 was closed as superseded after file-by-file verification that all its work landed via #47 and that its only remaining delta was a regression deleting legacy escalation event names; the remote branch was deleted. The Workbench vertical proof is blocked on a Cognate release, because the Workbench consumes Cognate from npm at published versions.
 
 **Verified:**
 
-- Cognate PR #106: three behavioural tests pass (refused emission not committed and the run fails; the decision sees the recorded principal and agent whatever the payload claims; without the option nothing is decided and the run completes)
-- Cognate: bun run typecheck clean on feat/slp-emission
-- PR #198 (continuation record, rev 486) merged to SEA-Forge main
-- reconciled: execution of git worktree add must run under a background watchdog; a foreground 30s cap left a locked initializing worktree with 12555 staged deletions, cleared with git worktree remove -f -f
+- Cognate PR #107: 9 behavioural tests pass in packages/runtime-bun/test/event-authority.test.ts and bun run typecheck is clean
+- provenance verified at origin: run.started commits via store.commit (service.ts:139) after run.start is governed on the authenticated caller (service.ts:60); startedBy and startedByKind come from caller.actor, so the emission rule never authorises the event that establishes the identity it relies on
+- terminal integrity: with every emission refused the run still ends failed with run.failed recorded; the runtime terminal is provably not sent to the policy (exact-array assertion); an agent emitting run.completed is refused
+- standing: decision when establishment is allowed, claim when refused, enforcement for the runtime terminal, legacy when nothing is enforced; a caller that passes standing still receives the runtime value
+- Cognate-Workbench #41 verified superseded by #47 with byte-identical files and one regression-only delta; closed with evidence and the remote branch deleted
 
 **Limits:**
 
@@ -38,5 +39,8 @@
 - Cognate-Workbench #41 is DIRTY and touches operatorGuard.ts, safeMode.ts, types.ts and server.ts, the files later slices need. Reconcile with it, never overwrite it.
 - SLP slice 2: optionality is not yet an enforcement guarantee. Without the admission check the next slice adds, a governed host could run unenforced by silence.
 - The append-path bypass test does not exist yet, so coverage is asserted by one guard rather than proven structurally.
+- SLP: the structural append-path bypass test is still not written; coverage rests on one guarded chokepoint plus a fail-closed default, which is not the same as a test that detects a new bypass path.
+- SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
+- SLP settlement: no condition is satisfied and nothing is verified under effective containment.
 
-**Next:** Merge Cognate PR #106 when green; then slice 3: runtime admission (refuse to start when enforcement is required and the policy cannot answer, and the Workbench authoritative-mode check refuses unless enforcement is on), the structural append-path conformance test, then event.establish through sessionTaskBindings for the vertical proof.
+**Next:** Merge Cognate PR #107 when green; cut a Cognate release containing slices 1-4; bump the Cognate-Workbench pin; then supply the standing resolver, make sessionTaskBindings refuse and count non-authoritative standings, add the authoritative-mode admission check, and run the vertical behavioural proof. Write the structural append-path test alongside it.
