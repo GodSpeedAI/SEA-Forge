@@ -1,18 +1,16 @@
 # Current status
 
-**Status revision:** 488
+**Status revision:** 489
 
-**Stage:** Semantic Least Privilege: slices 3-4 open as Cognate PR #107; Workbench #41 closed as superseded
+**Stage:** SLP: 0.13.0 recovery verified; 0.14.0 released; Workbench vertical implemented
 
-**Summary:** Slices 3 and 4 of the SLP implementation are open as Cognate PR #107. Slice 3 closes the failure mode where a refused terminal would strand a run active forever: append takes an origin that defaults to agent, so a new internal path is decided unless it opts out, and exactly one site opts out, the terminal write. Bootstrap authority was verified with no circularity: run.started is not appended, run.start is governed on the authenticated caller and the event commits directly, recording startedBy from the caller. Slice 4 separates emitting from establishing: event.emit refuses the write, event.establish decides whether the event may establish authoritative state, and the runtime writes the resulting standing into metadata after spreading caller metadata, refusing any caller-supplied standing outright. Cognate-Workbench #41 was closed as superseded after file-by-file verification that all its work landed via #47 and that its only remaining delta was a regression deleting legacy escalation event names; the remote branch was deleted. The Workbench vertical proof is blocked on a Cognate release, because the Workbench consumes Cognate from npm at published versions.
+**Summary:** Cognate 0.13.0 is published and its integrity verified independently of the green run: npm latest is 0.13.0, all 46 component tags and every package gitHead resolve to 9fd7377d, and the GitHub release was corrected to that commit with notes rewritten to describe what actually shipped. The recovery's root cause is now loud at its source. Cognate 0.14.0 was merged and is publishing the two review-driven fixes. On the Workbench the first vertical is implemented against the settled authority semantics: the runtime is created with eventAuthority enforce, the action policy grants establishment per event type rather than inheriting the app default, the session-task-bindings projection refuses any standing that is not decision or enforcement and counts refusals instead of dropping them, and admission refuses to start when the runtime reports it is not enforcing.
 
 **Verified:**
 
-- Cognate PR #107: 9 behavioural tests pass in packages/runtime-bun/test/event-authority.test.ts and bun run typecheck is clean
-- provenance verified at origin: run.started commits via store.commit (service.ts:139) after run.start is governed on the authenticated caller (service.ts:60); startedBy and startedByKind come from caller.actor, so the emission rule never authorises the event that establishes the identity it relies on
-- terminal integrity: with every emission refused the run still ends failed with run.failed recorded; the runtime terminal is provably not sent to the policy (exact-array assertion); an agent emitting run.completed is refused
-- standing: decision when establishment is allowed, claim when refused, enforcement for the runtime terminal, legacy when nothing is enforced; a caller that passes standing still receives the runtime value
-- Cognate-Workbench #41 verified superseded by #47 with byte-identical files and one regression-only delta; closed with evidence and the remote branch deleted
+- 0.13.0: npm latest confirmed, 46 component tags and package gitHead all at 9fd7377d, release target corrected from 8b00d6d3, notes rewritten
+- 0.14.0 merged as 350a5016 and publishing #108 (standing read from the runtime record) and #109 (paired assignment event carries its standing)
+- Workbench: sessionTaskBindings projection refuses undefined, claim and legacy standing; ESTABLISHING_EVENT_TYPES is a per-type grant; admission refuses a runtime that is not enforcing
 
 **Limits:**
 
@@ -42,5 +40,6 @@
 - SLP: the structural append-path bypass test is still not written; coverage rests on one guarded chokepoint plus a fail-closed default, which is not the same as a test that detects a new bypass path.
 - SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
 - SLP settlement: no condition is satisfied and nothing is verified under effective containment.
+- The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
 
-**Next:** Merge Cognate PR #107 when green; cut a Cognate release containing slices 1-4; bump the Cognate-Workbench pin; then supply the standing resolver, make sessionTaskBindings refuse and count non-authoritative standings, add the authoritative-mode admission check, and run the vertical behavioural proof. Write the structural append-path test alongside it.
+**Next:** Pin the Workbench to 0.14.0 when the publish completes, run the vertical tests (establishment allowed, refused, undefined standing, replay and rebuild), then bring the remaining authority-critical projections under the same invariant and then the guards and containment admission.
