@@ -487,3 +487,29 @@ that CI rejected and the prefix case `.database` vs `.data`).
 **Note on what this does and does not prove:** the guard is unit-verified at the predicate. The end-to-end refusal is
 covered by the containment suite only insofar as that suite selects workspaces, so the real proof belongs with the
 security-conformance battery under effective containment, not here.
+
+## Slice 7: the checkpoint trap CI found after the guard was right
+
+Two defects surfaced once the containment job went green and the shards ran:
+
+1. **A wrapped projection kept its inner version.** Wrapping changes what a projection folds, but `version` was copied
+   verbatim, and the runner compares versions by **string equality** (`runner.ts:140`). Every checkpoint written before
+   the establishment rule would have been reused, keeping rows a rebuild would not reproduce. The wrapper now reports
+   `<inner>+slp1` (`RULE_VERSION`), and a conformance test fails if any wrapped projection reports a plain version. One
+   line fixes all ten, instead of ten remembered bumps.
+2. **`J-CONTEXT-BUDGET` selected the app home itself as its workspace** — the exact layout default 22 forbids. The
+   subject of that test is budget accounting, so the fixture now creates and selects a workspace beneath the home. This
+   is a fixture correction, not a weakening: the guard's assertion is unchanged and covered in `slp-authority`.
+
+**Evidence:** `tsc` clean; 17 tests in `test/slp-authority.test.ts`; `J-CONTEXT-BUDGET-billing` 3 pass;
+`containment (linux)` green on the commit that narrowed the guard.
+
+**What is left, precisely.** Each remaining item needs a decision or a release boundary, not more typing in this file:
+
+| Item | Why it cannot be done inside this repository today |
+| --- | --- |
+| `read` joins the authority plane as `read.scope` (G1) | needs a new action in Cognate's `ActionPolicy` union → Cognate release → Workbench pin |
+| Default 23, the rebuild takes the drain gate | the rebuild lives in Cognate's `ProjectionRunner` |
+| Default 24, the operator preflight | a new read surface with no consumer yet; that is a product decision, not an implementation gap |
+| `workbench` and `session-assignment-bindings` out of `PENDING_AUTHORITY` | enumeration of ~50 families / a standing for `run.started`, which is a `store.commit` outside `append` |
+| Security-conformance battery under containment | needs the enumerated set above to assert against |
