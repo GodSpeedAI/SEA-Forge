@@ -623,3 +623,37 @@ assignment binding. It is now stamped `enforcement`, with a test asserting the s
 **Frontier after this:** merge Workbench #52 and Cognate #113; release Cognate; bump the pin; wrap
 `session-assignment-bindings` (then `PENDING_AUTHORITY` is empty); default 23 needs the same release train because the
 rebuild lives in `ProjectionRunner`; then the security-conformance battery under effective containment.
+
+## Slice 12: 0.15.0, and the gate that failed on its own propagation
+
+Workbench #52 (producer table, gated `workbench`) and Cognate #113 (`run.started` standing) merged; release-please cut
+**0.15.0**; the publish matrix ran; and then **the release failed its own publication gate** on
+`cognate-store-postgres` — which was published and answered `200` four minutes later.
+
+That is the same npm propagation window I had already been burned by on `cognate-store-memory@0.14.0`, and the script I
+wrote to prevent the earlier mistake repeated it. **A gate that fails on propagation is worse than no gate**, because it
+teaches everyone to re-run rather than read it. **Cognate #115** gives the clean-install check a bounded retry window
+(6 × 60 s), prints the mismatch per attempt so a real gap is visible while it waits, and fails only after the window
+closes. Three tests: the pass case, the terminal failure with `attempts: 1`, and a package that appears on the second
+attempt.
+
+**The closure is complete and verified independently:** all **45** packages answer `200` at `0.15.0`, checked against
+the manifest rather than a hand-kept list.
+
+## Slice 13: the last projection, and `PENDING_AUTHORITY` is empty
+
+The pin moved to 0.15.0 in **both** `dependencies` and `overrides` (59 pins), and `J-WP23-assignment-binding` passes 4/4
+— the proof that the stamped `run.started` reaches the gated projection. A nine-suite sweep passes 47/47. Workbench #53
+carries it.
+
+`RUNTIME_STAMPED_EVENT_TYPES` now names the whole class of writes that commit outside the append seam and are stamped by
+the runtime: the lifecycle recorder and `run.started`. That class is closed.
+
+**One gap found in the release machinery, recorded rather than papered over:** re-dispatching `publish-released-version`
+after a release is finalized fails at *Tag SDK packages*, because the tag step is not idempotent even though the publish
+matrix is. Recovery therefore reports failure on a complete closure. It fails safe — it under-reports, never
+over-reports — but it is wrong and should be fixed.
+
+**Frontier now:** merge #53 and #115; then default 23 (the rebuild drain gate, which lives in Cognate's
+`ProjectionRunner` and so needs the same release train); then the security-conformance battery under effective
+containment, which is now unblocked because every projection declares what it establishes.

@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 500
+**Status revision:** 501
 
-**Stage:** SLP slice 9-11: producer table transcribed (Workbench #52), the workbench projection gated, run.started stamped (Cognate #113)
+**Stage:** SLP: Cognate 0.15.0 shipped and verified (45/45 packages); every projection gated, PENDING_AUTHORITY empty (Workbench #53)
 
-**Summary:** The owner resolved the plan-family gap: agent.coding may establish the four plan types directly, enumerated, scoped to planning context, and proven not to leak into task contracts or approvals. ESTABLISHING_PRODUCERS now maps each event type to the agents that may establish it and the policy compares against the run agent the runtime recorded. Three of my classifications were wrong and each was caught by a refused event, not by review: the plan types come from agent.coding, harness.session.recorded from agent.harness, and the capability-lifecycle and grant families from the recording run. The workbench projection, 64 types, is now gated; the lifecycle recorder - the one store.commit outside the append seam - stamps enforcement so the system recorder has an authority context; and run.started is stamped in Cognate so the last pending projection can be wrapped after a release. Logged one observed debt: J-CAP-suspend's resume-while-draining case asserts a race it never awaits, which is why it fails intermittently in CI and passed on every local run; a retry would hide a real regression, so the fixture needs a deterministic in-flight signal instead. Workbench #52 was re-cut to re-run the shard.
+**Summary:** Workbench #52 and Cognate #113 merged, release-please cut 0.15.0, and the release then failed its own publication gate on a package that npm had not yet propagated - the same window that caught me by hand on 0.14.0. The gate now retries inside a bounded window (Cognate #115) instead of teaching everyone to re-run, and the closure is verified complete independently: all 45 packages answer 200 at 0.15.0. The pin moved in both dependencies and overrides, J-WP23-assignment-binding passes 4/4 proving the stamped run.started reaches the gated projection, and a nine-suite sweep passes 47/47. PENDING_AUTHORITY is empty.
 
 **Verified:**
 
@@ -26,6 +26,10 @@
 - J-CAP-suspend and J-CAP-mcp 34 pass with the workbench projection gated
 - eight-suite sweep 27 pass / 6,345 assertions: J-WB-protected-evidence, J-WB-review-gate, J-WB-task-contract, J-E-plan, J-TASK-session-scope, J-CAP-reload, J-CAP-prerequisite, J-CAP-safemode
 - Cognate event-authority 12 pass with the run.started standing assertion
+- all 45 release packages answer 200 at 0.15.0, checked against the manifest rather than a hand-kept list
+- J-WP23-assignment-binding 4 pass with the 0.15.0 pin: the stamped run.started reaches the gated projection
+- nine-suite sweep 47 pass / 0 fail after the pin bump
+- Cognate tests/release-publication 16 pass including the propagation-retry case
 
 **Limits:**
 
@@ -68,5 +72,6 @@
 - session-assignment-bindings is still unwrapped: it needs Cognate #113 released and the pin bumped.
 - A literal grep is not an emitter census: loop-driven emissions and test helpers were missed and only an actual refused event found them.
 - J-CAP-suspend:113 is intermittently red in CI for a fixture race, recorded in OBSERVED_DEBT; it is not caused by the authority work and passed on re-run.
+- Re-dispatching publish-released-version after finalization fails at the tag step, which is not idempotent; it fails safe but reports a complete closure as a failure.
 
-**Next:** Merge Workbench #52 and Cognate #113, release Cognate, bump the Workbench pin, wrap session-assignment-bindings (which empties PENDING_AUTHORITY), then default 23 in the same release train, then the security-conformance battery under effective containment.
+**Next:** Merge Workbench #53 and Cognate #115, then default 23 (the rebuild drain gate in Cognate ProjectionRunner, needing the same release train), then the security-conformance battery under effective containment.
