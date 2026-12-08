@@ -1452,3 +1452,18 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
 - Observed: 2026-12-05.
 - Details and close condition: `.agents/DEBT.md` REL-01. The owner asked for the full entry to live there.
 - Impact: releases stay below 1.0 (`bump-minor-pre-major`, PR #179) until the public surfaces have a deprecation rule.
+
+### J-CAP-suspend: resume-while-draining asserts a race it does not await
+- Date: 2026-12-08
+- Location: `test/J-CAP-suspend.test.ts:113` (resume while a graceful stop is still draining)
+- Debt: the test suspends 100 ms into a 300 ms in-flight MCP call and then asserts `respawned` immediately. Under CI
+  scheduling the in-flight call has not necessarily reached the server when the suspend commits, so the drain produces no
+  terminal record and `resume` legitimately returns `respawned: []`. It fails intermittently (observed on Workbench #51
+  at commit 9dd76d6 and again on #52 at 0c192aa) and passed on every local run and on re-run. The test name states the
+  behaviour it wants (resume waits for the terminal record), so a retry around the assertion would hide a real
+  regression; the fixture needs a deterministic "the call is in flight" signal before the suspend.
+- Evidence: `J-CAP-suspend.test.ts:113` annotation diff on `"respawned"`; 34 pass locally for J-CAP-suspend + J-CAP-mcp;
+  passes 7/7 twice standalone.
+- Confidence: high
+- Closure: add a deterministic in-flight signal to the stub before suspending (or have `installAndStart` return one), then
+  assert without retry. `test/J-CAP-suspend.test.ts` and the mcp stub helper. Size S.

@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 499
+**Status revision:** 500
 
 **Stage:** SLP slice 9-11: producer table transcribed (Workbench #52), the workbench projection gated, run.started stamped (Cognate #113)
 
-**Summary:** The owner resolved the plan-family gap: agent.coding may establish the four plan types directly, enumerated, scoped to planning context, and proven not to leak into task contracts or approvals. ESTABLISHING_PRODUCERS now maps each event type to the agents that may establish it and the policy compares against the run agent the runtime recorded. Three of my classifications were wrong and each was caught by a refused event, not by review: the plan types come from agent.coding, harness.session.recorded from agent.harness, and the capability-lifecycle and grant families from the recording run. The workbench projection, 64 types, is now gated; the lifecycle recorder - the one store.commit outside the append seam - stamps enforcement so the system recorder has an authority context; and run.started is stamped in Cognate so the last pending projection can be wrapped after a release.
+**Summary:** The owner resolved the plan-family gap: agent.coding may establish the four plan types directly, enumerated, scoped to planning context, and proven not to leak into task contracts or approvals. ESTABLISHING_PRODUCERS now maps each event type to the agents that may establish it and the policy compares against the run agent the runtime recorded. Three of my classifications were wrong and each was caught by a refused event, not by review: the plan types come from agent.coding, harness.session.recorded from agent.harness, and the capability-lifecycle and grant families from the recording run. The workbench projection, 64 types, is now gated; the lifecycle recorder - the one store.commit outside the append seam - stamps enforcement so the system recorder has an authority context; and run.started is stamped in Cognate so the last pending projection can be wrapped after a release. Logged one observed debt: J-CAP-suspend's resume-while-draining case asserts a race it never awaits, which is why it fails intermittently in CI and passed on every local run; a retry would hide a real regression, so the fixture needs a deterministic in-flight signal instead. Workbench #52 was re-cut to re-run the shard.
 
 **Verified:**
 
@@ -67,5 +67,6 @@
 - Producer-aware establishment is NOT implemented: it would refuse the agent-emitted plan family, which the mapping table does not cover.
 - session-assignment-bindings is still unwrapped: it needs Cognate #113 released and the pin bumped.
 - A literal grep is not an emitter census: loop-driven emissions and test helpers were missed and only an actual refused event found them.
+- J-CAP-suspend:113 is intermittently red in CI for a fixture race, recorded in OBSERVED_DEBT; it is not caused by the authority work and passed on re-run.
 
 **Next:** Merge Workbench #52 and Cognate #113, release Cognate, bump the Workbench pin, wrap session-assignment-bindings (which empties PENDING_AUTHORITY), then default 23 in the same release train, then the security-conformance battery under effective containment.
