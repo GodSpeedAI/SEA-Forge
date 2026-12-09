@@ -232,17 +232,26 @@ fn check_nonempty(name: &'static str, value: &str) -> Result<(), ContractRejecti
 }
 
 fn check_ref(name: &'static str, reference: &RecordRef) -> Result<(), ContractRejection> {
+    check_ref_present(name, reference)?;
+    match reference.qualification {
+        LinkQualification::Qualified => Ok(()),
+        LinkQualification::Stale => Err(ContractRejection::StaleLink(name)),
+        LinkQualification::Unqualified => Err(ContractRejection::UnqualifiedLink(name)),
+    }
+}
+
+/// Completeness of a reference, independent of its qualification: owner, kind, identity and revision
+/// are all present. Used where an unsettled record must preserve the reference it was judged on even
+/// when that reference is not qualified.
+fn check_ref_present(name: &'static str, reference: &RecordRef) -> Result<(), ContractRejection> {
     if reference.owner.is_empty()
         || reference.kind.is_empty()
         || reference.identity.is_empty()
         || reference.revision.is_empty()
     {
-        return Err(ContractRejection::MissingRequiredLink(name));
-    }
-    match reference.qualification {
-        LinkQualification::Qualified => Ok(()),
-        LinkQualification::Stale => Err(ContractRejection::StaleLink(name)),
-        LinkQualification::Unqualified => Err(ContractRejection::UnqualifiedLink(name)),
+        Err(ContractRejection::MissingRequiredLink(name))
+    } else {
+        Ok(())
     }
 }
 
@@ -306,7 +315,8 @@ pub fn validate_admission_binding(binding: &AdmissionBinding) -> Result<(), Cont
     check_nonempty("governing_context", &binding.governing_context)?;
     match &binding.criterion_digest.source {
         Some(source)
-            if source.identity == binding.criterion.identity
+            if source.owner == binding.criterion.owner
+                && source.identity == binding.criterion.identity
                 && source.revision == binding.criterion.revision => {}
         Some(_) => return Err(ContractRejection::MismatchedLink("criterion_digest")),
         None => return Err(ContractRejection::DigestSourceMissing("criterion_digest")),
@@ -372,7 +382,19 @@ pub fn validate_criterion_decision(decision: &CriterionDecision) -> Result<(), C
     if decision.operation_receipts.is_empty() {
         return Err(ContractRejection::MissingRequiredLink("operation_receipts"));
     }
-    check_ref("observation", &decision.observation)?;
+    // The observation must be complete on every decision. Its qualification is enforced only for an
+    // accepted decision: an unsettled diagnostic preserves the reference it was judged on even when
+    // that evidence is unqualified or stale — that is exactly why the decision is unsettled.
+    check_ref_present("observation", &decision.observation)?;
+    if decision.outcome == DecisionOutcome::Accepted {
+        match decision.observation.qualification {
+            LinkQualification::Qualified => {}
+            LinkQualification::Stale => return Err(ContractRejection::StaleLink("observation")),
+            LinkQualification::Unqualified => {
+                return Err(ContractRejection::UnqualifiedLink("observation"))
+            }
+        }
+    }
     if decision.reasons.is_empty() {
         return Err(ContractRejection::MissingRequiredLink("reasons"));
     }

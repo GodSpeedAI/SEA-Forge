@@ -1,6 +1,6 @@
 # ADR: Convergent governed execution — bind the approved criterion at allow
 
-Status: accepted, 2026-12-09 (convergent governed execution, ticket #210; settlement-side criterion decision added by ticket #212). Additive under ADR-018.
+Status: accepted, 2026-12-09 (convergent governed execution, ticket #210; settlement-side criterion decision added by ticket #212; comparison settlement and per-comparison accounting added by ticket #228; capability improvement from settled varied comparisons added by ticket #230). Additive under ADR-018.
 
 ## Context
 
@@ -65,6 +65,65 @@ possible, reusing the frozen `cge.criterion-decision.v1` shape rather than a new
   binding writes no criterion decision; it remains inspectable.
 
 The governing specification records it in `.agents/specs/spec-full.md` §7.2.3.
+
+### Comparison settlement and per-comparison accounting (ticket #228)
+
+An experiment Task's frozen contract declares a comparison; settlement evaluates its fixed rule once over
+the linked settled rounds and accounts per eligible comparison.
+
+* **Freeze the declaration.** The `cge.experiment-declaration.v1` record (baseline, intervention, scoring
+  command, repeats, allocation, eligibility, the fixed rule and its parameters, observable property,
+  comparison conditions, budget and the declared independent unit) is frozen with the existing
+  canonical-digest and idempotent append-once ledger checks: an invalid rule, threshold, bound, missing link
+  or empty field is refused, re-freezing identical content is idempotent, and a substitution at the same
+  revision is refused — a substitution is a new approved revision. The six fixed rules live in
+  `sea-forge-settlement` and this path never reimplements one.
+* **Resolve the frozen state and the linked rounds.** Settlement refuses a presented declaration that does
+  not hash to its pinned `declaration_digest` (`declaration_digest_mismatch`), refuses a `criterion_digest`
+  that is not the one bound at allow (`criterion_digest_mismatch`), resolves the frozen declaration from
+  durable state (freezing it on first settlement and refusing a later substitution at the same revision),
+  and resolves the linked settled rounds before the rule evaluates — empty or nonexistent lineage cannot
+  support a comparison (`unresolved_lineage`).
+* **One settlement per eligible comparison.** The frozen rule is evaluated once and one authoritative
+  `cge.comparison-settlement.v1` is emitted in the existing settlement ledger, recording the rule decision,
+  its deterministic basis and report-only metrics, the comparison lineage, every exclusion with its reason
+  (`refused`, `failed`, `incomplete`, `inconclusive`, `missing_pair`, `budget_exhausted`, `ineligible`) and
+  the unresolved conditions. The settlement is keyed per comparison identity, so each eligible comparison
+  yields exactly one settlement (the one denominator entry); retries stay within their original comparison,
+  and late evidence or a duplicate delivery cannot produce a second one. The minimal settlement receipt
+  (ADR-016) is unchanged.
+
+The governing specification records it in `.agents/specs/spec-full.md` §7.2.4.
+
+### Capability improvement from settled varied comparisons (ticket #230)
+
+Only `sea-forge-capability` records capability improvement, and only from settled experiment Tasks under
+declared meaningful variation; from a campaign's comparison settlements it produces the recorded
+`cge.capability-improvement.v1`, additive under ADR-018.
+
+* **Q37 accounting.** Each **eligible** comparison enters the denominator counted exactly once, including
+  the refused, failed, incomplete and inconclusive ones; only a qualifying supportive settlement enters the
+  numerator, at most once per comparison. A retry is the same comparison identity and a repeated execution
+  of one opportunity is not a separate independent unit, so neither adds coverage or a unit.
+* **Promotion needs both Q30 conditions.** At least three supporting settlements from **separate declared
+  independent units**, each unit contributing at most one, and an observed rate of supporting settlements
+  over eligible comparisons of at least `0.70`. An exclusion leaves the denominator only with a recorded
+  reason under the frozen eligibility rules; an ineligible comparison with no recorded reason is not
+  silently dropped — it stays in the denominator and blocks promotion. The record quotes its contributing
+  settlement references and the frozen rule and publishes the numerator, denominator, outcome breakdown and
+  uncertainty so an operator can trace each contributing settlement.
+* **Uncertainty adds no gate.** It names the declared independent sampling unit and adds no promotion gate.
+  A binomial interval appears only for comparisons justified as independent with a common rate; shared
+  tasks or conditions are kept as whole groups with the group count reported and no interval; and a sample
+  that cannot support an interval (including a unanimous sample, whose interval would be falsely precise)
+  shows the observed counts and the limitation explicitly.
+* **No rewrites.** A linked loss of qualification (#223) removes the affected comparison, so current
+  standing is recomputed from the remaining evidence; the assessment is a pure function of its inputs, so
+  history is not rewritten and a rebuild is byte-identical modulo `rebuilt_at`. A self-declared or local
+  claim cannot promote, because a declaration that fails §7.2.1's admission is not a qualifying
+  declaration.
+
+The governing specification records it in `.agents/specs/spec-full.md` §7.2.5.
 
 ## Consequences
 

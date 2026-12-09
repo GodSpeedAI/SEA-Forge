@@ -355,7 +355,7 @@ fn declaration() -> ExperimentDeclaration {
     }
 }
 
-fn comparison_request(document: Value, criterion_sha256: &str) -> Value {
+fn comparison_request(op: &str, document: Value, criterion_sha256: &str) -> Value {
     let declaration = declaration();
     let declaration_digest = declaration.digest().unwrap();
     let request = ComparisonRequest {
@@ -380,10 +380,11 @@ fn comparison_request(document: Value, criterion_sha256: &str) -> Value {
             reason: ExclusionReason::Refused,
             detail: "authority refused the round".into(),
         }],
+        // The comparison links the criterion decision committed for the settled round of `op`.
         lineage: vec![reference(
-            "realitytrace",
+            "sea-forge",
             "criterion_decision",
-            "cd:1",
+            &format!("criterion-decision:crit:loop-1:attempt-{op}"),
             "rev-1",
         )],
         eligible: true,
@@ -420,6 +421,7 @@ async fn a_comparison_is_evaluated_once_over_its_linked_rounds_through_the_socke
     let op = admitted_and_observed(&mut cell, &world).await;
 
     let evidence = comparison_request(
+        op,
         json!({"claim_id": "C1", "outcome": "accepted"}),
         CRITERION_DIGEST,
     );
@@ -437,7 +439,10 @@ async fn a_comparison_is_evaluated_once_over_its_linked_rounds_through_the_socke
     assert_eq!(settlement["rule"], "fields_present");
     assert_eq!(settlement["independent_unit"], "task-family:config-migrate");
     assert_eq!(settlement["eligible"], true);
-    assert_eq!(settlement["lineage"][0]["identity"], "cd:1");
+    assert_eq!(
+        settlement["lineage"][0]["identity"],
+        format!("criterion-decision:crit:loop-1:attempt-{op}")
+    );
     assert_eq!(settlement["exclusions"][0]["reason"], "refused");
 
     // Exactly one accounting entry per eligible comparison.
@@ -474,6 +479,7 @@ async fn a_mismatched_criterion_digest_is_refused_through_the_socket() {
 
     let mismatched = "d".repeat(64);
     let evidence = comparison_request(
+        op,
         json!({"claim_id": "C1", "outcome": "accepted"}),
         &mismatched,
     );
@@ -501,6 +507,7 @@ async fn late_evidence_does_not_write_a_second_comparison_settlement() {
     let op = admitted_and_observed(&mut cell, &world).await;
 
     let first = comparison_request(
+        op,
         json!({"claim_id": "C1", "outcome": "accepted"}),
         CRITERION_DIGEST,
     );
@@ -515,7 +522,7 @@ async fn late_evidence_does_not_write_a_second_comparison_settlement() {
     assert_eq!(settled["ok"], true, "{settled}");
 
     // A late observation that changes the comparison is refused, not recorded as a second settlement.
-    let late = comparison_request(json!({"claim_id": "C1"}), CRITERION_DIGEST);
+    let late = comparison_request(op, json!({"claim_id": "C1"}), CRITERION_DIGEST);
     let refused = settle(&mut cell, op, "late", None, Some(late)).await;
     assert_eq!(
         refused["comparison_settlement_refused"]["error_class"], "comparison_settlement_refused",

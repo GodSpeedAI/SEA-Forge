@@ -165,10 +165,14 @@ fn approved_escalation(c: &Cell, op: &str) -> String {
     id
 }
 
-/// Admit `op` on the evidence-eligible path, relying on `relies_on`. The request itself needs no
-/// `approval_id`: the binding's `approval_ref` names the approved approval for the criterion.
+/// Admit `op` on the evidence-eligible path, relying on `relies_on`. The approval is the one for the
+/// gated operation the binding names: the outer request carries it, and the binding references the
+/// same approval, exactly as the production Workbench path submits them.
 fn admit(c: &Cell, op: &str, approval: &str, relies_on: Value) -> CepDecision {
-    let mut req = auth_request(&c.world, op, "agent.echo");
+    let escalated_op = approval.strip_prefix("apr-").expect("approval id");
+    let mut req = auth_request(&c.world, op, "crit.rt");
+    req["extensions"]["godspeed.authority_request"]["approval_id"] = json!(approval);
+    req["lineage_refs"] = json!([format!("env-authority_request-{escalated_op}")]);
     req["extensions"]["godspeed.authority_request"]["admission_binding"] =
         admission_binding(op, approval, relies_on);
     with(c, |s| s.decide(&req, &svc()).unwrap())

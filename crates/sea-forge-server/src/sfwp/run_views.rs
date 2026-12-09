@@ -652,13 +652,43 @@ fn enum_str<T: Serialize>(value: &T) -> String {
 /// Read the run's authoritative criterion decision, when the settlement path
 /// wrote one.
 ///
-/// The `cge.criterion-decision.v1` record is projected into the run directory
-/// beside `settlement.json` and `authority.json`. Absence — no record, an
-/// unreadable one, a malformed one, or one above the read cap — is *no
-/// decision*: the run stays unsettled. It is never an error and never a
-/// fabricated outcome, exactly as a missing settlement degrades (SUP-09c).
-fn read_criterion_decision(dir: &Path) -> Option<CriterionDecision> {
-    read_json(&dir.join("criterion-decision.json"))
+/// The `cge.criterion-decision.v1` record is committed into the settlement
+/// ledger (#212); a run-local `criterion-decision.json` is an optional
+/// projection beside `settlement.json` and `authority.json`. The read side
+/// prefers the run-local projection when present, and otherwise resolves the
+/// run's operation from its recorded authority decision and reads the committed
+/// ledger record back, so a run settled by the real settlement path exposes its
+/// decision. Absence — no record, an unreadable one, a malformed one, or one
+/// above the read cap — is *no decision*: the run stays unsettled. It is never
+/// an error and never a fabricated outcome, exactly as a missing settlement
+/// degrades (SUP-09c).
+fn read_criterion_decision(dir: &Path, root: &Path) -> Option<CriterionDecision> {
+    if let Some(decision) = read_json(&dir.join("criterion-decision.json")) {
+        return Some(decision);
+    }
+    let operation_id = run_operation_id(dir)?;
+    sea_forge_settlement::criterion::committed_criterion_decision(root, &operation_id)
+        .ok()
+        .flatten()
+}
+
+/// The operation a run's recorded authority decision governed, when
+/// `authority.json` names one (as a single decision or an array of them). This
+/// is the run-to-operation link the committed criterion-decision lookup uses; a
+/// run with no such link reads *no decision* rather than guessing one.
+fn run_operation_id(dir: &Path) -> Option<String> {
+    let value: serde_json::Value = read_json(&dir.join("authority.json"))?;
+    let decisions = match value {
+        serde_json::Value::Array(items) => items,
+        other => vec![other],
+    };
+    decisions.iter().find_map(|decision| {
+        decision
+            .pointer("/action_request/action/parameters/operation_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    })
 }
 
 /// Project a reference to another owner's material, dropping the link
@@ -687,14 +717,24 @@ fn project_digest(digest: &ClaimedDigest) -> DigestProjection {
 }
 
 /// The evidence references one criterion decision relies on: the qualifying observation, the
-/// containment showing that qualified it, and the measured material's pinned revision. Each is a
-/// dependency a later loss of qualification can disqualify (#223, Q44/Q48).
+/// containment showing that qualified it, the measured material's pinned revision and the instrument
+/// the measurement was taken with. Each is a dependency a later loss of qualification can disqualify
+/// (#223, Q44/Q48).
 fn decision_dependencies(decision: &CriterionDecision) -> Vec<RecordRef> {
     let mut deps = vec![decision.observation.clone()];
     if let Some(showing) = &decision.matching_showing {
         deps.push(showing.clone());
     }
     if let Some(source) = &decision.measured_material.digest.source {
+        deps.push(RecordRef {
+            owner: source.owner.clone(),
+            kind: source.kind.clone(),
+            identity: source.identity.clone(),
+            revision: source.revision.clone(),
+            qualification: LinkQualification::default(),
+        });
+    }
+    if let Some(source) = &decision.instrument_digest.source {
         deps.push(RecordRef {
             owner: source.owner.clone(),
             kind: source.kind.clone(),
@@ -1178,7 +1218,7 @@ fn list_in(root: &Path, case_id: Option<&str>, snapshots: &RunCaseSnapshots) -> 
 
         let events: Vec<TraceEvent> = read_jsonl(&dir.join("trace.jsonl"));
         let settlement: Option<SettlementEvent> = read_json(&dir.join("settlement.json"));
-        let decision = read_criterion_decision(&dir);
+        let decision = read_criterion_decision(&dir, root);
 
         // A run directory with no readable trace *and* no settlement has
         // nothing to project. Report it rather than rendering an empty row that
@@ -1238,7 +1278,7 @@ pub fn get(root: &Path, run_id: &str) -> Result<RunRecord, RunViewError> {
 
     let events: Vec<TraceEvent> = read_jsonl(&dir.join("trace.jsonl"));
     let settlement: Option<SettlementEvent> = read_json(&dir.join("settlement.json"));
-    let decision = read_criterion_decision(&dir);
+    let decision = read_criterion_decision(&dir, root);
     // #223, Q44/Q48: resolve the CURRENT qualification of the decision's dependencies from the
     // committed loss facts, so the view shows current qualification beside the historical decision
     // and links any loss to the affected dependency. A ledger that cannot be read reports no current

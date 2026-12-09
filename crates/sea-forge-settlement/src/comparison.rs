@@ -387,13 +387,13 @@ impl fmt::Display for ComparisonEvaluationError {
 
 impl std::error::Error for ComparisonEvaluationError {}
 
-/// Evaluate the frozen rule ONCE over the linked inputs and build the authoritative settlement. Total
-/// and fail-closed: every refusal is a distinct error and no settlement is produced for a declaration
-/// that does not match its digest or a criterion that is not the one bound at allow.
-pub fn evaluate_comparison(
+/// The fail-closed contract checks a comparison request must pass before anything is settled: the
+/// declaration satisfies the frozen contract, the presented declaration hashes to its pinned digest,
+/// and the criterion digest is the one bound at allow. Returns the computed declaration digest.
+fn check_contract(
     admitted_criterion: &ClaimedDigest,
     request: &ComparisonRequest,
-) -> Result<ComparisonSettlement, ComparisonEvaluationError> {
+) -> Result<String, ComparisonEvaluationError> {
     request
         .declaration
         .validate()
@@ -408,6 +408,17 @@ pub fn evaluate_comparison(
     if admitted_criterion.sha256 != request.criterion_digest.sha256 {
         return Err(ComparisonEvaluationError::CriterionDigestMismatch);
     }
+    Ok(computed)
+}
+
+/// Evaluate the frozen rule ONCE over the linked inputs and build the authoritative settlement. Total
+/// and fail-closed: every refusal is a distinct error and no settlement is produced for a declaration
+/// that does not match its digest or a criterion that is not the one bound at allow.
+pub fn evaluate_comparison(
+    admitted_criterion: &ClaimedDigest,
+    request: &ComparisonRequest,
+) -> Result<ComparisonSettlement, ComparisonEvaluationError> {
+    let computed = check_contract(admitted_criterion, request)?;
 
     let input = request.inputs.as_rule_input(request.budget_exhausted);
     let evaluation: RuleEvaluation = request
@@ -518,6 +529,72 @@ pub fn commit_comparison_settlement(
     )
 }
 
+/// The frozen experiment declaration committed at its approved revision, when one exists. The
+/// comparison settlement resolves this from durable state rather than trusting the caller's copy, so a
+/// substitution at the same revision cannot decide the settlement.
+pub fn frozen_experiment_declaration(
+    root: &Path,
+    comparison: &RecordRef,
+) -> Result<Option<ExperimentDeclaration>, ForgeError> {
+    let ledger = LedgerStream::open(
+        root,
+        sea_forge_authority::cep::LEDGER_ID,
+        "sea-forge-experiment-declaration-observer",
+    )?;
+    Ok(ledger
+        .read_entries()?
+        .into_iter()
+        .filter(|entry| entry.record_kind == EXPERIMENT_DECLARATION_KIND)
+        .filter_map(|entry| serde_json::from_value::<ExperimentDeclaration>(entry.payload).ok())
+        .find(|declaration| {
+            declaration.comparison.identity == comparison.identity
+                && declaration.comparison.revision == comparison.revision
+        }))
+}
+
+/// Resolve the comparison's linked settled rounds from durable state before the frozen rule is
+/// evaluated. A comparison cannot stand on empty or nonexistent lineage: every linked round must name
+/// a committed criterion decision or comparison settlement, so caller-supplied inputs cannot invent
+/// support that no settled round recorded. A refused, failed or unresolved round is still a recorded
+/// round and resolves — only a round that was never settled is refused here.
+fn resolve_settled_rounds(root: &Path, lineage: &[RecordRef]) -> Result<(), ForgeError> {
+    if lineage.is_empty() {
+        return Err(ForgeError::Plan {
+            class: "comparison_settlement_refused",
+            message: "unresolved_lineage: a comparison must link the settled rounds its inputs derive from"
+                .into(),
+        });
+    }
+    let entries = LedgerStream::open(
+        root,
+        sea_forge_authority::cep::LEDGER_ID,
+        "sea-forge-comparison-lineage-observer",
+    )?
+    .read_entries()?;
+    for reference in lineage {
+        let resolved = entries.iter().any(|entry| {
+            let id = match entry.record_kind.as_str() {
+                "criterion_decision" => entry.payload.get("decision_id").and_then(Value::as_str),
+                COMPARISON_SETTLEMENT_KIND => {
+                    entry.payload.get("settlement_id").and_then(Value::as_str)
+                }
+                _ => None,
+            };
+            id == Some(reference.identity.as_str())
+        });
+        if !resolved {
+            return Err(ForgeError::Plan {
+                class: "comparison_settlement_refused",
+                message: format!(
+                    "unresolved_lineage: linked round {}:{}@{} has no committed record",
+                    reference.kind, reference.identity, reference.revision
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Evaluate and persist the comparison settlement for one comparison in a single step. The returned
 /// settlement is the record written; its commitment is idempotent per comparison.
 pub fn settle_comparison(
@@ -526,6 +603,32 @@ pub fn settle_comparison(
     admitted_criterion: &ClaimedDigest,
     request: &ComparisonRequest,
 ) -> Result<ComparisonSettlement, ForgeError> {
+    // The fail-closed contract checks run first, so a mismatched declaration or criterion digest is
+    // refused with its own distinct error regardless of the lineage.
+    check_contract(admitted_criterion, request).map_err(|error| ForgeError::Plan {
+        class: "comparison_settlement_refused",
+        message: error.to_string(),
+    })?;
+    // The frozen rule, its threshold and its scope cannot change at the same revision once the
+    // declaration is frozen (#228, §7.2.4). Resolve the frozen declaration from durable state: freeze
+    // it on the first settlement, and refuse a presented declaration that differs from the frozen one.
+    match frozen_experiment_declaration(root, &request.declaration.comparison)? {
+        Some(frozen) if frozen != request.declaration => {
+            return Err(ForgeError::Plan {
+                class: "comparison_settlement_refused",
+                message: format!(
+                    "declaration_digest_mismatch: the presented declaration is not the frozen declaration for {}@{}",
+                    request.declaration.comparison.identity, request.declaration.comparison.revision
+                ),
+            });
+        }
+        Some(_) => {}
+        None => {
+            freeze_experiment_declaration(root, actor, &request.declaration)?;
+        }
+    }
+    // Resolve the linked settled rounds BEFORE the frozen rule evaluates the caller-supplied inputs.
+    resolve_settled_rounds(root, &request.lineage)?;
     let settlement =
         evaluate_comparison(admitted_criterion, request).map_err(|error| ForgeError::Plan {
             class: "comparison_settlement_refused",

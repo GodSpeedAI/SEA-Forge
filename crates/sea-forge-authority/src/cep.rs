@@ -128,6 +128,10 @@ pub const ADMISSION_BINDING_INVALID: &str = "admission_binding_invalid";
 pub const ADMISSION_BINDING_PRINCIPAL_MISMATCH: &str = "admission_binding_principal_mismatch";
 /// Deny reason: the binding's approval reference is unknown, or is not an approved approval.
 pub const ADMISSION_BINDING_UNAPPROVED: &str = "admission_binding_unapproved";
+/// Deny reason: the binding's approval reference resolves to an approved approval, but that approval
+/// was granted for a different operation, subject, world or requester than the binding's operation.
+/// An approval for one operation never authorises another.
+pub const ADMISSION_BINDING_SCOPE_MISMATCH: &str = "admission_binding_scope_mismatch";
 /// Settlement refusal: the criterion digest presented for this attempt is not the one bound at allow.
 pub const CRITERION_DIGEST_MISMATCH: &str = "criterion_digest_mismatch";
 /// Deny reason: this admission relies on evidence that later lost its qualification (#223, Q44/Q48).
@@ -1514,7 +1518,35 @@ impl CepAuthorityService<'_> {
             &binding.approval_ref,
             sea_forge_core::timefmt::now(),
         ) {
-            Some(standing) if standing.state == ApprovalState::Approved => {}
+            Some(standing) if standing.state == ApprovalState::Approved => {
+                // An approved escalation for one operation, subject, world or requester must not
+                // license a binding submitted for another. The approval is resolved to its recorded
+                // scope here, before it is accepted, so a request that supplies the approval only
+                // inside the binding does not skip the requester/world/operation checks the outer
+                // approval path applies.
+                let same = standing.world_ref == request.world_ref
+                    && standing.kind == request.kind.resource_type()
+                    && standing.operation_name == request.operation_name
+                    && standing.resource_id == request.resource_id
+                    && standing.subject_actor_ref == request.subject_actor_ref
+                    && standing.execution_profile_digest.as_deref()
+                        == request
+                            .claims
+                            .as_ref()
+                            .and_then(|claims| claims.get("execution_profile_digest"))
+                            .and_then(Value::as_str)
+                    && standing.requester == caller.actor_id;
+                if !same {
+                    return deny(
+                        decision,
+                        ADMISSION_BINDING_SCOPE_MISMATCH,
+                        format!(
+                            "{ADMISSION_BINDING_SCOPE_MISMATCH}: {} was granted for a different operation, subject, world or requester",
+                            binding.approval_ref
+                        ),
+                    );
+                }
+            }
             Some(standing) => {
                 return deny(
                     decision,
@@ -1560,10 +1592,10 @@ impl CepAuthorityService<'_> {
             }
         }
         if decision.verdict == Verdict::Allow {
-            decision.policy_refs.push(format!(
-                "criterion-binding:{}",
-                binding.criterion_digest.sha256
-            ));
+            let reference = format!("criterion-binding:{}", binding.criterion_digest.sha256);
+            if !decision.policy_refs.contains(&reference) {
+                decision.policy_refs.push(reference);
+            }
         }
     }
 
@@ -2098,6 +2130,11 @@ impl CepAuthorityService<'_> {
                 decision.policy_refs.push(format!("approval:{approval_id}"));
                 self.bind_contract(&request, &mut decision);
                 self.bind_criteria(&mut decision);
+                // The approved escalation turns the decision into an allow; re-bind the criterion now
+                // that the verdict is Allow, so an evidence-eligible operation approved this way also
+                // records `criterion-binding:<sha256>` in the decision's policy references (SPEC #201
+                // §7.2.2). The binding was already validated above; this only records it on the allow.
+                self.bind_criterion(&request, caller, &entries, &mut decision);
                 self.precheck_envelope(
                     envelope,
                     &request,

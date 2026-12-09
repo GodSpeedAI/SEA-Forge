@@ -572,18 +572,8 @@ async fn a_case_run_reports_the_item_lifecycle_the_engine_recorded_in_case_event
     assert_eq!(standing(other), "pending");
 }
 
-/// Seed the run's authoritative criterion decision (`cge.criterion-decision.v1`,
-/// #212) as the run-local projection the settlement path writes beside
-/// `settlement.json`. Written as raw JSON, like every other fixture here, so the
-/// deserialization path the server takes on a real record is exercised.
-fn seed_criterion_decision(
-    root: &Path,
-    run_id: &str,
-    outcome: &str,
-    reasons: &[&str],
-    showing: bool,
-) {
-    let run_dir = root.join("runs").join(run_id);
+/// A `cge.criterion-decision.v1` record for `run_id`, as raw JSON.
+fn criterion_decision_json(run_id: &str, outcome: &str, reasons: &[&str], showing: bool) -> Value {
     let mut decision = json!({
         "version": "cge.criterion-decision.v1",
         "task": {"owner": "cognate-workbench", "kind": "task", "identity": "task:config-migrate", "revision": "rev-1"},
@@ -613,7 +603,25 @@ fn seed_criterion_decision(
             "identity": format!("showing:{run_id}"), "revision": "rev-1",
         });
     }
-    write_json(&run_dir.join("criterion-decision.json"), &decision);
+    decision
+}
+
+/// Seed the run's authoritative criterion decision (`cge.criterion-decision.v1`,
+/// #212) as the run-local projection the settlement path writes beside
+/// `settlement.json`. Written as raw JSON, like every other fixture here, so the
+/// deserialization path the server takes on a real record is exercised.
+fn seed_criterion_decision(
+    root: &Path,
+    run_id: &str,
+    outcome: &str,
+    reasons: &[&str],
+    showing: bool,
+) {
+    let run_dir = root.join("runs").join(run_id);
+    write_json(
+        &run_dir.join("criterion-decision.json"),
+        &criterion_decision_json(run_id, outcome, reasons, showing),
+    );
 }
 
 /// Acceptance criterion 1: the run view shows the declared criterion, the
@@ -675,6 +683,66 @@ async fn a_run_view_shows_the_declared_criterion_evidence_and_criterion_decision
     assert_eq!(record["execution"], "completed");
     assert_eq!(record["settlement"], "rejected");
     assert_ne!(decision["outcome"], record["settlement"]);
+}
+
+/// Acceptance criterion 1, ledger path: a run settled by the real settlement path has no run-local
+/// `criterion-decision.json` (only the conformance seed writes one). The view resolves the run's
+/// operation from its committed authority decision and reads the decision back from the settlement
+/// ledger, so a real settlement still exposes its criterion decision.
+#[tokio::test]
+async fn a_run_reads_its_committed_criterion_decision_through_the_ledger() {
+    let (root, cell) = boot().await;
+    seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
+    let run_dir = root.path().join("runs").join("run-1");
+    // The run's committed authority decision names the operation the criterion was settled for. No
+    // run-local `criterion-decision.json` is written: the decision lives only in the ledger.
+    write_json(
+        &run_dir.join("authority.json"),
+        &json!([{
+            "action_request": {
+                "action": {
+                    "kind": "reserved",
+                    "resource_type": "cognate_action",
+                    "resource_id": "run.start",
+                    "parameters": {"operation_id": "op-run-1"},
+                },
+            },
+        }]),
+    );
+    let decision: sea_forge_authority::evidence_chain::CriterionDecision =
+        serde_json::from_value(criterion_decision_json(
+            "run-1",
+            "accepted",
+            &["criterion satisfied on qualified evidence"],
+            true,
+        ))
+        .unwrap();
+    sea_forge_settlement::commit_criterion_decision(root.path(), "settler", "op-run-1", &decision)
+        .unwrap();
+    assert!(
+        !run_dir.join("criterion-decision.json").exists(),
+        "the decision is not projected into the run directory"
+    );
+
+    let mut client = cell.connect().await;
+    let record = client
+        .call(json!({"verb": "run_get", "run_id": "run-1"}))
+        .await;
+    assert!(record.get("error").is_none(), "unexpected error: {record}");
+    assert_eq!(
+        record["criterion_decision"]["outcome"], "accepted",
+        "the committed decision is read back: {record}"
+    );
+    assert_eq!(
+        record["criterion_decision"]["observation"]["identity"],
+        "obs:run-1"
+    );
+    // The list path exposes the same committed outcome.
+    let listed = client.call(json!({"verb": "run_list"})).await;
+    assert_eq!(
+        listed["runs"][0]["criterion_outcome"], "accepted",
+        "{listed}"
+    );
 }
 
 /// Acceptance criterion 3: a failed, an unqualified and an accepted outcome
@@ -876,6 +944,15 @@ async fn a_run_view_shows_current_qualification_and_links_a_loss_to_its_dependen
             .any(|d| d["evidence"]["identity"] == "obs:run-qual"),
         "the qualifying observation is a reported dependency: {before}"
     );
+    // The instrument the measurement was taken with is a reported dependency too (#223, #236 review):
+    // a loss naming it must be shown beside the affected instrument.
+    assert!(
+        deps.iter().any(|d| {
+            d["evidence"]["kind"] == "instrument"
+                && d["evidence"]["identity"] == "instrument:json-check"
+        }),
+        "the instrument is a reported dependency: {before}"
+    );
 
     // The observation loses its qualification through the authority path.
     record_qualification_loss(
@@ -891,6 +968,24 @@ async fn a_run_view_shows_current_qualification_and_links_a_loss_to_its_dependen
             },
             LossState::Stale,
             "superseded by rev-2",
+        ),
+    )
+    .unwrap();
+
+    // The instrument loses its qualification too: the loss is exposed beside the affected instrument.
+    record_qualification_loss(
+        root.path(),
+        "test-authority",
+        &QualificationLoss::new(
+            RecordRef {
+                owner: "cognate-workbench".into(),
+                kind: "instrument".into(),
+                identity: "instrument:json-check".into(),
+                revision: "rev-1".into(),
+                qualification: LinkQualification::Qualified,
+            },
+            LossState::Invalid,
+            "instrument withdrawn",
         ),
     )
     .unwrap();
@@ -912,6 +1007,13 @@ async fn a_run_view_shows_current_qualification_and_links_a_loss_to_its_dependen
             .is_some_and(|s| !s.is_empty()),
         "the loss links back to its ledger entry: {after}"
     );
+    // The instrument dependency carries its own loss.
+    let instrument = deps
+        .iter()
+        .find(|d| d["evidence"]["identity"] == "instrument:json-check")
+        .unwrap_or_else(|| panic!("the instrument dependency is reported after its loss: {after}"));
+    assert_eq!(instrument["qualified"], false, "{after}");
+    assert_eq!(instrument["loss"]["state"], "invalid", "{after}");
     // A dependency with no loss stays usable, and the historical decision is unchanged.
     assert!(deps.iter().any(|d| d["qualified"] == true), "{after}");
     assert_eq!(

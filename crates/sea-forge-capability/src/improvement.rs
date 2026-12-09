@@ -224,7 +224,27 @@ fn uncertainty(
         };
     }
     if groups == denominator {
-        // Each comparison is its own independent unit: a binomial interval over a common rate.
+        // Each comparison is its own independent unit. A binomial interval is reported only when the
+        // normal approximation is suitable: a unanimous sample (all supported or none) has zero
+        // observed variance, so the interval would be falsely precise and cannot cover the true rate.
+        // Report the observed counts and the limitation instead.
+        if supporting == 0 || supporting == denominator {
+            return CapabilityImprovementUncertainty {
+                unit,
+                method: ImprovementUncertaintyMethod::Uninformative,
+                level: format_fixed(0),
+                estimate,
+                lower: None,
+                upper: None,
+                groups,
+                observations: denominator,
+                limitation: Some(format!(
+                    "a unanimous sample ({supporting} of {denominator}) cannot support a normal-approximation interval; the observed counts are reported without an interval"
+                )),
+                adds_promotion_gate: false,
+            };
+        }
+        // A binomial interval over a common rate.
         let (lower, upper) = binomial_interval(supporting, denominator);
         return CapabilityImprovementUncertainty {
             unit,

@@ -167,6 +167,18 @@ fn admission_mismatched_criterion_digest_is_refused() {
 }
 
 #[test]
+fn admission_criterion_digest_from_another_owner_is_refused() {
+    let mut binding = admission("admission-binding.v1.vectors.json", "minimal");
+    let source = binding.criterion_digest.source.as_mut().unwrap();
+    assert_ne!(source.owner, "another-owner");
+    source.owner = "another-owner".into();
+    assert_eq!(
+        validate_admission_binding(&binding),
+        Err(ContractRejection::MismatchedLink("criterion_digest"))
+    );
+}
+
+#[test]
 fn admitted_digest_without_its_authenticated_source_is_refused() {
     // The approved snapshot's digest must be computed from the authenticated record source: a
     // claimed digest presented without that source proves nothing and is refused.
@@ -246,6 +258,29 @@ fn decision_stale_observation_link_is_refused() {
     assert_eq!(
         validate_criterion_decision(&decision),
         Err(ContractRejection::StaleLink("observation"))
+    );
+}
+
+/// An unsettled diagnostic preserves the observation it was judged on even when that evidence is
+/// unqualified — that is why the decision is unsettled. Only an accepted decision requires a
+/// qualified observation link.
+#[test]
+fn unsettled_decision_preserves_an_unqualified_observation() {
+    let mut unsettled = decision(
+        "criterion-decision.v1.vectors.json",
+        "refused-without-showing",
+    );
+    unsettled.observation.qualification = LinkQualification::Unqualified;
+    assert!(validate_criterion_decision(&unsettled).is_ok());
+
+    let mut accepted = decision(
+        "criterion-decision.v1.vectors.json",
+        "accepted-with-showing",
+    );
+    accepted.observation.qualification = LinkQualification::Unqualified;
+    assert_eq!(
+        validate_criterion_decision(&accepted),
+        Err(ContractRejection::UnqualifiedLink("observation"))
     );
 }
 

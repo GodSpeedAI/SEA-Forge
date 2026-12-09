@@ -9,8 +9,9 @@ pub mod declaration;
 pub mod experiment_rules;
 
 pub use criterion::{
-    commit_criterion_decision, evaluate_criterion, settle_criterion, CheckResult,
-    CriterionEvaluationError, CriterionEvidenceChain, ProducerRef, CRITERION_DECISION_KIND,
+    commit_criterion_decision, committed_criterion_decision, evaluate_criterion, settle_criterion,
+    CheckResult, CriterionEvaluationError, CriterionEvidenceChain, ProducerRef,
+    CRITERION_DECISION_KIND,
 };
 
 pub use comparison::{

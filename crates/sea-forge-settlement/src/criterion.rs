@@ -147,6 +147,11 @@ fn decision_outcome_and_reason(
     if chain.attempt_id.trim().is_empty() || chain.attempt_id != admitted.attempt_id {
         return (DecisionOutcome::Inconclusive, "attempt_mismatch".into());
     }
+    // Invocation mismatch: the decision accepts only the EXACT admitted invocation. An observation
+    // bound to another invocation cannot settle this one even when the attempt id happens to agree.
+    if chain.invocation_id.trim().is_empty() || chain.invocation_id != admitted.invocation_id {
+        return (DecisionOutcome::Inconclusive, "invocation_mismatch".into());
+    }
     // Stale evidence: a link superseded by a later revision cannot support a new decision.
     if chain.evidence_stale {
         return (DecisionOutcome::Inconclusive, "stale_evidence".into());
@@ -193,9 +198,21 @@ fn decision_outcome_and_reason(
             "unqualified_containment_showing".into(),
         );
     }
-    // Missing verifier: no independent verifier evaluated the criterion.
-    if chain.verifier.is_none() {
-        return (DecisionOutcome::Inconclusive, "missing_verifier".into());
+    // Missing verifier: no independent verifier evaluated the criterion. A verifier that is present
+    // but empty or unqualified is not a recorded verifier either: validate identity, revision and
+    // qualification here so the built decision cannot silently omit an invalid reference.
+    match &chain.verifier {
+        None => return (DecisionOutcome::Inconclusive, "missing_verifier".into()),
+        Some(verifier)
+            if verifier.owner.trim().is_empty()
+                || verifier.kind.trim().is_empty()
+                || verifier.identity.trim().is_empty()
+                || verifier.revision.trim().is_empty()
+                || verifier.qualification != LinkQualification::Qualified =>
+        {
+            return (DecisionOutcome::Inconclusive, "invalid_verifier".into())
+        }
+        Some(_) => {}
     }
     // The check itself. A completed check that agrees accepts; one that disagrees is a qualified
     // contradiction; a check that did not complete is inconclusive.
@@ -289,6 +306,52 @@ pub fn commit_criterion_decision(
     )
 }
 
+/// The criterion decision committed for `operation_id`, when the settlement path wrote one. A
+/// read-only lookup over the settlement ledger, keyed by the operation the decision was committed
+/// for, so a run view can read the committed decision rather than relying on a run-local projection.
+pub fn committed_criterion_decision(
+    root: &Path,
+    operation_id: &str,
+) -> Result<Option<CriterionDecision>, ForgeError> {
+    let prefix = format!("cge-criterion-decision:{operation_id}:");
+    let ledger = LedgerStream::open(
+        root,
+        sea_forge_authority::cep::LEDGER_ID,
+        "sea-forge-criterion-decision-observer",
+    )?;
+    Ok(ledger
+        .read_entries()?
+        .into_iter()
+        .find(|entry| {
+            entry.record_kind == CRITERION_DECISION_KIND
+                && entry
+                    .idempotency_key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with(&prefix))
+        })
+        .and_then(|entry| serde_json::from_value(entry.payload).ok()))
+}
+
+/// Every supporting reference a new acceptance relies on: the qualifying observation, the
+/// execution-bound containment showing and the measured material's pinned source. A recorded loss that
+/// names any of them disqualifies a new decision (#223, Q44/Q48).
+fn supporting_references(chain: &CriterionEvidenceChain) -> Vec<RecordRef> {
+    let mut references = vec![chain.observation.clone()];
+    if let Some(showing) = &chain.containment_showing {
+        references.push(showing.clone());
+    }
+    if let Some(source) = &chain.measured_material.digest.source {
+        references.push(RecordRef {
+            owner: source.owner.clone(),
+            kind: source.kind.clone(),
+            identity: source.identity.clone(),
+            revision: source.revision.clone(),
+            qualification: LinkQualification::default(),
+        });
+    }
+    references
+}
+
 /// Evaluate and persist the criterion decision for one operation in a single step. The returned
 /// decision is the record written; its commitment is idempotent per attempt.
 pub fn settle_criterion(
@@ -299,13 +362,17 @@ pub fn settle_criterion(
     chain: &CriterionEvidenceChain,
 ) -> Result<CriterionDecision, ForgeError> {
     // #223, Q44/Q48: a new criterion decision relies only on currently qualified evidence. Resolve
-    // the observation's current qualification from the recorded losses before evaluating. A ledger
-    // that cannot be read fails closed: no decision is committed on evidence whose standing is unknown.
+    // ALL the supporting evidence's current qualification from the recorded losses before evaluating,
+    // not just the observation: the containment showing and the measured material are dependencies of
+    // an acceptance too. A ledger that cannot be read fails closed: no decision is committed on
+    // evidence whose standing is unknown.
     let facts = sea_forge_authority::qualification::read_qualification_losses(root)?;
-    let disqualified = matches!(
-        sea_forge_authority::qualification::resolve_qualification(&facts, &chain.observation),
-        sea_forge_authority::qualification::Qualification::Disqualified(_)
-    );
+    let disqualified = supporting_references(chain).iter().any(|reference| {
+        matches!(
+            sea_forge_authority::qualification::resolve_qualification(&facts, reference),
+            sea_forge_authority::qualification::Qualification::Disqualified(_)
+        )
+    });
     let mut effective = chain.clone();
     effective.disqualified = disqualified;
     let decision = evaluate_criterion(admitted, &effective)
@@ -531,6 +598,41 @@ mod tests {
         assert_eq!(reasons, vec!["attempt_mismatch"]);
     }
 
+    /// #212: acceptance is judged against the EXACT admitted invocation as well as the attempt. An
+    /// observation bound to another invocation is unsettled even when the attempt id agrees.
+    #[test]
+    fn an_observation_bound_to_another_invocation_is_unsettled() {
+        let mut c = chain();
+        c.invocation_id = "op-2".into();
+        let (outcome, reasons) = outcome_and_reasons(&admitted(), &c);
+        assert_ne!(outcome, DecisionOutcome::Accepted);
+        assert_eq!(reasons, vec!["invocation_mismatch"]);
+    }
+
+    /// #212: a verifier that is present but empty or unqualified is not a recorded verifier. The
+    /// acceptance check reports its own diagnostic reason instead of omitting the reference.
+    #[test]
+    fn an_invalid_verifier_reference_is_unsettled() {
+        let mut empty = chain();
+        empty.verifier = Some(ref_("cognate-runtime", "verifier", "", "rev-1"));
+        let (outcome, reasons) = outcome_and_reasons(&admitted(), &empty);
+        assert_ne!(outcome, DecisionOutcome::Accepted);
+        assert_eq!(reasons, vec!["invalid_verifier"]);
+
+        let mut unqualified = chain();
+        let mut verifier = ref_(
+            "cognate-runtime",
+            "verifier",
+            "verifier:json-check",
+            "rev-1",
+        );
+        verifier.qualification = LinkQualification::Unqualified;
+        unqualified.verifier = Some(verifier);
+        let (outcome, reasons) = outcome_and_reasons(&admitted(), &unqualified);
+        assert_ne!(outcome, DecisionOutcome::Accepted);
+        assert_eq!(reasons, vec!["invalid_verifier"]);
+    }
+
     #[test]
     fn exit_zero_completed_status_and_partial_attestation_settle_nothing() {
         // A completed, agreeing check with no containment showing is not an acceptance.
@@ -627,6 +729,62 @@ mod tests {
         assert!(decisions
             .iter()
             .any(|d| d.outcome == DecisionOutcome::Inconclusive));
+    }
+
+    /// #223, Q44/Q48: a loss recorded against ANY supporting evidence — not only the observation —
+    /// disqualifies a new acceptance. The containment showing and the measured material are
+    /// dependencies too.
+    #[test]
+    fn a_loss_on_any_supporting_evidence_disqualifies_a_new_decision() {
+        use sea_forge_authority::qualification::{
+            record_qualification_loss, LossState, QualificationLoss,
+        };
+
+        let admitted = admitted();
+
+        // A loss on the containment showing.
+        let dir = tempfile::tempdir().unwrap();
+        record_qualification_loss(
+            dir.path(),
+            "authority",
+            &QualificationLoss::new(
+                ref_(
+                    "cognate-runtime",
+                    "containment_showing",
+                    "showing:1",
+                    "rev-1",
+                ),
+                LossState::Invalid,
+                "the showing was withdrawn",
+            ),
+        )
+        .unwrap();
+        let decision =
+            settle_criterion(dir.path(), "settler", "op-1", &admitted, &chain()).unwrap();
+        assert_eq!(decision.outcome, DecisionOutcome::Inconclusive);
+        assert_eq!(decision.reasons, vec!["disqualified_evidence"]);
+
+        // A loss on the measured material's pinned source.
+        let dir = tempfile::tempdir().unwrap();
+        record_qualification_loss(
+            dir.path(),
+            "authority",
+            &QualificationLoss::new(
+                ref_(
+                    "cognate-workbench",
+                    "measured_material",
+                    "material:config.json",
+                    "rev-1",
+                ),
+                LossState::Stale,
+                "the material was superseded",
+            ),
+        )
+        .unwrap();
+        let decision =
+            settle_criterion(dir.path(), "settler", "op-1", &admitted, &chain()).unwrap();
+        assert_eq!(decision.outcome, DecisionOutcome::Inconclusive);
+        assert_eq!(decision.reasons, vec!["disqualified_evidence"]);
     }
 
     #[test]

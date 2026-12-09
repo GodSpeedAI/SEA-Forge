@@ -156,6 +156,17 @@ fn approved_escalation(c: &Cell, op: &str) -> String {
     id
 }
 
+/// The request the approved `approval` legitimately licenses: the SAME gated operation the binding
+/// names, carrying the outer approval and the escalated request in its lineage.
+fn allow_request(c: &Cell, op: &str, approval: &str, digest: &str) -> Value {
+    let escalated_op = approval.strip_prefix("apr-").expect("approval id");
+    let mut req = auth_request(&c.world, op, "crit.rt");
+    req["extensions"]["godspeed.authority_request"]["approval_id"] = json!(approval);
+    req["lineage_refs"] = json!([format!("env-authority_request-{escalated_op}")]);
+    bind(&mut req, admission_binding(op, approval, digest));
+    req
+}
+
 fn decide(c: &Cell, request: &Value) -> CepDecision {
     with(c, CRITERION_POLICY, |s| s.decide(request, &svc()).unwrap())
 }
@@ -172,11 +183,7 @@ fn envelope_ext(d: &CepDecision) -> &Value {
 fn an_allow_records_and_exposes_the_approved_criterion_binding() {
     let c = cell();
     let approval = approved_escalation(&c, "esc-a");
-    let mut req = auth_request(&c.world, "op-crit-a", "agent.echo");
-    bind(
-        &mut req,
-        admission_binding("op-crit-a", &approval, DIGEST_A),
-    );
+    let req = allow_request(&c, "op-crit-a", &approval, DIGEST_A);
 
     let d = decide(&c, &req);
     assert_eq!(d.decision.verdict, Verdict::Allow);
@@ -358,11 +365,7 @@ fn settle(
 fn a_criterion_digest_that_changed_after_the_allow_makes_settlement_refuse() {
     let c = cell();
     let approval = approved_escalation(&c, "esc-settle");
-    let mut req = auth_request(&c.world, "op-settle", "agent.echo");
-    bind(
-        &mut req,
-        admission_binding("op-settle", &approval, DIGEST_A),
-    );
+    let req = allow_request(&c, "op-settle", &approval, DIGEST_A);
     decide(&c, &req);
     // The evidence presents a criterion digest that is not the one the allow bound: the allow and
     // settlement disagree on the criterion, so settlement refuses rather than judging a different one.
@@ -379,11 +382,7 @@ fn a_criterion_digest_that_changed_after_the_allow_makes_settlement_refuse() {
 fn the_bound_criterion_digest_settles_when_the_evidence_agrees() {
     let c = cell();
     let approval = approved_escalation(&c, "esc-settle-ok");
-    let mut req = auth_request(&c.world, "op-settle-ok", "agent.echo");
-    bind(
-        &mut req,
-        admission_binding("op-settle-ok", &approval, DIGEST_A),
-    );
+    let req = allow_request(&c, "op-settle-ok", &approval, DIGEST_A);
     decide(&c, &req);
     submit(&c, &packet(&c, "op-settle-ok", DIGEST_A));
     let outcome = settle(&c, "op-settle-ok").unwrap();
@@ -394,11 +393,7 @@ fn the_bound_criterion_digest_settles_when_the_evidence_agrees() {
 fn the_same_operation_id_replays_the_recorded_decision_with_its_binding() {
     let c = cell();
     let approval = approved_escalation(&c, "esc-replay");
-    let mut req = auth_request(&c.world, "op-replay", "agent.echo");
-    bind(
-        &mut req,
-        admission_binding("op-replay", &approval, DIGEST_A),
-    );
+    let req = allow_request(&c, "op-replay", &approval, DIGEST_A);
     let first = decide(&c, &req);
     let second = decide(&c, &req);
     assert_eq!(first.envelope, second.envelope);
@@ -413,22 +408,17 @@ fn the_same_operation_id_replays_the_recorded_decision_with_its_binding() {
 #[test]
 fn a_retry_is_a_fresh_attempt_in_the_same_approved_revision() {
     let c = cell();
-    let approval = approved_escalation(&c, "esc-retry");
+    // Two attempts of the same approved criterion revision. Each attempt is separately gated and
+    // carries its own approved escalation for the same operation scope: an approval is single-use,
+    // but the retry stays within the one approved criterion revision and digest.
+    let first_approval = approved_escalation(&c, "esc-retry-1");
+    let second_approval = approved_escalation(&c, "esc-retry-2");
     let first = {
-        let mut req = auth_request(&c.world, "op-attempt-1", "agent.echo");
-        bind(
-            &mut req,
-            admission_binding("op-attempt-1", &approval, DIGEST_A),
-        );
+        let req = allow_request(&c, "op-attempt-1", &first_approval, DIGEST_A);
         decide(&c, &req)
     };
-    // A retry is a new operation and attempt, with the same approved criterion revision and digest.
     let second = {
-        let mut req = auth_request(&c.world, "op-attempt-2", "agent.echo");
-        bind(
-            &mut req,
-            admission_binding("op-attempt-2", &approval, DIGEST_A),
-        );
+        let req = allow_request(&c, "op-attempt-2", &second_approval, DIGEST_A);
         decide(&c, &req)
     };
     assert_ne!(
@@ -451,11 +441,7 @@ fn a_binding_for_another_criterion_does_not_authorise_this_one() {
     let c = cell();
     let approval = approved_escalation(&c, "esc-b-scope");
     // A binding for criterion digest B is a separate allow: it records B, never A.
-    let mut req = auth_request(&c.world, "op-scope-b", "agent.echo");
-    bind(
-        &mut req,
-        admission_binding("op-scope-b", &approval, DIGEST_B),
-    );
+    let req = allow_request(&c, "op-scope-b", &approval, DIGEST_B);
     let d = decide(&c, &req);
     assert_eq!(d.decision.verdict, Verdict::Allow);
     assert_eq!(
@@ -466,4 +452,28 @@ fn a_binding_for_another_criterion_does_not_authorise_this_one() {
         envelope_ext(&d)["criterion_binding"]["criterion_digest"]["sha256"],
         DIGEST_B
     );
+}
+
+/// An approved escalation for one operation never licenses a binding submitted for another: the
+/// approval is resolved to its recorded scope before the binding is accepted, even when the outer
+/// request carries no approval of its own.
+#[test]
+fn an_approval_for_another_operation_does_not_authorise_the_binding() {
+    let c = cell();
+    let approval = approved_escalation(&c, "esc-other-op");
+    // The request is for an operation policy allows outright and whose binding only claims the
+    // approval for the gated `crit.rt` operation. The scopes disagree.
+    let mut req = auth_request(&c.world, "op-other-op", "agent.echo");
+    bind(
+        &mut req,
+        admission_binding("op-other-op", &approval, DIGEST_A),
+    );
+    let d = decide_result(&c, &req).unwrap();
+    assert_eq!(d.decision.verdict, Verdict::Deny, "{:?}", d.decision.reason);
+    assert_eq!(
+        d.decision.reason_codes,
+        vec!["admission_binding_scope_mismatch".to_string()]
+    );
+    assert!(criterion_ref(&d).is_none());
+    assert!(envelope_ext(&d).get("criterion_binding").is_none());
 }

@@ -15,9 +15,9 @@ use sea_forge_authority::evidence_chain::{
 };
 use sea_forge_settlement::comparison::{
     account_comparisons, commit_comparison_settlement, evaluate_comparison,
-    freeze_experiment_declaration, ComparisonEvaluationError, ComparisonExclusion,
-    ComparisonInputs, ComparisonOutcome, ComparisonRequest, ExclusionReason, ExperimentDeclaration,
-    COMPARISON_SETTLEMENT_KIND, EXPERIMENT_DECLARATION_VERSION,
+    freeze_experiment_declaration, settle_comparison, ComparisonEvaluationError,
+    ComparisonExclusion, ComparisonInputs, ComparisonOutcome, ComparisonRequest, ExclusionReason,
+    ExperimentDeclaration, COMPARISON_SETTLEMENT_KIND, EXPERIMENT_DECLARATION_VERSION,
 };
 use sea_forge_settlement::experiment_rules::{
     HumanJudgment, PairedResult, RegressionTask, Rule, RuleDecision,
@@ -346,6 +346,94 @@ fn a_duplicate_delivery_and_late_evidence_do_not_write_a_second_settlement() {
     late.outcome = ComparisonOutcome::Contradicted;
     late.decision = RuleDecision::Contradicted;
     assert!(commit_comparison_settlement(dir.path(), "settler", &late).is_err());
+}
+
+// ── Frozen declaration and linked rounds are resolved from durable state (#228, §7.2.4) ──
+
+fn fields_input() -> ComparisonInputs {
+    ComparisonInputs::Fields {
+        document: Some(json!({"claim_id": "C1", "outcome": "accepted"})),
+    }
+}
+
+/// The settlement resolves the frozen declaration from durable state: a declaration substituted at the
+/// same revision after the freeze is refused, even though the caller presents its own consistent digest.
+#[test]
+fn a_substituted_declaration_at_the_same_revision_is_refused_by_settlement() {
+    let dir = tmp();
+    let admitted = admitted();
+    freeze_experiment_declaration(dir.path(), "settler", &declaration(fields_rule())).unwrap();
+
+    // The substituted declaration is self-consistent (it hashes to its own pinned digest) but it is not
+    // the frozen one for this comparison revision.
+    let substituted = declaration(Rule::StaticRatio { max: 0.90 });
+    let req = request(substituted, fields_input());
+    let err = settle_comparison(dir.path(), "settler", &admitted, &req).unwrap_err();
+    assert!(
+        err.to_string().contains("declaration_digest_mismatch"),
+        "{err}"
+    );
+}
+
+/// Freezing happens once: the first settlement freezes the declaration, identical deliveries stay
+/// idempotent, and a later substitution at the same revision is refused.
+#[test]
+fn the_first_settlement_freezes_the_declaration_and_later_ones_must_match() {
+    let dir = tmp();
+    let admitted = admitted();
+    let mut round_decl = declaration(fields_rule());
+    round_decl.comparison.identity = "comparison:round-1".into();
+    let round = evaluate_comparison(&admitted, &request(round_decl, fields_input())).unwrap();
+    commit_comparison_settlement(dir.path(), "settler", &round).unwrap();
+
+    let mut first = request(declaration(fields_rule()), fields_input());
+    first.lineage = vec![ref_(
+        "sea-forge",
+        "comparison_settlement",
+        &round.settlement_id,
+        "rev-2",
+    )];
+    let settlement = settle_comparison(dir.path(), "settler", &admitted, &first).unwrap();
+    assert_eq!(settlement.outcome, ComparisonOutcome::Supported);
+
+    // A duplicate delivery of the identical comparison returns the same committed settlement.
+    let again = settle_comparison(dir.path(), "settler", &admitted, &first).unwrap();
+    assert_eq!(again.settlement_id, settlement.settlement_id);
+
+    // A substitution at the same revision is refused after the first settlement froze the declaration.
+    let substituted = declaration(Rule::StaticRatio { max: 0.90 });
+    let mut changed = request(substituted, fields_input());
+    changed.lineage = first.lineage.clone();
+    let err = settle_comparison(dir.path(), "settler", &admitted, &changed).unwrap_err();
+    assert!(
+        err.to_string().contains("declaration_digest_mismatch"),
+        "{err}"
+    );
+}
+
+/// The linked settled rounds are resolved before the rule evaluates: empty or nonexistent lineage
+/// cannot stand as support, while a committed round resolves even when its own outcome was unresolved.
+#[test]
+fn empty_or_unresolved_lineage_is_refused_before_evaluation() {
+    let dir = tmp();
+    let admitted = admitted();
+
+    // A never-frozen declaration with empty lineage: the first settlement refuses unresolved lineage.
+    let mut empty = request(declaration(fields_rule()), fields_input());
+    empty.lineage = Vec::new();
+    let err = settle_comparison(dir.path(), "settler", &admitted, &empty).unwrap_err();
+    assert!(err.to_string().contains("unresolved_lineage"), "{err}");
+
+    // A nonexistent round is refused too.
+    let mut missing = request(declaration(fields_rule()), fields_input());
+    missing.lineage = vec![ref_(
+        "realitytrace",
+        "criterion_decision",
+        "cd:none",
+        "rev-1",
+    )];
+    let err = settle_comparison(dir.path(), "settler", &admitted, &missing).unwrap_err();
+    assert!(err.to_string().contains("unresolved_lineage"), "{err}");
 }
 
 // ── R6: all six rules applied to the same frozen comparison shape ──

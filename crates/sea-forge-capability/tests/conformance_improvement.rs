@@ -372,6 +372,56 @@ fn independent_comparisons_report_a_binomial_interval() {
 }
 
 #[test]
+fn a_small_unanimous_sample_reports_no_falsely_precise_interval() {
+    // Three supported comparisons in separate units: a 1.0 rate with zero observed variance must not
+    // report a [1.0, 1.0] interval. The observed counts and the limitation are reported instead.
+    let set = vec![
+        settled("c1", "unit-1", ComparisonOutcome::Supported, true, vec![]),
+        settled("c2", "unit-2", ComparisonOutcome::Supported, true, vec![]),
+        settled("c3", "unit-3", ComparisonOutcome::Supported, true, vec![]),
+    ];
+    let improvement = assess_improvement(&set, &[]);
+    let u = &improvement.uncertainty;
+    assert_eq!(u.method, ImprovementUncertaintyMethod::Uninformative);
+    assert!(u.lower.is_none() && u.upper.is_none());
+    assert_eq!(u.observations, 3);
+    assert!(u.limitation.is_some());
+    assert!(!u.adds_promotion_gate);
+    // The reporting is separate from promotion: three units at 1.0 still promote.
+    assert!(improvement.promoted);
+
+    // None supported, in separate units: also uninformative, never [0, 0].
+    let none = vec![
+        settled(
+            "c1",
+            "unit-1",
+            ComparisonOutcome::Contradicted,
+            true,
+            vec![],
+        ),
+        settled(
+            "c2",
+            "unit-2",
+            ComparisonOutcome::Contradicted,
+            true,
+            vec![],
+        ),
+        settled(
+            "c3",
+            "unit-3",
+            ComparisonOutcome::Contradicted,
+            true,
+            vec![],
+        ),
+    ];
+    let improvement = assess_improvement(&none, &[]);
+    let u = &improvement.uncertainty;
+    assert_eq!(u.method, ImprovementUncertaintyMethod::Uninformative);
+    assert!(u.lower.is_none() && u.upper.is_none());
+    assert!(u.limitation.is_some());
+}
+
+#[test]
 fn shared_conditions_are_kept_as_whole_groups_with_the_group_count() {
     // Four comparisons in two declared units: whole groups are preserved and no interval is claimed.
     let set = vec![
