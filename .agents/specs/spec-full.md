@@ -919,6 +919,44 @@ exposure and MAY reduce weight to zero. Only a separately trusted authority can
 issue a strong declaration. Settlement declarations are immutable source
 records; indexes and capability records are rebuildable projections.
 
+### 7.2.2 Admission binding and criterion binding at allow (new; convergent governed execution)
+
+The approved Task criterion is bound to operation authority before any governed effect, and the binding
+keeps its scope. This subsection is additive under ADR-018 and does not change existing records.
+
+An **admission binding** is the versioned record `cge.admission-binding.v1` (owned by SEA Forge; frozen
+with cross-language digest vectors in `contracts/convergent-governed-execution/`). Its required links are:
+`version`, `workspace`, `task` and `criterion` references, `approval_ref`, `criterion_digest`,
+`instrument_digest`, `invocation_id`, `attempt_id`, `principal` and `governing_context`; the optional links
+are `verified_assignment` and `case_or_plan_item`. A reference names an owner, a kind, a stable identity and
+an immutable revision. A digest is `sha256` over the canonical bytes (`jcs-nfc-v1`) of the record it names,
+and a claimed digest is meaningless without its authenticated source; a claimed digest with no source, or one
+whose source disagrees with the criterion reference, MUST be refused.
+
+When a Workbench authority request carries an admission binding, the operation is on the **evidence-eligible
+path** and SEA Forge MUST, before the allow stands:
+
+1. validate the binding against the frozen contract (every required link present and qualified, no
+   unsupported version, every claimed digest well-formed and sourced);
+2. verify that `principal` is the authenticated caller the identity gate resolved;
+3. resolve `approval_ref` to a committed, approved approval for the operation.
+
+A missing, mismatched or unapproved required binding, or a principal that is not the caller, MUST be refused
+with a distinct reason code before any governed effect, and MUST append nothing but that refusal. On an
+allow, SEA Forge records `criterion-binding:<sha256>` in the decision's policy references, beside the
+existing `settlement-criteria:` and `contract:` bindings, and the decision envelope exposes the binding. A
+binding for one Task or criterion is bound to the one operation that carried it and never authorises another.
+
+At settlement, the criterion digest presented for the attempt MUST equal the digest bound at allow; a digest
+that changed after the allow is refused with `criterion_digest_mismatch`. A replay of the same operation
+identifier returns the recorded decision unchanged (with its binding); a retry is a fresh attempt and
+authority record in the same approved revision.
+
+Operations that carry no admission binding behave exactly as before: the existing approval, no-criterion
+escalation and unrelated-caller behaviour are unchanged. Per ADR-016 the minimal settlement receipt's export
+allowlist and its first-call, final-only, gate-first rules are not extended; the criterion binding is not an
+exported receipt field.
+
 ### 7.3 CapabilityRecord (new; projection under `.sea-forge/capabilities/<name>.json`)
 
 **CapabilityPromotionPolicy** (immutable JSON under

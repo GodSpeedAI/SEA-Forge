@@ -486,6 +486,90 @@ async fn an_escalation_is_approved_by_someone_else_and_used_once_over_the_socket
     cell.shutdown().await;
 }
 
+const CRITERION_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// The admission binding a Workbench request carries (#210): an approved criterion for a Task.
+fn admission_binding(op: &str, approval_ref: &str) -> Value {
+    json!({
+        "version": "cge.admission-binding.v1",
+        "workspace": {"owner": "sea-forge", "kind": "workspace", "identity": "workspace:demo", "revision": "rev-1"},
+        "task": {"owner": "cognate-workbench", "kind": "task", "identity": "task:config-migrate", "revision": "rev-1"},
+        "criterion": {"owner": "cognate-workbench", "kind": "criterion", "identity": "crit:config-parses", "revision": "rev-1"},
+        "approval_ref": approval_ref,
+        "criterion_digest": {"algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": CRITERION_DIGEST,
+            "source": {"owner": "cognate-workbench", "kind": "approved_criterion_snapshot",
+                "identity": "crit:config-parses", "revision": "rev-1"}},
+        "instrument_digest": {"algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "source": {"owner": "cognate-workbench", "kind": "instrument",
+                "identity": "instrument:json-check", "revision": "rev-1"}},
+        "invocation_id": op,
+        "attempt_id": format!("attempt-{op}"),
+        "principal": "cognate-service",
+        "governing_context": "ctx:mode-governed"
+    })
+}
+
+#[tokio::test]
+async fn an_admitted_request_binds_the_approved_criterion_over_the_socket() {
+    let (_root, config) = fixture(true, GATED_POLICY);
+    let mut cell = authenticated::Cell::start(config).await;
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let operator = authenticated::principal("op-alice", ActorRole::Operator);
+    let world = world_ref();
+
+    // Escalate one consequential operation and have someone else approve it.
+    let initial = verb(request(&world, "op-cb-1", "action", "run.start"), "op-cb-1");
+    let mut requester = cell.connect_for(&service, &initial).await;
+    let escalated = requester.call(initial).await;
+    assert_eq!(decision(&escalated), "escalate", "{escalated}");
+    let approval = escalated["envelope"]["extensions"]["godspeed.authority_decision"]
+        ["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_string();
+    let resolve = as_actor(
+        json!({"verb": "authority_approval", "approval_id": approval, "resolution": "approved", "request_id": "r-cb"}),
+        "op-alice",
+        "operator",
+    );
+    let resolved = cell.call_for(&operator, resolve).await;
+    assert_eq!(resolved["ok"], true, "{resolved}");
+
+    // An admitted operation carries the binding; the allow records and exposes the criterion digest.
+    let mut admitted = request(&world, "op-cb-2", "action", "run.start");
+    admitted["extensions"]["godspeed.authority_request"]["approval_id"] = json!(approval);
+    admitted["extensions"]["godspeed.authority_request"]["admission_binding"] =
+        admission_binding("op-cb-2", &approval);
+    admitted["lineage_refs"] = json!(["env-authority_request-op-cb-1"]);
+    let allowed = cell.call_for(&service, verb(admitted, "op-cb-2")).await;
+    assert_eq!(decision(&allowed), "allow", "{allowed}");
+    let ext = &allowed["envelope"]["extensions"]["godspeed.authority_decision"];
+    assert_eq!(
+        ext["criterion_binding"]["criterion_digest"]["sha256"], CRITERION_DIGEST,
+        "{allowed}"
+    );
+    assert_eq!(
+        ext["criterion_binding"]["task"]["identity"],
+        "task:config-migrate"
+    );
+
+    // A binding whose approval reference is unknown is refused before any governed effect.
+    let mut bad = request(&world, "op-cb-3", "action", "run.start");
+    bad["extensions"]["godspeed.authority_request"]["admission_binding"] =
+        admission_binding("op-cb-3", "apr-does-not-exist");
+    let refused = cell.call_for(&service, verb(bad, "op-cb-3")).await;
+    assert_eq!(decision(&refused), "deny", "{refused}");
+    assert!(
+        refused["envelope"]["extensions"]["godspeed.authority_decision"]
+            .get("criterion_binding")
+            .is_none(),
+        "{refused}"
+    );
+
+    cell.verify_authentication();
+    cell.shutdown().await;
+}
+
 #[tokio::test]
 async fn resolution_needs_a_verified_actor_and_a_valid_resolution() {
     let (root, config) = fixture(true, GATED_POLICY);
