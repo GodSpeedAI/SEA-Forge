@@ -519,15 +519,33 @@ async fn settlement_with_realitytrace(
     obs_id: &str,
     standing: &str,
 ) -> (tempfile::TempDir, authenticated::RealityTrace, Cell) {
+    settlement_with_realitytrace_row(op, op, obs_id, standing).await
+}
+
+/// Like [`settlement_with_realitytrace`], but the placed row records its correlation references for
+/// `row_op` while the admitted operation is `admitted_op` — the two may differ.
+async fn settlement_with_realitytrace_row(
+    admitted_op: &str,
+    row_op: &str,
+    obs_id: &str,
+    standing: &str,
+) -> (tempfile::TempDir, authenticated::RealityTrace, Cell) {
     let (root, mut config) = fixture();
     let mut rt = authenticated::RealityTrace::new();
-    rt.place_row(observation_row(op, obs_id, standing));
+    rt.place_row(observation_row(row_op, obs_id, standing));
     config.cep_authority.realitytrace = Some(rt.config());
     let mut cell = Cell::start(config).await;
     let world = world_ref();
-    let approval = approve_one(&mut cell, &world, &format!("{op}-a")).await;
-    admit_with_criterion(&mut cell, &world, op, &approval, &format!("{op}-a")).await;
-    submit_evidence(&mut cell, &world, op).await;
+    let approval = approve_one(&mut cell, &world, &format!("{admitted_op}-a")).await;
+    admit_with_criterion(
+        &mut cell,
+        &world,
+        admitted_op,
+        &approval,
+        &format!("{admitted_op}-a"),
+    )
+    .await;
+    submit_evidence(&mut cell, &world, admitted_op).await;
     (root, rt, cell)
 }
 
@@ -622,6 +640,44 @@ async fn a_missing_realitytrace_observation_refuses_the_decision() {
         "{settled}"
     );
     assert_eq!(criterion_decisions(root.path()).len(), 0);
+
+    cell.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_observation_for_another_operation_refuses_even_when_row_and_chain_agree() {
+    // The recorded row and the presented chain agree with each other — both name
+    // `op-rt-other-b` — but neither names the admitted operation `op-rt-other-a`.
+    // Observation B must not settle operation A: refused, with no decision written
+    // (an inconclusive decision under A would block a corrected submission).
+    let (root, _rt, mut cell) = settlement_with_realitytrace_row(
+        "op-rt-other-a",
+        "op-rt-other-b",
+        "interaction:other",
+        "verified",
+    )
+    .await;
+    let settled = settle(
+        &mut cell,
+        "op-rt-other-a",
+        Some(evidence_chain_pointing_at(
+            "op-rt-other-b",
+            "interaction:other",
+        )),
+    )
+    .await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    assert!(
+        settled["criterion_decision_refused"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("correlate")),
+        "{settled}"
+    );
+    assert_eq!(
+        criterion_decisions(root.path()).len(),
+        0,
+        "no decision is written"
+    );
 
     cell.shutdown().await;
 }

@@ -892,8 +892,14 @@ fn verify_recorded_observation(
         ));
     }
     let field = |name: &str| recorded.references.get(name).and_then(Value::as_str);
-    if field("invocation") != Some(chain.invocation_id.as_str())
-        || field("attempt") != Some(chain.attempt_id.as_str())
+    // Both the recorded references AND the presented chain must name the admitted
+    // invocation/attempt. Row and chain merely agreeing with each other is not
+    // enough: observation B could otherwise settle operation A, committing an
+    // inconclusive decision under A that blocks a corrected submission.
+    if field("invocation") != Some(admitted.invocation_id.as_str())
+        || field("attempt") != Some(admitted.attempt_id.as_str())
+        || chain.invocation_id != admitted.invocation_id
+        || chain.attempt_id != admitted.attempt_id
     {
         return Err(format!(
             "the RealityTrace observation {} does not correlate to the admitted invocation and attempt",
