@@ -899,3 +899,43 @@ worth a note in the runbook rather than re-diagnosing it each time.
 
 **Merged:** Cognate **#118** (`7a4151f4`, declared run scope). **Open:** Workbench **#56** (the three derivations),
 Cognate **#119** (release 0.16.0, runs approved).
+
+## Slice 20: 0.16.0, the closure gate meeting a real propagation window, and the scope declared
+
+**0.16.0 shipped, and my own new gate caught a defect in itself.** The release failed `verify-closure-install` with a bare
+`Command failed: npm install` while `cognate-profile-harness@0.16.0` was still propagating — it answered `200` two minutes
+later. The version check was inside the retry window; the install that produces it was **not**, so the throw escaped the
+loop and ended the run on attempt one. That is the identical mistake I had just fixed one layer up in #115. Cognate
+**#120** puts the install inside the loop and carries npm's stderr into the failure list, so the log names the missing
+version. Two tests (fails once then resolves; keeps failing and says why), 18 pass.
+
+Worth stating plainly: the gate **over-reports failure on a complete release**. It fails safe, which is why the invariant
+still holds, but a gate that cries wolf gets ignored — the same argument I used to justify the retry window.
+
+**Closure verified independently, against the manifests, not a hand-kept list:** all **45** packages answer `200` at
+`0.16.0`, every one carries the same `gitHead` (`2fae3ca8`), and every one has `dist.integrity`.
+
+**The scope is now declared.** Workbench **#57** moves the pin to 0.16.0 (both `dependencies` and `overrides`) and has
+every session-scoped start name its session: the `agent.config` recorder sites, the assigned hand-off, the harness turn
+and the remote command. So the runtime records the session on `run.started`, stamps it on every event of the run, and the
+agent sees it as `ctx.scopeId` without being able to change it — which is the binding the owner asked for. It is additive
+on the correlation the folds already use, not a replacement: `plans` still resolves from the canonical `session:`
+correlation first, and the declared scope covers the case where that is absent. 59 pass across six suites.
+
+### Still owed, precisely
+
+1. **An integration assertion that a live coding turn's stored events carry the session as `scopeId`.** The resolver's
+declared-scope branch is unit-tested and the correlation branch carries production traffic; the integration case is
+stated as not-claimed in #57 rather than quietly assumed.
+2. **Re-run the containment battery on the other contained worlds** (condition 5 is asserted on the containment job's
+world only).
+3. **Condition 6 has no live settlement run behind it** — the stamp and the qualification are unit-verified, not observed
+on a real `settleRun` under containment.
+4. SEA-Forge **#234** (this record) is open and armed; its full CI is still running.
+
+### Settlement, unchanged in kind
+
+No condition is settled. Conditions 1, 3 and 4 are behaviourally verified in uncontained unit environments; condition 5
+is asserted inside the containment job; conditions 2 and 6 now have their mechanisms implemented and adversarially tested
+but are not verified end to end under effective containment. The claim "verified under effective containment" applies
+to the armed-gate and store-refusal properties and nothing else.

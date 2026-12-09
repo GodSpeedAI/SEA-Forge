@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 509
+**Status revision:** 510
 
-**Stage:** SLP: Cognate #118 merged (declared run scope); Workbench #56 in CI; 0.16.0 release PR unblocked
+**Stage:** SLP: 0.16.0 shipped and closure-verified (45/45); run scope declared as the session binding (Workbench #57)
 
-**Summary:** Resolved all three findings through established facts rather than payload assertions: plans keys on the canonical session correlation (or a declared run scope), harness posture comes from the verified catalog via postureFor, and settlement evidence carries the producing world stamped at production with only a contained stamp qualifying. Cognate #118 adds an optional declared run scope defaulting to the kernel scope, so no existing caller moves. Found and fixed a fail-open in my own posture derivation: an unrecognised permission mode defaulted to ask, under-reporting containment; it now establishes no posture. Cognate #118 merged; the 0.16.0 release PR arrived with four runs in action_required (the third time this gate has blocked a release) and is now unblocked.
+**Summary:** Cognate 0.16.0 is published and its closure independently verified: all 45 packages at 0.16.0, one gitHead, integrity present. The release itself failed its own closure gate on a propagation window, because the clean install was not inside the retry - fixed in #120, the same mistake one layer up from #115. Workbench #57 moves the pin and declares the run scope as the session at every session-scoped start, so the binding is a runtime fact the agent cannot name.
 
 **Verified:**
 
@@ -42,6 +42,9 @@
 - ten-suite sweep 66 pass / 0 fail after all three derivations
 - Cognate event-authority 15 pass: a declared scope is what the run's events carry, and the default is unchanged
 - slp-authority 41 pass after the fail-closed mode fix: an unverifiable or absent mode confers no posture
+- 0.16.0 closure: 45/45 packages answer 200 with one gitHead (2fae3ca8) and dist.integrity
+- Cognate tests/release-publication 18 pass including an install that fails during propagation and is retried
+- Workbench 59 pass across six suites after the pin bump and scope declaration
 
 **Limits:**
 
@@ -90,5 +93,7 @@
 - Condition 1 is verified in an uncontained unit environment; condition 5 on the containment job's world only.
 - The declared-scope branch is exercised by fixture only until Cognate #118 is published and the Workbench pin moves.
 - Condition 6 is unit-verified, not yet exercised by a real settlement run under containment.
+- No integration assertion yet that a live coding turn's events carry the session as scopeId.
+- Condition 6 has no live settlement run behind it; the stamp and qualification are unit-verified only.
 
-**Next:** Merge Workbench #56 and the 0.16.0 release PR, bump the pin, declare the scope where the Workbench starts session-scoped runs, then re-run the containment battery on the other contained worlds.
+**Next:** Add the end-to-end scopeId assertion, re-run the containment battery on the other contained worlds, and observe one real settleRun under containment to close condition 6.
