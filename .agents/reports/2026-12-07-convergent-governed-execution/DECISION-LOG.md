@@ -1,0 +1,92 @@
+# Decision log
+
+Owner rulings in the grilling rounds. A ruling is recorded only when the owner gives it. "Yes" accepts the recommended answer as worded in the round.
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| Q0 | 2026-12-07 | Integration shape: one brainstorm, one grounding, one design tree, one concepts brief for Brief A and Brief B; drafting may split into two design documents sharing one core (work lifecycle, material and reference identity, authority); the first vertical slice is one combined slice satisfying Brief A §12 and Brief B §13 | **Yes** (recommended answer accepted) | Scope in `working-record.md` header is settled. |
+
+| Q1 | 2026-12-07 | One unit of work | **Yes.** The Workbench Task and the cognitive Case merge into one object named Task. Acceptance criteria freeze by hash when the Task becomes ready; a revision is a new hash and needs a human; the `unobserved` field carries over as the stated limit of the measurement. The declared proof becomes per Task and per criterion, and the scoring command is part of the frozen criterion. | Closes defect 5 by construction. |
+| Q2 | 2026-12-07 | One settlement authority | **Yes.** A consequential outcome, productive or experimental, is established only by SEA-Forge settling on RealityTrace evidence. `acceptanceReady` becomes a readiness view; `world.settle` and `task.review.decide` are the human's disposition over settled evidence. With SEA-Forge absent, outcomes show as not settled; ordinary work continues. | Retires local settlement as an outcome decider. |
+| Q4 | 2026-12-07 | The acting principal's evidence | **Yes.** Evidence written by the acting principal is kept and shown as a claim; it never closes a criterion and never counts toward the done level. Only RealityTrace observation, a separate verifier identity or the human closes one. | Closes defect 1. |
+| Q5 | 2026-12-07 | Measurement and containment | **Yes.** A measurement counts as evidence only when the observation runs with a per-execution containment showing; otherwise it is recorded and shown as uncontained and excluded from settlement and experiment comparison. Same rule as SLP G9, no second mechanism. | Closes defect 3 and the uncontained half of defect 5. |
+| Q6 | 2026-12-07 | First slice | **Yes.** Workbench only, combined slice: one Task with one required `test` criterion compiled into the declared proof → SEA-Forge settles the run → result appears as a surface in Conversation → operator selects the evidence item and asks "why?" through the composer → governed operation runs → its observation updates the same surface → provenance opens in the existing inspector. Horizon second, showing the same settled state. | |
+| Q7 | 2026-12-07 | CEP | **Yes.** CEP artifacts are an export projection of SEA-Forge settlement records, using existing profiles. CEP-core leakage and RFC-0002's branch-only state go to a separate standards note. | |
+| Q8 | 2026-12-07 | One surface contract | **Yes.** Horizon's block grammar and Workbench's surface envelope merge into one contract with trusted renderers in `@godspeedai/cognate-ui-astryx`; both local grammars retire. | |
+| Q9 | 2026-12-07 | One reference shape | **Yes.** One owner-qualified reference, extending Cognate's `SemanticRef` object, marked live or pinned (revision or digest). Evidence-bearing representations hold only pinned references. | |
+| Q10 | 2026-12-07 | Attentional sovereignty | **Yes.** Agents propose focus, routes and representations; the operator's focus changes only by the operator's own act; `focus.ts`'s human-only functions are wired into `ui.request` and `ui.focus.publish`. | Closes defect 6. |
+| Q11 | 2026-12-07 | Capability contributions | **Yes.** Representations only as data in the Q8 contract; interactions only as governed capability invocations bound to a referent kind; no executable renderers; `capability.panel` slot retired; a custom-renderer mechanism waits for demonstrated need. | |
+| Q12 | 2026-12-07 | One pane host | **Yes.** One pane mechanism, two panes, per-role state kept; Flow and Freeform are arrangements of the same placement records; Viewer is renderer dispatch for a reference. Flow and Viewer first; Freeform when a journey earns it, library chosen then on licence and size. | |
+| Q13 | 2026-12-07 | Product split | **Yes.** Horizon: intention, case continuity, decisions and settlement review across cases. Workbench: construction, execution, experiments, capability development. Shared pieces (Q8 to Q12) in Cognate. | |
+
+*Round 2's "yes" was read as accepting every question in that message (Q1, Q2, Q4 to Q13), as the message restated round 1 with round 2.*
+
+| Q3 | 2026-12-07 | Experiment | **Yes.** An experiment is a Task whose frozen contract also declares a pinned baseline, the intervention, the scoring command (inside the criterion), repeats, a decision rule from the 12-04 fixed set and a budget. Each round is a run observed by RealityTrace under containment and settled by SEA-Forge; the conclusion is a settlement over rounds. SEA-Forge binds the criterion digest at allow and refuses a mismatch at settlement. `experiment.round`'s own judging becomes evidence, not a verdict. | No new experiment object. |
+| Q22 | 2026-12-07 | Migration | **Yes.** Break interfaces freely; history stays readable and is never rewritten. Agent-written pass entries replay as claims; past local settlements display as "settled locally (before convergence)". Each superseded mechanism is deleted in the change that lands its replacement, with a coverage test. | |
+| Q23 | 2026-12-07 | Case | **Yes.** The SEA-Forge managed case is the only governed case. Horizon opens it through the keeper's existing `preflight` and `commit`; `horizon-cases` retires; notebook case places stay as note organisation. A Task delegated from a case carries the Case Assignment (land Cognate `feat/wp23-verified-assignment-start`). A Task with no case stays valid. | |
+| Q24 | 2026-12-07 | Outcome ladder | **Yes.** One derived ladder: Proposed → Authorized → Attempted → Observed → Verified → Settled → Disposed; exits Refused, Failed, Contradicted, Inconclusive (unresolved, insufficient, uncontained, not settled). Existing vocabularies map at the projection; `DoneLevel` becomes this ladder. | |
+| Q25 | 2026-12-07 | Human review | **Yes.** Accepting requires settlement of every required non-human criterion; the human may accept otherwise only by an explicit override recorded as their judgment, shown "accepted, not settled", never upgraded. | |
+| Q26 | 2026-12-07 | Conversation | **Yes.** Classes communication (assertion), operation (attempt + gate decision), observation, verification, decision, derived from existing events and the SLP producer table; routine operations fold reversibly; refusals, failures, inconclusive results, approval requests and settlement conditions stay salient until resolved; chronology remains one projection. | |
+| Q28 | 2026-12-07 | Formalisation | **Yes.** Out of the first two slices; later a DomainForge capability contributing surfaces and a "formalize" contextual operation that drafts a `.sea` revision adopted through governed revision. | |
+| Q27 | 2026-12-07 | Custom renderers | **Deferred by Q11.** Not asked. | |
+| Q29 | 2026-12-07 | Freeform library | **Deferred by Q12** until a journey earns Freeform. Not asked. | |
+
+| Q20 | 2026-12-07 | Repeatability | **Yes.** Workbench executes rounds as runs of the experiment Task under containment; RealityTrace observes; decision rules are implemented once, in SEA-Forge settlement, by an identity distinct from the experimenter. T18 and `ablation/eval` Python runners stay as records, not extended. Gauntlet stays standalone, not on this path. Loop 1 (#166) is not re-run on its old runner; it becomes the first experiment Task on the converged path (Scenario B's real demonstration). | |
+| Q21 | 2026-12-07 | Developmental progression | **Yes.** Capability claims are recorded only by `sea-forge-capability`, only from settled experiment Tasks under declared meaningful variation (held-out tasks or distinct conditions). GodSpeed-Agent interprets by citing those records; `capability-delta` and `method.accept` are inputs, not judges. Repeated success on the same tasks never counts. | |
+| Q30 | 2026-12-07 | Metabolization in the canon | **Yes.** Both conditions: at least 3 settlements under variation and a settled rate ≥ 0.70 with its uncertainty reported; the glossary cites the math layer. | Canon edit in `godspeed-growth`. |
+| Q31 | 2026-12-07 | SLP defaults | **Yes.** SLP draft rows 8, 12, 22, 23 and 24 stand as drafted. | Record in the SLP draft's decision table. |
+
+## Round 5 after the Goldfish review
+
+The owner accepted Q32–Q36 together with “yes.”
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| Q32 | 2026-12-07 | First-slice acceptance | **Yes.** Demonstrate both a Task settled on qualified evidence and a Task visibly unsettled because its measurement lacks a valid containment showing. Run both journeys end to end on one supported backend through Conversation and the inspector. | Defines completion for the combined Workbench slice in Q6 and the fail-closed path for Q5. |
+| Q33 | 2026-12-07 | First effective criterion | **Yes.** An operator explicitly approves the first effective criterion and its pinned scoring instrument before they can be used for settlement. Agents may draft both. Record the operator's approval at the first freeze and at revisions. | Specifies first-freeze authority for Q1 and Q3. |
+| Q34 | 2026-12-07 | The “why?” interaction | **Yes.** Use a governed, read-only lookup of the records behind the selected pinned evidence. Add the result alongside the original. A later model interpretation appears as an assertion. | Specifies the follow-up in Q6 and preserves Q9's pinned evidence. |
+| Q35 | 2026-12-07 | Drain coverage before authoritative mode | **Yes.** Pending work that could start or resume under an earlier authority decision or governing context blocks the switch. Drain it or invalidate its existing admission. Pending work may remain queued if it obtains fresh authority in the new mode before starting. | Specifies the scope of the Q31 drain gate independent of any runtime status label. |
+| Q36 | 2026-12-07 | Human criterion closure | **Yes.** A human directly closes only criteria declared for human judgment. Acceptance despite an unsettled required test requires the explicit Q25 override, and the test's settlement status stays visible. | Clarifies human closure in Q4 and the disposition in Q25. |
+
+## Round 6 on capability improvement
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| Q37 | 2026-12-07 | What counts toward the 70% threshold | **Yes.** The denominator includes each eligible comparison declared before evaluation, counted once. Refused, failed, incomplete and inconclusive comparisons remain in the denominator with their recorded status. Only a qualifying SEA-Forge settlement that supports the capability claim contributes to the numerator. Retries remain part of the original comparison. Exclusions follow the frozen eligibility rules and have a recorded reason. Report the outcome breakdown and uncertainty with the rate. | Specifies the rate accounting for Q30 and the evidence consumed by Q21. |
+
+## Round 7 on design finalization
+
+The owner accepted Q38–Q42 together with “yes.”
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| Q38 | 2026-12-07 | First backend boundary | **Yes.** Target Cognate's Linux bubblewrap path for the first slice. If it cannot produce a trusted containment showing for the exact verifier execution, keep the settled journey open and show the unsettled journey. Obtain a separate decision before taking on another backend. | Bounds Q32's first-slice backend work. |
+| Q39 | 2026-12-07 | Criterion settlement record | **Yes.** Persist a criterion-scoped decision in the existing SEA-Forge settlement ledger and link the relevant operation receipts and qualifying observation. Operation receipts identify what happened to the invocation. The criterion decision identifies whether the approved test for the Task revision was satisfied. | Specifies the durable outcome for Q2 and Q32. |
+| Q40 | 2026-12-07 | Independent evidence of improvement | **Yes.** Declare independent units of variation in the experiment contract before evaluation. Each unit contributes at most one supporting settlement to the Q30 floor of three. Repeats and retries stay within their unit. Keep Q37's per-comparison rate and report uncertainty at the level the variation supports. | Measures the minimum floor across independent units while preserving Q37's accounting. |
+| Q41 | 2026-12-07 | Shared-surface version overlap | **Yes.** Deliver compatible readers before switching either product's writer. Support adjacent live versions during rollout and preserve historical reads afterward. Preserve payload and provenance, and show an explicit unsupported state when the reader cannot interpret the version. | Defines the Q8 and Q22 release contract. |
+| Q42 | 2026-12-07 | CEP export interface | **Yes.** Deliver a read-only export validated against applicable profiles with verifiable source references. Defer a new public CLI command until a named consumer needs it. The consumer's workflow determines the invocation interface. | Narrows Q7's export implementation to the projection and validation pending a consumer. |
+
+## Round 8 on recovery and consequential reuse
+
+The owner accepted Q43 and Q44 together with “yes” and confirmed finalization.
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| Q43 | 2026-12-07 | Acceptance after edits or retry | **Yes.** The operator's acceptance applies only to the exact material revision measured. Preserve the earlier revision's settlement and acceptance in history. A later revision needs its own measurement and settlement to be accepted as settled. The approved criterion and instrument can be reused if they remain unchanged. | Gives Q25 and Q39 an explicit revision boundary. |
+| Q44 | 2026-12-07 | Loss of supporting evidence qualification | **Yes.** Preserve historical decisions and artifacts. At inspection, flag affected dependencies and link the loss of qualification. Require revalidation before a new consequential action relies on them. Recompute current capability standing from remaining qualified evidence. | Applies append-only history and current qualification to dependent use. |
+
+## Round 9 on Workbench review remediation
+
+The owner accepted Q45–Q49 together with “yes.”
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| Q45 | 2026-12-07 | Paired Workbench acceptance fixture | **Yes.** Use one reproducible fixture with an operator-approved test of a real property of pinned material. Drive both outcomes through normal Workbench entry points. The qualified outcome shows the criterion settlement in Conversation and the inspector. The unsettled case preserves isolation and exposes the missing containment evidence. | Defines the Q32 acceptance vectors for review finding R1. |
+| Q46 | 2026-12-07 | Isolated qualification baseline | **Yes.** Use an isolated integration workspace with exact compatible SEA-Forge, Cognate, Workbench and RealityTrace revisions. Record commits, lockfiles and the reviewed bubblewrap digest. Require published-package compatibility before rollout. | Defines the baseline and release boundary for R9. |
+| Q47 | 2026-12-07 | Cross-repository criterion ownership | **Yes.** Workbench owns the immutable operator-approved criterion. SEA-Forge owns the versioned admission and settlement binding. Bind the approval reference, criterion and instrument digests, attempt and measured material revision at their respective points in the run. Require agreement before settling. | Resolves the ownership boundary in R2 and preserves Q39's authoritative decision. |
+| Q48 | 2026-12-07 | Revalidation at point of reliance | **Yes.** Track Q44 dependencies through recorded evidence links. Recheck current qualification before a new consequential action relies on that evidence. Preserve historical decisions and artifact provenance for inspection. | Places the R4 check at fresh consequential use. |
+| Q49 | 2026-12-07 | Workspace writer cutover | **Yes.** Switch a workspace after compatible readers are deployed and pending work is drained or its prior admission invalidated. Keep one active settlement writer for that workspace. On pause or rollback, disable new admission on that path and preserve recorded outcomes for inspection. | Defines the first per-workspace rollout and recovery gate for R3. |
+
+## Frontier
+
+The owner decisions for the first Workbench slice are recorded. The [qualification plan](egm-review/consolidated_review_report.md#post-review-workbench-qualification-plan) specifies the paired fixture, scoped binding, revalidation and writer cutover. Implementation, compatible product pins and runtime proof remain open. Horizon source reproducibility and the experiment rule vectors remain gates for their later increments.

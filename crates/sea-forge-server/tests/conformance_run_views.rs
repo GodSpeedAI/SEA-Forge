@@ -9,60 +9,25 @@
 //! whose `plan_item_name` is absent means `plan.json` did not deserialize, not
 //! that the plan had no name).
 
-use sea_forge_server::{run, ServerConfig};
+use sea_forge_server::ServerConfig;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{unix::OwnedReadHalf, unix::OwnedWriteHalf, UnixStream};
+use std::path::Path;
 
-async fn boot() -> (tempfile::TempDir, PathBuf) {
+#[path = "support/authenticated.rs"]
+mod authenticated;
+
+use authenticated::Cell;
+
+async fn boot() -> (tempfile::TempDir, Cell) {
     let root = tempfile::tempdir().unwrap();
     let socket = root.path().join("sfwp.sock");
     let config = ServerConfig {
-        socket_path: socket.clone(),
+        socket_path: socket,
         root: root.path().to_path_buf(),
         ..ServerConfig::default()
     };
-    tokio::spawn(async move {
-        let _ = run(config).await;
-    });
-    for _ in 0..200 {
-        if socket.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    (root, socket)
-}
-
-struct Client {
-    writer: OwnedWriteHalf,
-    reader: BufReader<OwnedReadHalf>,
-}
-
-impl Client {
-    async fn connect(socket: &Path) -> Self {
-        let stream = UnixStream::connect(socket).await.unwrap();
-        let (reader, writer) = stream.into_split();
-        Self {
-            writer,
-            reader: BufReader::new(reader),
-        }
-    }
-
-    async fn call(&mut self, value: Value) -> Value {
-        let line = format!("{value}\n");
-        self.writer.write_all(line.as_bytes()).await.unwrap();
-        self.writer.flush().await.unwrap();
-        let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(30), self.reader.read_line(&mut line))
-            .await
-            .expect("read timed out")
-            .unwrap();
-        assert!(n > 0, "connection closed unexpectedly");
-        serde_json::from_str(line.trim()).unwrap()
-    }
+    let cell = Cell::start_public(config).await;
+    (root, cell)
 }
 
 fn write_json(path: &Path, value: &Value) {
@@ -222,8 +187,8 @@ fn seed_rejected_despite_exit_zero(root: &Path, case_id: &str, run_id: &str) {
 async fn run_list_is_empty_for_a_fresh_cell_rather_than_an_error() {
     // A cell with no `runs/` directory has *no runs*, which is a fact, not a
     // failure. `unknown != unavailable`.
-    let (_root, socket) = boot().await;
-    let mut client = Client::connect(&socket).await;
+    let (_root, cell) = boot().await;
+    let mut client = cell.connect().await;
 
     let result = client.call(json!({"verb": "run_list"})).await;
 
@@ -234,8 +199,8 @@ async fn run_list_is_empty_for_a_fresh_cell_rather_than_an_error() {
 
 #[tokio::test]
 async fn a_missing_run_is_a_typed_not_found_never_an_empty_view() {
-    let (_root, socket) = boot().await;
-    let mut client = Client::connect(&socket).await;
+    let (_root, cell) = boot().await;
+    let mut client = cell.connect().await;
 
     let result = client
         .call(json!({"verb": "run_get", "run_id": "run-does-not-exist"}))
@@ -246,9 +211,9 @@ async fn a_missing_run_is_a_typed_not_found_never_an_empty_view() {
 
 #[tokio::test]
 async fn a_run_id_cannot_traverse_out_of_the_runs_directory() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     std::fs::write(root.path().join("secret.json"), "{}").unwrap();
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let result = client
         .call(json!({"verb": "run_get", "run_id": "../../etc"}))
@@ -261,9 +226,9 @@ async fn a_run_id_cannot_traverse_out_of_the_runs_directory() {
 /// define, or be overwritten by, the governed outcome.
 #[tokio::test]
 async fn execution_termination_and_settlement_are_reported_as_separate_facts() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let record = client
         .call(json!({"verb": "run_get", "run_id": "run-1"}))
@@ -287,9 +252,9 @@ async fn execution_termination_and_settlement_are_reported_as_separate_facts() {
 /// the join never invents a verdict the settlement did not record.
 #[tokio::test]
 async fn each_criterion_pairs_with_the_settlements_own_basis_token() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let record = client
         .call(json!({"verb": "run_get", "run_id": "run-1"}))
@@ -314,7 +279,7 @@ async fn each_criterion_pairs_with_the_settlements_own_basis_token() {
 /// `unavailable`, which is a different claim from "satisfied".
 #[tokio::test]
 async fn a_criterion_with_no_settlement_record_is_unavailable_not_satisfied() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     let run_dir = root.path().join("runs").join("run-unsettled");
     write_json(
         &run_dir.join("plan.json"),
@@ -342,7 +307,7 @@ async fn a_criterion_with_no_settlement_record_is_unavailable_not_satisfied() {
         )],
     );
 
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
     let record = client
         .call(json!({"verb": "run_get", "run_id": "run-unsettled"}))
         .await;
@@ -358,9 +323,9 @@ async fn a_criterion_with_no_settlement_record_is_unavailable_not_satisfied() {
 /// is not on disk is listed as absent rather than rendered as an empty panel.
 #[tokio::test]
 async fn the_record_inventory_reports_absent_files_as_absent() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let record = client
         .call(json!({"verb": "run_get", "run_id": "run-1"}))
@@ -386,10 +351,10 @@ async fn the_record_inventory_reports_absent_files_as_absent() {
 
 #[tokio::test]
 async fn run_list_scoped_to_a_case_returns_only_the_runs_that_case_claims() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
     seed_rejected_despite_exit_zero(root.path(), "case-2", "run-2");
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let all = client.call(json!({"verb": "run_list"})).await;
     assert_eq!(all["runs"].as_array().unwrap().len(), 2);
@@ -408,8 +373,8 @@ async fn run_list_scoped_to_a_case_returns_only_the_runs_that_case_claims() {
 /// negotiated catalog, or a client has no lawful way to discover them.
 #[tokio::test]
 async fn the_run_methods_are_advertised_in_the_negotiated_catalog() {
-    let (_root, socket) = boot().await;
-    let mut client = Client::connect(&socket).await;
+    let (_root, cell) = boot().await;
+    let mut client = cell.connect().await;
 
     let hello = client
         .call(json!({"verb": "system_hello", "protocol_version": "1"}))
@@ -431,7 +396,7 @@ async fn the_run_methods_are_advertised_in_the_negotiated_catalog() {
 /// `unavailable` — never an OOM, and never a verdict it did not read.
 #[tokio::test]
 async fn an_oversized_settlement_record_degrades_to_an_unsettle_run() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
     pad_to(
         &root
@@ -441,7 +406,7 @@ async fn an_oversized_settlement_record_degrades_to_an_unsettle_run() {
             .join("settlement.json"),
         4 * 1024 * 1024 + 1,
     );
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let record = client
         .call(json!({"verb": "run_get", "run_id": "run-1"}))
@@ -466,13 +431,13 @@ async fn an_oversized_settlement_record_degrades_to_an_unsettle_run() {
 /// while records within the cap (here the evidence journal) keep folding.
 #[tokio::test]
 async fn an_oversized_trace_journal_folds_to_nothing_rather_than_reading_it() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
     pad_to(
         &root.path().join("runs").join("run-1").join("trace.jsonl"),
         64 * 1024 * 1024 + 1,
     );
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
 
     let record = client
         .call(json!({"verb": "run_get", "run_id": "run-1"}))
@@ -511,7 +476,7 @@ async fn an_oversized_trace_journal_folds_to_nothing_rather_than_reading_it() {
 /// still report the episode's real execution standing, matched by run id and instance.
 #[tokio::test]
 async fn a_case_run_reports_the_item_lifecycle_the_engine_recorded_in_case_events() {
-    let (root, socket) = boot().await;
+    let (root, cell) = boot().await;
     let case_id = "case-life";
     let case_dir = root.path().join("cases").join(case_id);
     let (done, running, other) = ("run-done", "run-running", "run-other-instance");
@@ -579,7 +544,7 @@ async fn a_case_run_reports_the_item_lifecycle_the_engine_recorded_in_case_event
         ],
     );
 
-    let mut client = Client::connect(&socket).await;
+    let mut client = cell.connect().await;
     let record = |run: &'static str| json!({"verb": "run_get", "run_id": run});
     let got = client.call(record(done)).await;
     assert_eq!(got["execution"], "completed", "{got}");

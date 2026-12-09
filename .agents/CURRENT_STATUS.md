@@ -1,50 +1,30 @@
 # Current status
 
-**Status revision:** 490
+**Status revision:** 491
 
-**Stage:** CGE #203: evidence-chain contracts and cross-language golden digest vectors frozen (SEA-Forge half)
+**Stage:** Convergent governed execution: evidence-chain contracts (#203) merged onto main carrying the evidence-path driver (#204) and the experiment rules (#208)
 
-**Summary:** Ticket #203, the prefactor of #201, freezes SEA-Forge's two identity-table records additively under ADR-018 with no behaviour change. A new module crates/sea-forge-authority/src/evidence_chain.rs holds versioned shapes for the admission binding (cge.admission-binding.v1) and the criterion decision (cge.criterion-decision.v1), with every required identity-table link present and distinguishable from the optional ones (plain field vs Option), each digest carrying the authenticated record source it was computed from, and the measured material named by identity plus digest. Both shapes are hashed with the one canonical encoding sea-forge-core::canonical (jcs-nfc-v1, reused, not reinvented). The cross-language contract lives at contracts/convergent-governed-execution/: two golden vector files (input -> canonical_utf8 -> sha256) and the paired measured-material revisions file, produced by an independent encoder so the Rust tests and the TypeScript side must reproduce the same bytes. Contract tests prove the fail-closed rejected cases with no product path enabled: missing required link, stale link, unqualified link, mismatched link, malformed input, unsupported version, a claimed digest without its authenticated source, and an accepted decision with no matching showing; a fixture shows the edited later revision failing to match the earlier revision's acceptance.
+**Summary:** The SEA-Forge integration branch now carries the frozen evidence-chain contracts (#203: versioned admission-binding and criterion-decision shapes with cross-language golden digest vectors) on top of main, which the #235 squash added the restartable evidence-path driver (#204) and the six fixed experiment rules (#208) to. The merge auto-merged every code file; only the append-only status ledger conflicted.
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test convergent_evidence_chain --locked: 17 passed, 0 failed (2 golden cross-language vectors, 13 rejected cases, 2 measured-material cases)
-- cargo test -p sea-forge-authority -p sea-forge-settlement --locked: every suite passes, including the new convergent_evidence_chain; no existing test changed
-- cargo clippy -p sea-forge-authority --all-targets --locked -- -D warnings: clean
-- cargo fmt --all: no change
-- the golden vectors reproduce byte-for-byte from an independently generated fixture under contracts/convergent-governed-execution/
+- #203: crates/sea-forge-authority/tests/convergent_evidence_chain.rs 17/17 pass on this branch; the contract vectors reproduce byte-for-byte from an independent encoder.
+- #204/#208 arrived via the merged origin/main (squash 05762ed6); PR #235 passed every required check (gate, MSRV, lint, ubuntu+macos+windows verify) before merge.
+- The merge of origin/main into the integration branch produced no source conflicts; only .agents/CURRENT_STATUS.{yaml,md} conflicted and are resolved here.
 
 **Limits:**
 
-- REL-01 open until 1.0.0 ships under ADR-018
-- ADR-018 is a rule, not enforcement: no CI check yet detects an unshimmed public break.
-- Worker-environment server-test failures on the remote worker (no Postgres, no git repo): conformance_m16 (5), file_effect_observation (1), security_acceptance_v1 (1); CI covers them.
-- The proof reaches the MMR peak, so a verifier also needs proof.mmr (peaks, leaf_count) to bind it to the signed checkpoint root; ledger inclusion alone does not reach mmr_root.
-- Horizon publication (slice 3 of #190) is what flips sea_forge.authority_decision to published; until then a governed Horizon runtime still refuses to start.
-- Without ledger_signing, authority_request answers proof_unavailable and Horizon refuses; the released 0.7.0 binary needs the installer to set it (slice 3).
-- #166: A/A attempt 2 stopped fail-closed (outcome=unresolved basis=usage_unknown) at 55 of 120 runs on the 5-hour limit; another run needs owner go-ahead.
-- Cognate#102 carries a byte-identical copy of the golden vector; it is unchanged through round 2.
-- #166 contract is frozen as contract:7572d5e1... (2026-12-06).
-- Horizon's governed start stays refused until slice 3 of #190: sea_forge.authority_decision is still specified_not_published at contracts/identity/v1/external-interfaces.json:36.
-- The stager does not render ledger_signing (scripts/gateway-setup.ts:386), so the 0.7.0 reinstall needs the manual server.yaml step in OWNER-STEPS-gateway-0.7.0.md.
-- Cognate does not allow GitHub auto-merge: #103 and #104 must be merged by hand once green.
-- Dependabot rebases for #132/#131/#126/#125 were requested; a rebased bump that needs code changes must not be merged blind.
-- cargo-deny resolves advisories at run time, so a newly published advisory turns main red without any code change; the gate is only as current as the advisory database at the moment it runs.
-- #131 and #126 are auto-merge armed but BEHIND/BLOCKED until this lands and they are updated again; #132 (compatible-minor) is still DIRTY with 9 failing checks and was never regenerated by dependabot.
-- Five defaults await the owner's ruling (rows 8, 12, 22, 23, 24); the design is not settled until they are ruled on.
-- The six settlement conditions in the design have not been run; each is a gate, and the security claim is unproven until they pass under effective containment.
-- This revision records a design only. No mechanism, guard, projection change or containment admission is implemented by it.
-- SLP implementation: no settlement condition is satisfied. The standing mechanism exists but no projection uses it, so an emitted claim can still establish state.
-- Nothing in this workstream is verified under effective containment; a passing unit test must not be read as the security property.
-- Cognate-Workbench #41 is DIRTY and touches operatorGuard.ts, safeMode.ts, types.ts and server.ts, the files later slices need. Reconcile with it, never overwrite it.
-- SLP slice 2: optionality is not yet an enforcement guarantee. Without the admission check the next slice adds, a governed host could run unenforced by silence.
-- The append-path bypass test does not exist yet, so coverage is asserted by one guard rather than proven structurally.
-- SLP: the structural append-path bypass test is still not written; coverage rests on one guarded chokepoint plus a fail-closed default, which is not the same as a test that detects a new bypass path.
-- SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
-- SLP settlement: no condition is satisfied and nothing is verified under effective containment.
-- The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
-- #203 freezes contracts only: the SEA-Forge evidence-chain shapes are not read by any product path and no writer is enabled.
-- #203 tests the Rust half of the cross-language vectors; the TypeScript/Cognate/Workbench/RealityTrace implementations must still reproduce the same contracts/convergent-governed-execution fixtures before any writer is enabled.
-- The measured-material digests are the design's paired-fixture bytes (rev-1 68fcb1b9..., rev-2-edited 15a230cb...); the product's canonical pinned material reference for that fixture is not yet recorded.
+- The integration branch is a draft PR (#236), not yet on main.
+- The Workbench vertical is implemented but not verified; pin Cognate to 0.14.0 and run the vertical tests.
+- Nothing is verified under effective containment and no SLP settlement condition is satisfied.
+- REL-01 stays open until 1.0.0 ships under ADR-018.
 
-**Next:** Land the evidence-chain contracts with the other #201 tickets on the integration branch; the TypeScript/Cognate/Workbench/RealityTrace owner records (approved snapshot, containment showing, observation, disposition) remain unfrozen in this repo and are other-repo work. No ticket enables a writer yet.
+**Next:** Bind the approved criterion at allow (#210), then settle a criterion on qualified evidence (#212) and its branches (#216, #228).
+
+**Evidence:**
+
+- crates/sea-forge-authority/src/evidence_chain.rs
+- crates/sea-forge-authority/tests/convergent_evidence_chain.rs
+- contracts/convergent-governed-execution/
+- crates/sea-forge-settlement/src/experiment_rules.rs
+- crates/sea-forge-server/tests/support/authenticated.rs
