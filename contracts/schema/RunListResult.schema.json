@@ -70,6 +70,13 @@
             "null"
           ]
         },
+        "criterion_outcome": {
+          "description": "The run's authoritative criterion decision outcome (`accepted`,\n`contradicted`, `failed`, `inconclusive`, `refused`), when the run has\none (#216). Absent for a legacy record, or an attempt that settled no\ncriterion — distinctly *no decision*, never a fabricated one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "evidence_count": {
           "type": "integer",
           "format": "uint",

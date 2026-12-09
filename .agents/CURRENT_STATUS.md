@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 494
+**Status revision:** 495
 
 **Stage:** Convergent governed execution: settle an experiment comparison and account per eligible comparison (#228)
 

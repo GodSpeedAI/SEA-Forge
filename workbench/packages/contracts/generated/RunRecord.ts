@@ -32,6 +32,15 @@ export interface RunRecord {
    * The immutable criteria record id this run was committed against.
    */
   criteria_ref?: string | null;
+  /**
+   * The authoritative SEA-Forge criterion decision for this run's attempt
+   * (#216, `cge.criterion-decision.v1`). The read side both Workbench and
+   * Horizon consume. Absent when the run has no decision — a legacy record,
+   * or an attempt that never settled a criterion — which is distinctly *no
+   * decision*, never a fabricated one. Execution, termination and settlement
+   * stay separate facts; this joins none of them.
+   */
+  criterion_decision?: CriterionDecisionView | null;
   declarations?: DeclarationRow[];
   evidence?: EvidenceRow[];
   execution: ExecutionStanding;
@@ -102,6 +111,75 @@ export interface CriterionCheck {
    */
   expected: string;
   standing: CriterionStanding;
+}
+/**
+ * The authoritative SEA-Forge criterion decision (`cge.criterion-decision.v1`,
+ * #212) projected for the run view (convergent governed execution #216, Q39).
+ *
+ * This is the READ side of the decision. It carries the decision's **scope**
+ * (the approved Task, contract and criterion revisions, the attempt and the
+ * measured material), the **qualifying observation** and the containment
+ * **showing** it was judged on, and the decision's own **outcome** with its
+ * reasons and exclusions. It projects the record SEA-Forge committed; it never
+ * re-evaluates the criterion, so it cannot become a second settlement engine.
+ *
+ * An `accepted` decision carries a `matching_showing`; `failed`, `inconclusive`
+ * and `contradicted` decisions carry their own reasons and no showing. That is
+ * what makes an accepted, a failed and an unqualified outcome read differently.
+ */
+export interface CriterionDecisionView {
+  attempt_id: string;
+  contract: RecordRefProjection;
+  criterion: RecordRefProjection;
+  decision_id: string;
+  exclusions?: string[];
+  instrument_digest: DigestProjection;
+  /**
+   * The execution-bound containment showing that qualified the measurement.
+   * Present only on an `accepted` or `contradicted` decision.
+   */
+  matching_showing?: RecordRefProjection | null;
+  measured_material: MeasuredMaterialProjection;
+  observation: RecordRefProjection;
+  operation_receipts: string[];
+  /**
+   * `accepted`, `contradicted`, `failed`, `inconclusive`, `refused`.
+   */
+  outcome: string;
+  reasons?: string[];
+  task: RecordRefProjection;
+}
+/**
+ * A reference to one immutable revision of another owner's material, projected
+ * for the run view: owner namespace, material kind, stable identity, revision
+ * (design "logical reference key"). The qualification is dropped on the way
+ * out because only a qualified link ever reaches an accepted decision.
+ */
+export interface RecordRefProjection {
+  identity: string;
+  kind: string;
+  owner: string;
+  revision: string;
+}
+/**
+ * A digest as the criterion decision recorded it, with the authenticated
+ * source it was computed from. A digest without its source proves nothing, so
+ * the source travels with it (the same rule the frozen contract enforces).
+ */
+export interface DigestProjection {
+  algorithm: string;
+  encoding: string;
+  sha256: string;
+  source?: RecordRefProjection | null;
+}
+/**
+ * The measured material under test: the pinned identity and revision, and the
+ * digest of exactly those bytes.
+ */
+export interface MeasuredMaterialProjection {
+  digest: DigestProjection;
+  identity: string;
+  revision: string;
 }
 /**
  * One settlement declaration, projected for standing/reliability inspection

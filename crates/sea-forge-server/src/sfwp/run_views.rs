@@ -20,7 +20,7 @@
 //! | View | Source of truth |
 //! |---|---|
 //! | `run.list` | `<root>/runs/*` cross-indexed against `<root>/cases/*/case.json` |
-//! | `run.get` | `<root>/runs/<run_id>/{plan,criteria,authority,settlement}.json`, `trace.jsonl`, `evidence.jsonl`, `declarations.jsonl` |
+//! | `run.get` | `<root>/runs/<run_id>/{plan,criteria,authority,settlement,criterion-decision}.json`, `trace.jsonl`, `evidence.jsonl`, `declarations.jsonl` |
 //!
 //! # Execution termination is never settlement (epic 12.4)
 //!
@@ -31,6 +31,19 @@
 //! vocabularies. A command that exited zero and a settlement that rejected the
 //! work is a representable, correctly-rendered state; collapsing the two would
 //! let an exit code define a governed outcome.
+//!
+//! # The criterion decision is projected, not re-judged (#216)
+//!
+//! [`RunRecord::criterion_decision`] carries the authoritative SEA-Forge
+//! `cge.criterion-decision.v1` record (#212) for the run's attempt: its scope
+//! (Task, contract, criterion, attempt, measured material), the qualifying
+//! observation and the containment showing it was judged on, and the decision's
+//! own outcome with its reasons and exclusions. It is a **shape-only
+//! projection** of the record the settlement crate committed into the run
+//! directory (`criterion-decision.json`): it decides nothing here, so it cannot
+//! drift into a second settlement engine. A missing, malformed or oversized
+//! record reads as *no decision* (unsettled), never an error and never a
+//! fabricated outcome — the same stance the settlement record takes.
 //!
 //! # The criteria pairing reports the settlement's judgment, it does not re-judge
 //!
@@ -67,6 +80,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
+use sea_forge_authority::evidence_chain::{ClaimedDigest, CriterionDecision, RecordRef};
 use sea_forge_core::types::{
     AuthorityDecision, Case, CasePlan, EvidenceRecord, SettlementCriteria,
     SettlementCriteriaRecord, SettlementDeclaration, SettlementEvent, TraceEvent, TraceKind,
@@ -89,6 +103,7 @@ const RUN_RECORD_FILES: &[&str] = &[
     "trace.jsonl",
     "evidence.jsonl",
     "settlement.json",
+    "criterion-decision.json",
     "declarations.jsonl",
     "semantic-envelope.json",
     "transcript-evidence.json",
@@ -218,6 +233,75 @@ pub struct SettlementDetail {
     pub criteria_ref: Option<String>,
 }
 
+/// A reference to one immutable revision of another owner's material, projected
+/// for the run view: owner namespace, material kind, stable identity, revision
+/// (design "logical reference key"). The qualification is dropped on the way
+/// out because only a qualified link ever reaches an accepted decision.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RecordRefProjection {
+    pub owner: String,
+    pub kind: String,
+    pub identity: String,
+    pub revision: String,
+}
+
+/// A digest as the criterion decision recorded it, with the authenticated
+/// source it was computed from. A digest without its source proves nothing, so
+/// the source travels with it (the same rule the frozen contract enforces).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DigestProjection {
+    pub algorithm: String,
+    pub encoding: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RecordRefProjection>,
+}
+
+/// The measured material under test: the pinned identity and revision, and the
+/// digest of exactly those bytes.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MeasuredMaterialProjection {
+    pub identity: String,
+    pub revision: String,
+    pub digest: DigestProjection,
+}
+
+/// The authoritative SEA-Forge criterion decision (`cge.criterion-decision.v1`,
+/// #212) projected for the run view (convergent governed execution #216, Q39).
+///
+/// This is the READ side of the decision. It carries the decision's **scope**
+/// (the approved Task, contract and criterion revisions, the attempt and the
+/// measured material), the **qualifying observation** and the containment
+/// **showing** it was judged on, and the decision's own **outcome** with its
+/// reasons and exclusions. It projects the record SEA-Forge committed; it never
+/// re-evaluates the criterion, so it cannot become a second settlement engine.
+///
+/// An `accepted` decision carries a `matching_showing`; `failed`, `inconclusive`
+/// and `contradicted` decisions carry their own reasons and no showing. That is
+/// what makes an accepted, a failed and an unqualified outcome read differently.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CriterionDecisionView {
+    pub decision_id: String,
+    /// `accepted`, `contradicted`, `failed`, `inconclusive`, `refused`.
+    pub outcome: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<String>,
+    pub task: RecordRefProjection,
+    pub contract: RecordRefProjection,
+    pub criterion: RecordRefProjection,
+    pub attempt_id: String,
+    pub measured_material: MeasuredMaterialProjection,
+    pub instrument_digest: DigestProjection,
+    pub observation: RecordRefProjection,
+    /// The execution-bound containment showing that qualified the measurement.
+    /// Present only on an `accepted` or `contradicted` decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matching_showing: Option<RecordRefProjection>,
+    pub operation_receipts: Vec<String>,
+}
+
 /// One settlement declaration, projected for standing/reliability inspection
 /// (epic 12.5). Weak and strong settlement must not look alike, so
 /// `qualifies_for_capability` and the reliability weight travel with the row.
@@ -267,6 +351,12 @@ pub struct RunSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
     pub evidence_count: usize,
+    /// The run's authoritative criterion decision outcome (`accepted`,
+    /// `contradicted`, `failed`, `inconclusive`, `refused`), when the run has
+    /// one (#216). Absent for a legacy record, or an attempt that settled no
+    /// criterion — distinctly *no decision*, never a fabricated one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion_outcome: Option<String>,
 }
 
 /// `run.list` result body.
@@ -313,6 +403,14 @@ pub struct RunRecord {
     pub criteria: Vec<CriterionCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settlement_record: Option<SettlementDetail>,
+    /// The authoritative SEA-Forge criterion decision for this run's attempt
+    /// (#216, `cge.criterion-decision.v1`). The read side both Workbench and
+    /// Horizon consume. Absent when the run has no decision — a legacy record,
+    /// or an attempt that never settled a criterion — which is distinctly *no
+    /// decision*, never a fabricated one. Execution, termination and settlement
+    /// stay separate facts; this joins none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion_decision: Option<CriterionDecisionView>,
     #[serde(default)]
     pub declarations: Vec<DeclarationRow>,
     #[serde(default)]
@@ -513,6 +611,67 @@ fn enum_str<T: Serialize>(value: &T) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// Read the run's authoritative criterion decision, when the settlement path
+/// wrote one.
+///
+/// The `cge.criterion-decision.v1` record is projected into the run directory
+/// beside `settlement.json` and `authority.json`. Absence — no record, an
+/// unreadable one, a malformed one, or one above the read cap — is *no
+/// decision*: the run stays unsettled. It is never an error and never a
+/// fabricated outcome, exactly as a missing settlement degrades (SUP-09c).
+fn read_criterion_decision(dir: &Path) -> Option<CriterionDecision> {
+    read_json(&dir.join("criterion-decision.json"))
+}
+
+/// Project a reference to another owner's material, dropping the link
+/// qualification (only a qualified link ever produced an accepted decision).
+fn project_ref(reference: &RecordRef) -> RecordRefProjection {
+    RecordRefProjection {
+        owner: reference.owner.clone(),
+        kind: reference.kind.clone(),
+        identity: reference.identity.clone(),
+        revision: reference.revision.clone(),
+    }
+}
+
+fn project_digest(digest: &ClaimedDigest) -> DigestProjection {
+    DigestProjection {
+        algorithm: digest.algorithm.clone(),
+        encoding: digest.encoding.clone(),
+        sha256: digest.sha256.clone(),
+        source: digest.source.as_ref().map(|source| RecordRefProjection {
+            owner: source.owner.clone(),
+            kind: source.kind.clone(),
+            identity: source.identity.clone(),
+            revision: source.revision.clone(),
+        }),
+    }
+}
+
+/// Project the committed `cge.criterion-decision.v1` record for the run view.
+/// A pure shape change: it adds no verdict and re-judges nothing.
+fn project_criterion_decision(decision: &CriterionDecision) -> CriterionDecisionView {
+    CriterionDecisionView {
+        decision_id: decision.decision_id.clone(),
+        outcome: enum_str(&decision.outcome),
+        reasons: decision.reasons.clone(),
+        exclusions: decision.exclusions.clone(),
+        task: project_ref(&decision.task),
+        contract: project_ref(&decision.contract),
+        criterion: project_ref(&decision.criterion),
+        attempt_id: decision.attempt_id.clone(),
+        measured_material: MeasuredMaterialProjection {
+            identity: decision.measured_material.identity.clone(),
+            revision: decision.measured_material.revision.clone(),
+            digest: project_digest(&decision.measured_material.digest),
+        },
+        instrument_digest: project_digest(&decision.instrument_digest),
+        observation: project_ref(&decision.observation),
+        matching_showing: decision.matching_showing.as_ref().map(project_ref),
+        operation_receipts: decision.operation_receipts.clone(),
+    }
 }
 
 /// Every readable run directory as `(run_id, path)`, sorted by id.
@@ -935,6 +1094,7 @@ fn list_in(root: &Path, case_id: Option<&str>, snapshots: &RunCaseSnapshots) -> 
 
         let events: Vec<TraceEvent> = read_jsonl(&dir.join("trace.jsonl"));
         let settlement: Option<SettlementEvent> = read_json(&dir.join("settlement.json"));
+        let decision = read_criterion_decision(&dir);
 
         // A run directory with no readable trace *and* no settlement has
         // nothing to project. Report it rather than rendering an empty row that
@@ -962,6 +1122,7 @@ fn list_in(root: &Path, case_id: Option<&str>, snapshots: &RunCaseSnapshots) -> 
             started_at: fold.started_at,
             finished_at: fold.finished_at,
             evidence_count,
+            criterion_outcome: decision.as_ref().map(|d| enum_str(&d.outcome)),
         });
     }
 
@@ -993,6 +1154,7 @@ pub fn get(root: &Path, run_id: &str) -> Result<RunRecord, RunViewError> {
 
     let events: Vec<TraceEvent> = read_jsonl(&dir.join("trace.jsonl"));
     let settlement: Option<SettlementEvent> = read_json(&dir.join("settlement.json"));
+    let decision = read_criterion_decision(&dir);
     let plan: Option<CasePlan> = read_json(&dir.join("plan.json"));
     let criteria_record: Option<SettlementCriteriaRecord> = read_json(&dir.join("criteria.json"));
     let authority: Option<AuthorityDecision> = read_json(&dir.join("authority.json"));
@@ -1076,6 +1238,7 @@ pub fn get(root: &Path, run_id: &str) -> Result<RunRecord, RunViewError> {
             settled_at: event.settled_at.clone(),
             criteria_ref: event.criteria_ref.clone(),
         }),
+        criterion_decision: decision.as_ref().map(project_criterion_decision),
         declarations: read_jsonl::<SettlementDeclaration>(&dir.join("declarations.jsonl"))
             .iter()
             .map(|d| DeclarationRow {

@@ -571,3 +571,278 @@ async fn a_case_run_reports_the_item_lifecycle_the_engine_recorded_in_case_event
     assert_eq!(standing(running), "active");
     assert_eq!(standing(other), "pending");
 }
+
+/// Seed the run's authoritative criterion decision (`cge.criterion-decision.v1`,
+/// #212) as the run-local projection the settlement path writes beside
+/// `settlement.json`. Written as raw JSON, like every other fixture here, so the
+/// deserialization path the server takes on a real record is exercised.
+fn seed_criterion_decision(
+    root: &Path,
+    run_id: &str,
+    outcome: &str,
+    reasons: &[&str],
+    showing: bool,
+) {
+    let run_dir = root.join("runs").join(run_id);
+    let mut decision = json!({
+        "version": "cge.criterion-decision.v1",
+        "task": {"owner": "cognate-workbench", "kind": "task", "identity": "task:config-migrate", "revision": "rev-1"},
+        "contract": {"owner": "cognate-workbench", "kind": "contract", "identity": "contract:config-migrate", "revision": "rev-2"},
+        "criterion": {"owner": "cognate-workbench", "kind": "criterion", "identity": "crit:config-parses", "revision": "rev-1"},
+        "instrument_digest": {
+            "algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": "b".repeat(64),
+            "source": {"owner": "cognate-workbench", "kind": "instrument", "identity": "instrument:json-check", "revision": "rev-1"},
+        },
+        "attempt_id": format!("attempt-{run_id}"),
+        "measured_material": {
+            "identity": "material:config.json", "revision": "rev-1",
+            "digest": {
+                "algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": "c".repeat(64),
+                "source": {"owner": "realitytrace", "kind": "measured_material", "identity": "material:config.json", "revision": "rev-1"},
+            },
+        },
+        "decision_id": format!("criterion-decision:crit:config-parses:{run_id}"),
+        "outcome": outcome,
+        "operation_receipts": [format!("env-authority_decision-{run_id}")],
+        "observation": {"owner": "realitytrace", "kind": "observation", "identity": format!("obs:{run_id}"), "revision": "rev-1"},
+        "reasons": reasons,
+    });
+    if showing {
+        decision["matching_showing"] = json!({
+            "owner": "cognate-runtime", "kind": "containment_showing",
+            "identity": format!("showing:{run_id}"), "revision": "rev-1",
+        });
+    }
+    write_json(&run_dir.join("criterion-decision.json"), &decision);
+}
+
+/// Acceptance criterion 1: the run view shows the declared criterion, the
+/// qualifying observation and its containment showing, and the authoritative
+/// criterion decision with its scope and reasons — while execution, termination
+/// and settlement stay separate facts (epic 12.4).
+#[tokio::test]
+async fn a_run_view_shows_the_declared_criterion_evidence_and_criterion_decision() {
+    let (root, cell) = boot().await;
+    seed_rejected_despite_exit_zero(root.path(), "case-1", "run-1");
+    seed_criterion_decision(
+        root.path(),
+        "run-1",
+        "accepted",
+        &["criterion satisfied on qualified evidence"],
+        true,
+    );
+    let mut client = cell.connect().await;
+
+    let record = client
+        .call(json!({"verb": "run_get", "run_id": "run-1"}))
+        .await;
+    assert!(record.get("error").is_none(), "unexpected error: {record}");
+
+    // The declared criterion and its paired settlement basis are unchanged.
+    assert_eq!(record["criteria"][0]["criterion"], "require_exit_zero");
+
+    // The decision carries its scope: the approved Task, contract and criterion
+    // revisions, the attempt and the measured material.
+    let decision = &record["criterion_decision"];
+    assert_eq!(decision["outcome"], "accepted", "{record}");
+    assert_eq!(decision["task"]["identity"], "task:config-migrate");
+    assert_eq!(decision["contract"]["revision"], "rev-2");
+    assert_eq!(decision["criterion"]["identity"], "crit:config-parses");
+    assert_eq!(decision["attempt_id"], "attempt-run-1");
+    assert_eq!(
+        decision["measured_material"]["revision"], "rev-1",
+        "the decision names the measured material revision: {record}"
+    );
+    assert_eq!(
+        decision["reasons"][0],
+        "criterion satisfied on qualified evidence"
+    );
+
+    // The qualifying observation and the containment showing it was judged on.
+    assert_eq!(decision["observation"]["identity"], "obs:run-1");
+    assert_eq!(
+        decision["matching_showing"]["identity"], "showing:run-1",
+        "an accepted decision carries the showing that qualified the measurement: {record}"
+    );
+    assert_eq!(
+        decision["operation_receipts"][0],
+        "env-authority_decision-run-1"
+    );
+
+    // Three separate facts: the process exited zero, the operation settlement
+    // rejected the run, and the criterion decision accepted the measurement.
+    assert_eq!(record["termination"]["exit_code"], 0);
+    assert_eq!(record["execution"], "completed");
+    assert_eq!(record["settlement"], "rejected");
+    assert_ne!(decision["outcome"], record["settlement"]);
+}
+
+/// Acceptance criterion 3: a failed, an unqualified and an accepted outcome
+/// must read differently, so a long-lived reader can tell a real failure from a
+/// broken measurement from an acceptance.
+#[tokio::test]
+async fn failed_unqualified_and_accepted_decisions_read_differently() {
+    let (root, cell) = boot().await;
+    for run_id in ["run-accepted", "run-failed", "run-unqualified"] {
+        seed_rejected_despite_exit_zero(root.path(), "case-1", run_id);
+    }
+    seed_criterion_decision(root.path(), "run-accepted", "accepted", &["a"], true);
+    seed_criterion_decision(
+        root.path(),
+        "run-failed",
+        "failed",
+        &["execution_failure"],
+        false,
+    );
+    seed_criterion_decision(
+        root.path(),
+        "run-unqualified",
+        "inconclusive",
+        &["missing_containment_showing"],
+        false,
+    );
+    let mut client = cell.connect().await;
+
+    let fetch = |run: &'static str| json!({"verb": "run_get", "run_id": run});
+    let accepted = client.call(fetch("run-accepted")).await;
+    let failed = client.call(fetch("run-failed")).await;
+    let unqualified = client.call(fetch("run-unqualified")).await;
+
+    assert_eq!(accepted["criterion_decision"]["outcome"], "accepted");
+    assert_eq!(failed["criterion_decision"]["outcome"], "failed");
+    assert_eq!(unqualified["criterion_decision"]["outcome"], "inconclusive");
+
+    // The three outcomes are mutually distinguishable, and the unqualified one
+    // explains itself and carries no showing.
+    let outcomes = [
+        accepted["criterion_decision"]["outcome"].clone(),
+        failed["criterion_decision"]["outcome"].clone(),
+        unqualified["criterion_decision"]["outcome"].clone(),
+    ];
+    assert_ne!(outcomes[0], outcomes[1]);
+    assert_ne!(outcomes[1], outcomes[2]);
+    assert_ne!(outcomes[0], outcomes[2]);
+    assert_eq!(
+        failed["criterion_decision"]["reasons"][0],
+        "execution_failure"
+    );
+    assert_eq!(
+        unqualified["criterion_decision"]["reasons"][0],
+        "missing_containment_showing"
+    );
+    assert!(
+        unqualified["criterion_decision"]
+            .get("matching_showing")
+            .is_none(),
+        "an unqualified measurement carries no showing: {unqualified}"
+    );
+    assert!(accepted["criterion_decision"]["matching_showing"].is_object());
+}
+
+/// Acceptance criterion 3, legacy half: a record written before this change has
+/// no criterion decision, and must still read its execution, settlement and
+/// criteria — never a fabricated decision.
+#[tokio::test]
+async fn a_legacy_run_without_a_criterion_decision_still_reads_its_settlement() {
+    let (root, cell) = boot().await;
+    seed_rejected_despite_exit_zero(root.path(), "case-1", "run-legacy");
+    let mut client = cell.connect().await;
+
+    let record = client
+        .call(json!({"verb": "run_get", "run_id": "run-legacy"}))
+        .await;
+    assert!(record.get("error").is_none(), "unexpected error: {record}");
+    assert!(
+        record.get("criterion_decision").is_none(),
+        "a legacy run has no decision to show: {record}"
+    );
+    // The legacy facts still read: it executed, and the settlement rejected it.
+    assert_eq!(record["execution"], "completed");
+    assert_eq!(record["settlement"], "rejected");
+    assert_eq!(record["criteria"][1]["standing"], "unsatisfied");
+
+    let list = client
+        .call(json!({"verb": "run_list", "case_id": "case-1"}))
+        .await;
+    let row = &list["runs"][0];
+    assert!(
+        row.get("criterion_outcome").is_none(),
+        "a legacy run row shows no criterion outcome: {list}"
+    );
+}
+
+/// Acceptance criterion 2: a missing or oversized criterion-decision record
+/// degrades to the explicit *no decision* (unsettled) state — never an error,
+/// never a blank outcome.
+#[tokio::test]
+async fn a_missing_or_oversized_criterion_decision_degrades_to_no_decision() {
+    let (root, cell) = boot().await;
+    // Missing: the settlement ran but wrote no decision for this attempt.
+    seed_rejected_despite_exit_zero(root.path(), "case-1", "run-missing");
+    // Oversized: a child-inflatable record past the read cap.
+    seed_rejected_despite_exit_zero(root.path(), "case-1", "run-oversized");
+    seed_criterion_decision(root.path(), "run-oversized", "accepted", &["a"], true);
+    pad_to(
+        &root
+            .path()
+            .join("runs")
+            .join("run-oversized")
+            .join("criterion-decision.json"),
+        4 * 1024 * 1024 + 1,
+    );
+    let mut client = cell.connect().await;
+
+    for run in ["run-missing", "run-oversized"] {
+        let record = client.call(json!({"verb": "run_get", "run_id": run})).await;
+        assert!(record.get("error").is_none(), "unexpected error: {record}");
+        assert!(
+            record.get("criterion_decision").is_none(),
+            "an unread decision is no decision, not an error: {record}"
+        );
+        // Execution is untouched by the decision cap: the trace still folds.
+        assert_eq!(record["execution"], "completed", "{record}");
+    }
+
+    let list = client.call(json!({"verb": "run_list"})).await;
+    assert_eq!(list["runs"].as_array().unwrap().len(), 2, "{list}");
+    for row in list["runs"].as_array().unwrap() {
+        assert!(
+            row.get("criterion_outcome").is_none(),
+            "row {} must carry no outcome: {list}",
+            row["run_id"]
+        );
+    }
+}
+
+/// `run.list` must surface the decision outcome so the list row distinguishes
+/// an accepted, a failed and an unsettled run without opening each record.
+#[tokio::test]
+async fn run_list_surfaces_the_criterion_outcome() {
+    let (root, cell) = boot().await;
+    for run_id in ["run-accepted", "run-failed", "run-legacy"] {
+        seed_rejected_despite_exit_zero(root.path(), "case-1", run_id);
+    }
+    seed_criterion_decision(root.path(), "run-accepted", "accepted", &["a"], true);
+    seed_criterion_decision(
+        root.path(),
+        "run-failed",
+        "failed",
+        &["execution_failure"],
+        false,
+    );
+    let mut client = cell.connect().await;
+
+    let list = client.call(json!({"verb": "run_list"})).await;
+    let row = |run: &str| {
+        list["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["run_id"] == run)
+            .cloned()
+            .unwrap_or_else(|| panic!("{run} missing from {list}"))
+    };
+    assert_eq!(row("run-accepted")["criterion_outcome"], "accepted");
+    assert_eq!(row("run-failed")["criterion_outcome"], "failed");
+    assert!(row("run-legacy").get("criterion_outcome").is_none());
+}
