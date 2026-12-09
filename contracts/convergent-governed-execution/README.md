@@ -18,6 +18,13 @@ SEA-Forge owns two of the six identity-table records. Each has one versioned sha
 | Admission binding | `cge.admission-binding.v1` | version, workspace, Task, criterion, approval reference, criterion digest, instrument digest, admitted invocation, attempt, authenticated principal, governing context | verified assignment, case or plan item |
 | Criterion decision | `cge.criterion-decision.v1` | version, Task, contract revision, criterion revision, instrument digest, attempt, measured material revision, decision identity, outcome, operation receipts, observation, reasons | matching showing (required only when the outcome is `accepted`), exclusions |
 
+SEA-Forge also owns the **experiment declaration** `cge.experiment-declaration.v1` (the frozen comparison
+contract: baseline, intervention, scoring command, repeats, allocation, eligibility, fixed rule and
+parameters, observable property, comparison conditions, budget and the declared independent unit) and the
+authoritative **comparison settlement** `cge.comparison-settlement.v1`. The declaration's shape lives in
+`crates/sea-forge-settlement/src/comparison.rs`; its digest is pinned by
+`experiment-declaration.v1.vectors.json`.
+
 An **identifier** names a record or scope, a **revision** names an immutable snapshot, and a
 **digest** verifies a snapshot's bytes. A digest never stands in for an identity: every
 `ClaimedDigest` names the authenticated `source` it was computed from, and a claimed digest with no
@@ -42,6 +49,7 @@ material is the file itself and not a JSON record.
 | --- | --- |
 | `admission-binding.v1.vectors.json` | golden vectors: `input` → `canonical_utf8` → `sha256` |
 | `criterion-decision.v1.vectors.json` | golden vectors: `input` → `canonical_utf8` → `sha256` |
+| `experiment-declaration.v1.vectors.json` | golden vectors: the frozen experiment declaration `input` → `canonical_utf8` → `sha256` |
 | `measured-material.revisions.json` | two revisions of the paired fixture material, each with raw-bytes `sha256` |
 
 Each vector names its `input` record, the exact `canonical_utf8` bytes, and the `sha256` of those

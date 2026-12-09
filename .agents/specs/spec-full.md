@@ -985,6 +985,43 @@ is not evidence-eligible: settlement writes no criterion decision, and the opera
 The governing specification update is normative for the settlement-side decision; the allow-side binding
 remains §7.2.2.
 
+### 7.2.4 Experiment comparison settlement and per-comparison accounting (new; convergent governed execution)
+
+An **experiment** is a Task whose frozen contract declares a comparison. Its **experiment declaration**
+`cge.experiment-declaration.v1` is owned by SEA Forge and carries: the version, the comparison, Task and
+contract references, the pinned `baseline` and `intervention`, the `scoring_command`, the `repeats`, the
+`allocation` rule, the `eligibility` rule, the fixed `rule` and its parameters, the `observable_property`,
+the `comparison_conditions`, the `budget`, and the declared `independent_unit`. The declaration is frozen
+with the existing canonical-digest (`jcs-nfc-v1`) and idempotent, append-once ledger checks: an invalid
+rule, threshold, bound, missing link or empty field MUST be refused, not defaulted; re-freezing identical
+content is idempotent; and a substitution at the same revision MUST be refused. A substitution is a **new
+approved revision** (a new declaration key). The six fixed rules of §7.2.1's experiment set live in
+`sea-forge-settlement` and this path never reimplements one.
+
+When the rounds of a comparison are settled, the server passes SEA Forge the frozen declaration, its
+pinned `declaration_digest`, the `criterion_digest` bound at allow (§7.2.2), the linked rule inputs, the
+recorded exclusions and the lineage. SEA Forge:
+
+1. validates the declaration and refuses a presented declaration that does not hash to its pinned
+   `declaration_digest` (`declaration_digest_mismatch`);
+2. refuses a `criterion_digest` that is not the one bound at allow (`criterion_digest_mismatch`);
+3. evaluates the frozen rule **once** over the linked inputs and records its decision, deterministic
+   basis and report-only metrics; the report-only metrics never change the decision;
+4. emits one authoritative **comparison settlement** `cge.comparison-settlement.v1` in the existing
+   settlement ledger, recording the comparison lineage, every exclusion with its reason (`refused`,
+   `failed`, `incomplete`, `inconclusive`, `missing_pair`, `budget_exhausted`, `ineligible`) and the
+   unresolved conditions.
+
+A missing pair, a refused round and a budget interruption affect the comparison exactly as the frozen
+rule says and are recorded with their reason. The settlement is keyed per comparison identity, not per
+attempt: each eligible comparison yields **exactly one** settlement (the one accounting entry) with its
+outcome, retries stay within their original comparison, and late evidence or a duplicate delivery cannot
+produce a second settlement. An independent unit is recorded once per comparison; a repeated execution of
+one opportunity is not a separate unit. Per Q37, only eligible comparisons enter the denominator, counted
+once, and only a `supported` outcome enters the numerator; the outcome breakdown and the independent
+units are reported with the rate. The comparison settlement is a separate record; the minimal settlement
+receipt (§7.2.1, ADR-016) is unchanged, and the governing specification update is normative for it.
+
 ### 7.3 CapabilityRecord (new; projection under `.sea-forge/capabilities/<name>.json`)
 
 **CapabilityPromotionPolicy** (immutable JSON under
