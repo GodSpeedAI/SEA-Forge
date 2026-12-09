@@ -835,3 +835,51 @@ Nothing material. Condition 3 is closed, and conditions 1, 4, 5 are verified as 
 containment job's world allows. The remaining honest statement about settlement is unchanged: **no condition is settled,
 and no condition is verified end to end under effective containment except the armed-gate and store-refusal properties
 inside the containment job.**
+
+## Slice 18: the three findings, resolved through established facts
+
+The owner ruled yes on the scope question and set the framing: target identity, execution provenance and observed
+posture are distinct facts with different lifetimes. All three are now derived rather than asserted.
+
+**What the code actually said, before changing it.** `scopeId` was the kernel root fiber id for every run
+(`runtime.ts:227`), read directly by memory and artifact access scopes, cognition recall documents, remote offers, and
+the thread/observation events that have no run. So making it the session binding had to be **optional and defaulted** to
+preserve those semantics, which is what Cognate **#118** does: a declared scope is recorded at start and stamped on the
+run's events; an omitted one behaves exactly as before. Two undeclared starts provably agree with each other and
+disagree with a declared one.
+
+**Session identity.** The Workbench half does not wait for #118 to be published, because the codebase already declares a
+canonical run-to-session fact: `sessions.ts:22` calls the `session:<id>` correlation "the only way to recover which
+session a runId belongs to". `plans` now keys on that (or a declared run scope when the correlation is not a session one),
+reads a payload `sessionId` **only for `legacy`** events, and establishes nothing when no session can be derived. So an
+agent naming a foreign session writes to its own, and an unverifiable target confers nothing.
+
+**Harness posture.** `session-harness-bindings` was trusting `payload.posture`. It now derives the label from the verified
+catalog entry and mode through `postureFor` (`catalog.ts:249`), the one place the label is decided. An emitter asserting
+`harness-own-sandbox` while requesting `full` gets `harness-uncontained`; an unknown harness carries no posture at all
+rather than an invented one.
+
+**Producing world.** Settlement evidence carries the world that produced it: stamped at production with the launcher argv
+digest and the verified binary digest. `qualifies` accepts only a contained stamp with readable digests; unstamped,
+unreadable or uncontained evidence is **verified again rather than promoted**. The stamp rides the record, so replay and
+rebuild read it verbatim — which is precisely why a session moving into containment cannot retroactively qualify what was
+produced outside it. A test pins that the stamp the production helper writes is itself qualifying, so production and the
+check cannot drift apart.
+
+All three projections bumped their version, so a stale checkpoint rebuilds rather than reinterprets old rows.
+
+### Evidence
+
+- `slp-authority` **40 pass** (was 31): adversarial cases for each of the three, plus the cross-world case.
+- Ten-suite sweep **66 pass, 0 fail**; `tsc` clean.
+- Cognate **#118** (declared run scope) and Workbench **#56** (the three derivations) open, CI running.
+
+### What is still owed
+
+1. Merge #118, cut the release, bump the pin, then have the Workbench **declare** the scope where it starts
+   session-scoped runs, so `ctx.scopeId` is the session too (the owner's chosen canonical binding). Until the pin moves,
+   the declared-scope branch is exercised by fixture only, while the correlation branch — the canonical fact that exists
+   today — carries production traffic.
+2. Condition 2's remaining half is then closed by the same change; condition 6 is implemented and unit-verified but not
+   yet exercised by a real settlement run under containment.
+3. The battery should be re-run on the other contained worlds.

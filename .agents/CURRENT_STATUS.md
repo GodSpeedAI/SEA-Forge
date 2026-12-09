@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 507
+**Status revision:** 508
 
-**Stage:** SLP hand-off: conditions 1, 3, 4 verified and 5 asserted in the containment job; one decision blocks 2 and 6
+**Stage:** SLP: session identity, harness posture and producing world all derived from established facts (conditions 2 and 6 implemented)
 
-**Summary:** Condition 1 verified: an agent's payload claiming a foreign run, stream, scope, principal and standing cannot change what the runtime recorded (Cognate #117). Condition 5 asserted on a real contained world: workspace.select on a path containing the data home is refused inside the contained process (Workbench #55). Conditions 2 and 6 remain blocked on the single scopeId-as-session decision recorded at rev 505. Merged and on main: Cognate #117 (condition 1) and Workbench #55 (condition 5). SEA-Forge #195 was unblocked by approving six action_required runs. The single open decision is whether scopeId becomes the run's session binding, which closes SLP-CW-1, condition 2's target-identity half and gives condition 6 a place to stamp the producing world.
+**Summary:** Resolved all three findings through established facts rather than payload assertions: plans keys on the canonical session correlation (or a declared run scope), harness posture comes from the verified catalog via postureFor, and settlement evidence carries the producing world stamped at production with only a contained stamp qualifying. Cognate #118 adds an optional declared run scope defaulting to the kernel scope, so no existing caller moves.
 
 **Verified:**
 
@@ -38,6 +38,9 @@
 - J-CAP-t3-review-r4 passes 38/38 three times locally on a branch that touches no MCP file; the CI failure was a 400 ms timing race, recorded as debt
 - event-authority 13 pass: run identity fields are the runtime's under a hostile payload (condition 1)
 - containment conformance 5 assertions: the data home is refused as a workspace inside the contained process (condition 5)
+- slp-authority 40 pass: an agent naming another session writes to its own; no established session establishes nothing; an asserted posture cannot survive; unstamped and uncontained evidence never qualify; the production helper's stamp qualifies; one session across two worlds keeps each record's world
+- ten-suite sweep 66 pass / 0 fail after all three derivations
+- Cognate event-authority 15 pass: a declared scope is what the run's events carry, and the default is unchanged
 
 **Limits:**
 
@@ -84,5 +87,7 @@
 - The security-conformance battery is not written: it needs a decision on how a test agent is injected into a governed Workbench, or acceptance of a projection-level assertion instead.
 - SLP-CW-1: plan establishment is not yet scoped to the agent's planning context, because the projection keys on payload.sessionId; no current attacker path, but the invariant is violated.
 - Condition 1 is verified in an uncontained unit environment; condition 5 on the containment job's world only.
+- The declared-scope branch is exercised by fixture only until Cognate #118 is published and the Workbench pin moves.
+- Condition 6 is unit-verified, not yet exercised by a real settlement run under containment.
 
-**Next:** Owner decision: scopeId as the run's session binding. Then condition 6 implementation (stamp the producing world at production) and re-running the battery on the other contained worlds. No material work is dependency-ready before it.
+**Next:** Merge Cognate #118 and Workbench #56, cut the release, bump the pin, then declare the scope where the Workbench starts session-scoped runs; then re-run the containment battery on the other contained worlds.
