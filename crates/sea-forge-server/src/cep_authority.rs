@@ -716,6 +716,7 @@ pub fn settle(
     operation_id: &str,
     caller: &Actor,
     criterion_evidence: Option<&Value>,
+    comparison_evidence: Option<&Value>,
 ) -> Value {
     with_service(config, root, |service| {
         let required = config
@@ -771,6 +772,19 @@ pub fn settle(
                         }
                     }
                 }
+                // The comparison settlement is a SEPARATE record (#228): when the caller presents the
+                // frozen experiment declaration and its linked, settled rounds, SEA-Forge evaluates the
+                // frozen rule ONCE over them and emits the authoritative settlement with its lineage.
+                if let Some(evidence) = comparison_evidence {
+                    match record_comparison_settlement(root, operation_id, evidence) {
+                        Ok(settlement) => {
+                            response["comparison_settlement"] = settlement;
+                        }
+                        Err(refusal) => {
+                            response["comparison_settlement_refused"] = refusal;
+                        }
+                    }
+                }
                 response
             }
             Err(e) => refusal(e.class(), e),
@@ -822,6 +836,59 @@ fn record_criterion_decision(
             "observation": decision.observation,
         })),
         Err(e) => Err(refusal("criterion_settlement_refused", e)),
+    }
+}
+
+/// Evaluate and persist the authoritative comparison settlement for one comparison (#228). Reads the
+/// admission binding the allow recorded (#210) and uses its criterion digest as the one bound at allow,
+/// so a comparison that presents a different criterion digest is refused. The frozen declaration, its
+/// linked rounds, the recorded exclusions and the lineage are all presented by the caller; SEA-Forge
+/// evaluates the frozen rule once and writes exactly one settlement per comparison.
+fn record_comparison_settlement(
+    root: &Path,
+    operation_id: &str,
+    evidence: &Value,
+) -> Result<Value, Value> {
+    let admitted = match sea_forge_authority::cep::admitted_binding(root, operation_id) {
+        Ok(Some(binding)) => binding,
+        Ok(None) => {
+            return Err(refusal(
+                "comparison_settlement_refused",
+                "the operation carries no admitted criterion; a comparison settlement requires an evidence-eligible allow",
+            ))
+        }
+        Err(e) => return Err(refusal("cep_authority_internal", e)),
+    };
+    let request: sea_forge_settlement::ComparisonRequest =
+        match serde_json::from_value(evidence.clone()) {
+            Ok(request) => request,
+            Err(e) => {
+                return Err(refusal(
+                    "comparison_settlement_refused",
+                    format!("comparison evidence is malformed: {e}"),
+                ))
+            }
+        };
+    match sea_forge_settlement::settle_comparison(
+        root,
+        "sea-forge-comparison-settler",
+        &admitted.criterion_digest,
+        &request,
+    ) {
+        Ok(settlement) => Ok(json!({
+            "version": settlement.version,
+            "settlement_id": settlement.settlement_id,
+            "comparison": settlement.comparison,
+            "rule": settlement.rule,
+            "outcome": settlement.outcome,
+            "eligible": settlement.eligible,
+            "decision": settlement.decision,
+            "independent_unit": settlement.independent_unit,
+            "lineage": settlement.lineage,
+            "exclusions": settlement.exclusions,
+            "unresolved": settlement.unresolved,
+        })),
+        Err(e) => Err(refusal("comparison_settlement_refused", e)),
     }
 }
 

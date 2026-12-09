@@ -1,0 +1,49 @@
+{
+  "contract": "urn:sea-forge:cge:experiment-declaration:v1",
+  "cross_language": true,
+  "encoding": "jcs-nfc-v1",
+  "digest_algorithm": "sha256",
+  "record_version": "cge.experiment-declaration.v1",
+  "vectors": [
+    {
+      "name": "fields-present-frozen",
+      "input": {
+        "version": "cge.experiment-declaration.v1",
+        "comparison": {
+          "owner": "sea-forge",
+          "kind": "comparison",
+          "identity": "comparison:loop-1",
+          "revision": "rev-1"
+        },
+        "task": {
+          "owner": "cognate-workbench",
+          "kind": "task",
+          "identity": "task:loop-1",
+          "revision": "rev-1"
+        },
+        "contract": {
+          "owner": "cognate-workbench",
+          "kind": "contract",
+          "identity": "contract:loop-1",
+          "revision": "rev-1"
+        },
+        "baseline": "baseline:agent@rev-1",
+        "intervention": "candidate:agent@rev-2",
+        "scoring_command": "just score",
+        "repeats": 3,
+        "allocation": "interleaved",
+        "eligibility": "one eligible predeclared comparison per capability unit",
+        "rule": {
+          "rule": "fields_present",
+          "required": ["claim_id", "outcome"]
+        },
+        "observable_property": "task pass rate",
+        "comparison_conditions": ["same frozen harness", "held-out tasks"],
+        "budget": 120,
+        "independent_unit": "task-family:config-migrate"
+      },
+      "canonical_utf8": "{\"allocation\":\"interleaved\",\"baseline\":\"baseline:agent@rev-1\",\"budget\":120,\"comparison\":{\"identity\":\"comparison:loop-1\",\"kind\":\"comparison\",\"owner\":\"sea-forge\",\"revision\":\"rev-1\"},\"comparison_conditions\":[\"same frozen harness\",\"held-out tasks\"],\"contract\":{\"identity\":\"contract:loop-1\",\"kind\":\"contract\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"eligibility\":\"one eligible predeclared comparison per capability unit\",\"independent_unit\":\"task-family:config-migrate\",\"intervention\":\"candidate:agent@rev-2\",\"observable_property\":\"task pass rate\",\"repeats\":3,\"rule\":{\"required\":[\"claim_id\",\"outcome\"],\"rule\":\"fields_present\"},\"scoring_command\":\"just score\",\"task\":{\"identity\":\"task:loop-1\",\"kind\":\"task\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"version\":\"cge.experiment-declaration.v1\"}",
+      "sha256": "2d24160208650be5fcddac9f2e202acda423ead795bb2f4ba9267e73c9aaa715"
+    }
+  ]
+}

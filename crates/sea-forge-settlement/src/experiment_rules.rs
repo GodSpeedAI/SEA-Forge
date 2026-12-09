@@ -50,7 +50,7 @@ pub enum RuleDecision {
 
 /// One arm's result for one paired task. `None` is a missing round, which makes
 /// the pair unavailable rather than silently dropping it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedResult {
     pub task_id: String,
     pub baseline_passed: Option<bool>,
@@ -58,7 +58,7 @@ pub struct PairedResult {
 }
 
 /// One regression task's recorded rounds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegressionTask {
     pub task_id: String,
     pub passes: Option<u32>,
@@ -66,7 +66,7 @@ pub struct RegressionTask {
 }
 
 /// A declared reviewer's judgment, as an input to `human_judgment`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HumanJudgment {
     pub reviewer: String,
     pub decision: RuleDecision,
