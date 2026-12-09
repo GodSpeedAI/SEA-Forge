@@ -25,6 +25,8 @@ pub const ADMISSION_BINDING_VERSION: &str = "cge.admission-binding.v1";
 pub const CRITERION_DECISION_VERSION: &str = "cge.criterion-decision.v1";
 /// Length of a lowercase-hex SHA-256 digest.
 pub const SHA256_HEX_LEN: usize = 64;
+/// Most prior evidence references one admission may declare it relies on (#223).
+pub const MAX_RELIES_ON: usize = 32;
 
 /// Qualification of a link to another record. A qualified link resolves and may support a new
 /// decision; a stale or unqualified link is retained for history but cannot.
@@ -106,6 +108,13 @@ pub struct AdmissionBinding {
     pub verified_assignment: Option<RecordRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_or_plan_item: Option<String>,
+    /// The prior evidence this admission depends on (#223, Q44/Q48). At admission SEA-Forge
+    /// resolves each reference's **current** qualification from the loss-of-qualification facts
+    /// recorded through the authority path, and refuses reliance when the evidence is stale,
+    /// missing or invalid, naming the loss. Empty for an admission that relies on nothing already
+    /// recorded. Additive under ADR-018: a producer that omits it serializes identically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relies_on: Vec<RecordRef>,
 }
 
 /// Outcome of a criterion decision.
@@ -304,6 +313,15 @@ pub fn validate_admission_binding(binding: &AdmissionBinding) -> Result<(), Cont
     }
     if let Some(assignment) = &binding.verified_assignment {
         check_ref("verified_assignment", assignment)?;
+    }
+    if binding.relies_on.len() > MAX_RELIES_ON {
+        return Err(ContractRejection::Malformed(format!(
+            "relies_on holds {} references; at most {MAX_RELIES_ON} are allowed",
+            binding.relies_on.len()
+        )));
+    }
+    for reference in &binding.relies_on {
+        check_ref("relies_on", reference)?;
     }
     Ok(())
 }

@@ -825,6 +825,48 @@ fn record_criterion_decision(
     }
 }
 
+/// Record a loss of qualification for evidence a governed decision later relies on (#223, Q44/Q48):
+/// the append-only fact, linked to the affected evidence, is written through the existing authority
+/// path. Idempotent — a duplicate delivery commits the same record.
+pub fn record_qualification_loss(
+    config: &ServerConfig,
+    root: &Path,
+    evidence: &Value,
+    state: &str,
+    reason: &str,
+    caller: &Actor,
+) -> Value {
+    let evidence: sea_forge_authority::evidence_chain::RecordRef =
+        match serde_json::from_value(evidence.clone()) {
+            Ok(evidence) => evidence,
+            Err(e) => {
+                return refusal(
+                    "cep_qualification_refused",
+                    format!("affected evidence is malformed: {e}"),
+                )
+            }
+        };
+    let Some(state) = sea_forge_authority::qualification::LossState::parse(state) else {
+        return refusal(
+            "cep_qualification_refused",
+            "state must be stale, missing or invalid",
+        );
+    };
+    with_service(config, root, |service| {
+        match service.record_qualification_loss(caller, evidence.clone(), state, reason) {
+            Ok(fact) => json!({
+                "ok": true,
+                "authority_profile": profile_tag(config),
+                "evidence": fact.loss.evidence,
+                "state": fact.loss.state.as_str(),
+                "reason": fact.loss.reason,
+                "loss_ref": fact.loss_ref,
+            }),
+            Err(e) => refusal(e.class(), e),
+        }
+    })
+}
+
 /// Whether `caller` may still be handed a stored outcome of `method`. Only a successful settlement or
 /// closure outcome carries a settlement packet; anything else is not gated. Executes nothing: a refusal here
 /// leaves the stored outcome and every ledger untouched. `operation_id` comes from the stored outcome (or the

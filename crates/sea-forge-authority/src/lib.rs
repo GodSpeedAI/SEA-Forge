@@ -5,6 +5,7 @@ pub mod decision_holds;
 pub mod evidence_chain;
 pub mod improvement;
 pub mod opa;
+pub mod qualification;
 
 pub use opa::{OpaBinding, OpaCandidate, OpaTrace, OPA_VERSION};
 
@@ -1229,6 +1230,7 @@ impl AuthorityPolicyBundle {
                     | "generated_zone_mutation"
                     | "settlement_authority_mutation"
                     | "settlement_declaration"
+                    | "qualification_loss"
                     | "human_task_completion"
                     | "case_reopen"
                     | "case_terminate"
@@ -3564,6 +3566,7 @@ fn malformed_action(action: &AuthorityAction) -> bool {
                 "generated_zone_mutation",
                 "settlement_authority_mutation",
                 "settlement_declaration",
+                "qualification_loss",
                 "human_task_completion",
                 "case_reopen",
                 "case_terminate",

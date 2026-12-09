@@ -85,6 +85,11 @@ pub struct CriterionEvidenceChain {
     /// recorded exclusion, not a link qualification.
     #[serde(default)]
     pub evidence_stale: bool,
+    /// Whether the presented evidence has been disqualified by a recorded loss of qualification
+    /// (#223, Q44/Q48). [`settle_criterion`] resolves this from the authority ledger, never from the
+    /// caller: a disqualified observation cannot support a new accepted decision.
+    #[serde(default)]
+    pub disqualified: bool,
     /// The measured material, pinned to an immutable revision with the digest of those bytes.
     pub measured_material: MeasuredMaterial,
     /// The observation's producer and its standing.
@@ -145,6 +150,14 @@ fn decision_outcome_and_reason(
     // Stale evidence: a link superseded by a later revision cannot support a new decision.
     if chain.evidence_stale {
         return (DecisionOutcome::Inconclusive, "stale_evidence".into());
+    }
+    // Loss of qualification (#223, Q44/Q48): a later-recorded loss disqualifies the evidence, so a
+    // new decision cannot rely on it. Distinct from staleness: the loss is the authority's own fact.
+    if chain.disqualified {
+        return (
+            DecisionOutcome::Inconclusive,
+            "disqualified_evidence".into(),
+        );
     }
     if chain.observation.qualification != LinkQualification::Qualified {
         return (DecisionOutcome::Inconclusive, "unqualified_evidence".into());
@@ -285,7 +298,17 @@ pub fn settle_criterion(
     admitted: &AdmissionBinding,
     chain: &CriterionEvidenceChain,
 ) -> Result<CriterionDecision, ForgeError> {
-    let decision = evaluate_criterion(admitted, chain)
+    // #223, Q44/Q48: a new criterion decision relies only on currently qualified evidence. Resolve
+    // the observation's current qualification from the recorded losses before evaluating. A ledger
+    // that cannot be read fails closed: no decision is committed on evidence whose standing is unknown.
+    let facts = sea_forge_authority::qualification::read_qualification_losses(root)?;
+    let disqualified = matches!(
+        sea_forge_authority::qualification::resolve_qualification(&facts, &chain.observation),
+        sea_forge_authority::qualification::Qualification::Disqualified(_)
+    );
+    let mut effective = chain.clone();
+    effective.disqualified = disqualified;
+    let decision = evaluate_criterion(admitted, &effective)
         .map_err(|e| ForgeError::Internal(format!("criterion evaluation failed: {e}")))?;
     commit_criterion_decision(root, actor, operation_id, &decision)?;
     Ok(decision)
@@ -351,6 +374,7 @@ mod tests {
             governing_context: "ctx:governed".into(),
             verified_assignment: None,
             case_or_plan_item: None,
+            relies_on: Vec::new(),
         }
     }
 
@@ -374,6 +398,7 @@ mod tests {
             invocation_id: "op-1".into(),
             observation: ref_("realitytrace", "observation", "obs:1", "rev-1"),
             evidence_stale: false,
+            disqualified: false,
             measured_material: MeasuredMaterial {
                 identity: "material:config.json".into(),
                 revision: "rev-1".into(),
@@ -545,6 +570,63 @@ mod tests {
             evaluate_criterion(&admitted(), &c),
             Err(CriterionEvaluationError::MissingOperationReceipts)
         );
+    }
+
+    #[test]
+    fn a_disqualified_observation_is_unsettled_with_its_own_reason() {
+        let mut c = chain();
+        c.disqualified = true;
+        let (outcome, reasons) = outcome_and_reasons(&admitted(), &c);
+        assert_ne!(outcome, DecisionOutcome::Accepted);
+        assert_eq!(reasons, vec!["disqualified_evidence"]);
+    }
+
+    /// #223, Q44/Q48: a loss of qualification recorded through the authority path leaves the prior
+    /// decision readable (append-only) and makes a new decision for the same evidence unsettled: a new
+    /// decision relies only on currently qualified evidence.
+    #[test]
+    fn a_recorded_loss_settles_a_new_decision_unsettled_and_keeps_the_prior_one_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let admitted = admitted();
+        let chain = chain();
+
+        let first = settle_criterion(dir.path(), "settler", "op-1", &admitted, &chain).unwrap();
+        assert_eq!(first.outcome, DecisionOutcome::Accepted);
+
+        sea_forge_authority::qualification::record_qualification_loss(
+            dir.path(),
+            "authority",
+            &sea_forge_authority::qualification::QualificationLoss::new(
+                chain.observation.clone(),
+                sea_forge_authority::qualification::LossState::Stale,
+                "superseded by rev-2",
+            ),
+        )
+        .unwrap();
+
+        let second = settle_criterion(dir.path(), "settler", "op-2", &admitted, &chain).unwrap();
+        assert_eq!(second.outcome, DecisionOutcome::Inconclusive);
+        assert_eq!(second.reasons, vec!["disqualified_evidence"]);
+
+        // Append-only: the prior accepted decision is unchanged and still readable.
+        let decisions: Vec<CriterionDecision> = sea_forge_ledger::LedgerStream::open(
+            dir.path(),
+            sea_forge_authority::cep::LEDGER_ID,
+            "test",
+        )
+        .unwrap()
+        .read_entries()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.record_kind == CRITERION_DECISION_KIND)
+        .map(|e| serde_json::from_value(e.payload).unwrap())
+        .collect();
+        assert!(decisions
+            .iter()
+            .any(|d| d.outcome == DecisionOutcome::Accepted));
+        assert!(decisions
+            .iter()
+            .any(|d| d.outcome == DecisionOutcome::Inconclusive));
     }
 
     #[test]

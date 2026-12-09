@@ -1047,6 +1047,7 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::AuthoritySettle { .. }
         | Request::AuthoritySettleReceipt { .. }
         | Request::AuthorityClosure { .. }
+        | Request::AuthorityQualificationLoss { .. }
         | Request::CaseCommit { .. }
         | Request::ApprovalDecide { .. }
         | Request::CaseAddItem { .. }

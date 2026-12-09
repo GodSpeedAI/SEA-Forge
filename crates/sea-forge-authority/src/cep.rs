@@ -130,6 +130,9 @@ pub const ADMISSION_BINDING_PRINCIPAL_MISMATCH: &str = "admission_binding_princi
 pub const ADMISSION_BINDING_UNAPPROVED: &str = "admission_binding_unapproved";
 /// Settlement refusal: the criterion digest presented for this attempt is not the one bound at allow.
 pub const CRITERION_DIGEST_MISMATCH: &str = "criterion_digest_mismatch";
+/// Deny reason: this admission relies on evidence that later lost its qualification (#223, Q44/Q48).
+/// The reason names the loss.
+pub const RELIANCE_DISQUALIFIED: &str = "reliance_disqualified";
 
 /// Why a request was refused before any decision existed. Never an allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +154,9 @@ pub enum CepAuthorityError {
     Transition(String),
     /// The request's `claims` are not a bounded, flat map of plain keys to strings or numbers.
     Claims(String),
+    /// A loss of qualification was refused: malformed input, or the caller has no authority for the
+    /// `qualification_loss` surface (#223).
+    Qualification(String),
     Internal(String),
     /// A settlement receipt was refused. Carries only a code with a fixed public message.
     Receipt(ReceiptRefusal),
@@ -209,6 +215,7 @@ impl fmt::Display for CepAuthorityError {
             Self::SettlementPending(m) => write!(f, "settlement pending: {m}"),
             Self::Transition(m) => write!(f, "world transition refused: {m}"),
             Self::Claims(m) => write!(f, "malformed authority request: claims {m}"),
+            Self::Qualification(m) => write!(f, "qualification loss refused: {m}"),
             Self::Internal(m) => write!(f, "{m}"),
             Self::Receipt(r) => f.write_str(r.message()),
         }
@@ -235,6 +242,7 @@ impl CepAuthorityError {
             Self::Evidence(_) => "cep_evidence_refused",
             Self::SettlementPending(_) => "cep_settlement_pending",
             Self::Transition(_) => "cep_transition_refused",
+            Self::Qualification(_) => "cep_qualification_refused",
             Self::Internal(_) => "cep_authority_internal",
             Self::Receipt(r) => r.code(),
         }
@@ -1529,6 +1537,28 @@ impl CepAuthorityService<'_> {
                 )
             }
         }
+        // #223, Q44/Q48: resolve the CURRENT qualification of every prior evidence reference this
+        // admission relies on. A loss of qualification recorded through the authority path refuses
+        // the reliance, naming the loss — whatever the policy verdict, so an approval can never
+        // license reliance on stale, missing or invalid evidence.
+        let facts = crate::qualification::qualification_losses_in(entries);
+        for reference in &binding.relies_on {
+            if let crate::qualification::Qualification::Disqualified(fact) =
+                crate::qualification::resolve_qualification(&facts, reference)
+            {
+                return deny(
+                    decision,
+                    RELIANCE_DISQUALIFIED,
+                    format!(
+                        "{RELIANCE_DISQUALIFIED}: reliance on {} is refused ({}): {} [loss {}]",
+                        crate::qualification::evidence_label(reference),
+                        fact.loss.state.as_str(),
+                        fact.loss.reason,
+                        fact.loss_ref
+                    ),
+                );
+            }
+        }
         if decision.verdict == Verdict::Allow {
             decision.policy_refs.push(format!(
                 "criterion-binding:{}",
@@ -1646,6 +1676,46 @@ impl CepAuthorityService<'_> {
                 }
             }
         }
+    }
+
+    /// Record one loss of qualification through the authority path (#223, Q44/Q48), linked to the
+    /// affected evidence. Policy must allow the `qualification_loss` surface for the caller; a
+    /// refusal writes nothing. The fact is appended idempotently: a duplicate delivery commits one
+    /// record. Returns the committed fact, which names the loss.
+    pub fn record_qualification_loss(
+        &self,
+        caller: &Actor,
+        evidence: crate::evidence_chain::RecordRef,
+        state: crate::qualification::LossState,
+        reason: &str,
+    ) -> Result<crate::qualification::QualificationFact, CepAuthorityError> {
+        let loss = crate::qualification::QualificationLoss::new(evidence, state, reason);
+        loss.validate()
+            .map_err(|e| CepAuthorityError::Qualification(format!("invalid loss: {e}")))?;
+        let decision = evaluate_gate(
+            self.engine,
+            self.bundle,
+            self.root,
+            "qualification_loss",
+            json!({
+                "evidence": loss.evidence,
+                "state": loss.state.as_str(),
+            }),
+            &loss.evidence.identity,
+            caller,
+        )?;
+        if decision.verdict != Verdict::Allow {
+            return Err(CepAuthorityError::Qualification(format!(
+                "the caller {} has no authority to record a loss of qualification: {}",
+                caller.actor_id, decision.reason
+            )));
+        }
+        let committed =
+            crate::qualification::record_qualification_loss(self.root, &caller.actor_id, &loss)?;
+        Ok(crate::qualification::QualificationFact {
+            loss,
+            loss_ref: committed.entry_ulid().to_string(),
+        })
     }
 
     fn evaluate(

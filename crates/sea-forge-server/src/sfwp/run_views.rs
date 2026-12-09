@@ -80,7 +80,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
-use sea_forge_authority::evidence_chain::{ClaimedDigest, CriterionDecision, RecordRef};
+use sea_forge_authority::evidence_chain::{
+    ClaimedDigest, CriterionDecision, LinkQualification, RecordRef,
+};
+use sea_forge_authority::qualification::{
+    read_qualification_losses, resolve_qualification, Qualification, QualificationFact,
+};
 use sea_forge_core::types::{
     AuthorityDecision, Case, CasePlan, EvidenceRecord, SettlementCriteria,
     SettlementCriteriaRecord, SettlementDeclaration, SettlementEvent, TraceEvent, TraceKind,
@@ -302,6 +307,31 @@ pub struct CriterionDecisionView {
     pub operation_receipts: Vec<String>,
 }
 
+/// The loss that disqualified one dependency, projected for the run view (#223, Q44/Q48). It names
+/// the authority ledger entry that carries the loss, so inspection can follow it back.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QualificationLossView {
+    /// The authority ledger entry that carries the loss.
+    pub loss_ref: String,
+    /// `stale`, `missing` or `invalid`.
+    pub state: String,
+    pub reason: String,
+}
+
+/// The **current** qualification of one evidence reference the run's criterion decision relies on,
+/// resolved from the committed loss facts (#223, Q44/Q48). A disqualified dependency links the loss
+/// that caused it, so a stale or invalid dependency reads differently from a qualified one.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QualificationView {
+    /// The evidence reference (owner, kind, identity, revision) this row reports on.
+    pub evidence: RecordRefProjection,
+    /// Whether the evidence is currently qualified for a new decision.
+    pub qualified: bool,
+    /// The loss that disqualified it, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<QualificationLossView>,
+}
+
 /// One settlement declaration, projected for standing/reliability inspection
 /// (epic 12.5). Weak and strong settlement must not look alike, so
 /// `qualifies_for_capability` and the reliability weight travel with the row.
@@ -411,6 +441,12 @@ pub struct RunRecord {
     /// stay separate facts; this joins none of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criterion_decision: Option<CriterionDecisionView>,
+    /// The **current** qualification of each evidence reference the criterion decision relies on
+    /// (#223, Q44/Q48), resolved from the committed loss facts. `Some` when there is a decision and
+    /// the loss ledger was readable; `None` when there is no decision, or its standing cannot be
+    /// resolved — distinct from "all qualified".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion_qualification: Option<Vec<QualificationView>>,
     #[serde(default)]
     pub declarations: Vec<DeclarationRow>,
     #[serde(default)]
@@ -648,6 +684,54 @@ fn project_digest(digest: &ClaimedDigest) -> DigestProjection {
             revision: source.revision.clone(),
         }),
     }
+}
+
+/// The evidence references one criterion decision relies on: the qualifying observation, the
+/// containment showing that qualified it, and the measured material's pinned revision. Each is a
+/// dependency a later loss of qualification can disqualify (#223, Q44/Q48).
+fn decision_dependencies(decision: &CriterionDecision) -> Vec<RecordRef> {
+    let mut deps = vec![decision.observation.clone()];
+    if let Some(showing) = &decision.matching_showing {
+        deps.push(showing.clone());
+    }
+    if let Some(source) = &decision.measured_material.digest.source {
+        deps.push(RecordRef {
+            owner: source.owner.clone(),
+            kind: source.kind.clone(),
+            identity: source.identity.clone(),
+            revision: source.revision.clone(),
+            qualification: LinkQualification::default(),
+        });
+    }
+    deps
+}
+
+/// Resolve the current qualification of a decision's dependencies from the committed loss facts and
+/// project each row for the run view. Nothing is re-judged: the loss records are the authority's own
+/// fact, and a dependency with no loss is reported qualified.
+fn project_qualification(
+    decision: &CriterionDecision,
+    facts: &[QualificationFact],
+) -> Vec<QualificationView> {
+    decision_dependencies(decision)
+        .iter()
+        .map(|reference| match resolve_qualification(facts, reference) {
+            Qualification::Qualified => QualificationView {
+                evidence: project_ref(reference),
+                qualified: true,
+                loss: None,
+            },
+            Qualification::Disqualified(fact) => QualificationView {
+                evidence: project_ref(reference),
+                qualified: false,
+                loss: Some(QualificationLossView {
+                    loss_ref: fact.loss_ref.clone(),
+                    state: fact.loss.state.as_str().to_string(),
+                    reason: fact.loss.reason.clone(),
+                }),
+            },
+        })
+        .collect()
 }
 
 /// Project the committed `cge.criterion-decision.v1` record for the run view.
@@ -1155,6 +1239,24 @@ pub fn get(root: &Path, run_id: &str) -> Result<RunRecord, RunViewError> {
     let events: Vec<TraceEvent> = read_jsonl(&dir.join("trace.jsonl"));
     let settlement: Option<SettlementEvent> = read_json(&dir.join("settlement.json"));
     let decision = read_criterion_decision(&dir);
+    // #223, Q44/Q48: resolve the CURRENT qualification of the decision's dependencies from the
+    // committed loss facts, so the view shows current qualification beside the historical decision
+    // and links any loss to the affected dependency. A ledger that cannot be read reports no current
+    // qualification (never a fabricated "qualified").
+    let criterion_qualification = match &decision {
+        None => None,
+        Some(decision) => match read_qualification_losses(root) {
+            Ok(facts) => Some(project_qualification(decision, &facts)),
+            Err(error) => {
+                tracing::warn!(
+                    run_id,
+                    error = %error,
+                    "qualification-loss ledger unreadable; run view reports no current qualification"
+                );
+                None
+            }
+        },
+    };
     let plan: Option<CasePlan> = read_json(&dir.join("plan.json"));
     let criteria_record: Option<SettlementCriteriaRecord> = read_json(&dir.join("criteria.json"));
     let authority: Option<AuthorityDecision> = read_json(&dir.join("authority.json"));
@@ -1239,6 +1341,7 @@ pub fn get(root: &Path, run_id: &str) -> Result<RunRecord, RunViewError> {
             criteria_ref: event.criteria_ref.clone(),
         }),
         criterion_decision: decision.as_ref().map(project_criterion_decision),
+        criterion_qualification,
         declarations: read_jsonl::<SettlementDeclaration>(&dir.join("declarations.jsonl"))
             .iter()
             .map(|d| DeclarationRow {

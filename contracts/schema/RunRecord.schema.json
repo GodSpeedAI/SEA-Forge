@@ -46,6 +46,16 @@
         }
       ]
     },
+    "criterion_qualification": {
+      "description": "The **current** qualification of each evidence reference the criterion decision relies on\n(#223, Q44/Q48), resolved from the committed loss facts. `Some` when there is a decision and\nthe loss ledger was readable; `None` when there is no decision, or its standing cannot be\nresolved — distinct from \"all qualified\".",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/QualificationView"
+      }
+    },
     "declarations": {
       "type": "array",
       "default": [],
@@ -492,6 +502,57 @@
         "identity",
         "revision",
         "digest"
+      ]
+    },
+    "QualificationLossView": {
+      "description": "The loss that disqualified one dependency, projected for the run view (#223, Q44/Q48). It names\nthe authority ledger entry that carries the loss, so inspection can follow it back.",
+      "type": "object",
+      "properties": {
+        "loss_ref": {
+          "description": "The authority ledger entry that carries the loss.",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`stale`, `missing` or `invalid`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "loss_ref",
+        "state",
+        "reason"
+      ]
+    },
+    "QualificationView": {
+      "description": "The **current** qualification of one evidence reference the run's criterion decision relies on,\nresolved from the committed loss facts (#223, Q44/Q48). A disqualified dependency links the loss\nthat caused it, so a stale or invalid dependency reads differently from a qualified one.",
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "description": "The evidence reference (owner, kind, identity, revision) this row reports on.",
+          "$ref": "#/$defs/RecordRefProjection"
+        },
+        "loss": {
+          "description": "The loss that disqualified it, when there is one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualificationLossView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qualified": {
+          "description": "Whether the evidence is currently qualified for a new decision.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence",
+        "qualified"
       ]
     },
     "RecordPresence": {

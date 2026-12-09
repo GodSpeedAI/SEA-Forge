@@ -41,6 +41,13 @@ export interface RunRecord {
    * stay separate facts; this joins none of them.
    */
   criterion_decision?: CriterionDecisionView | null;
+  /**
+   * The **current** qualification of each evidence reference the criterion decision relies on
+   * (#223, Q44/Q48), resolved from the committed loss facts. `Some` when there is a decision and
+   * the loss ledger was readable; `None` when there is no decision, or its standing cannot be
+   * resolved — distinct from "all qualified".
+   */
+  criterion_qualification?: QualificationView[] | null;
   declarations?: DeclarationRow[];
   evidence?: EvidenceRow[];
   execution: ExecutionStanding;
@@ -180,6 +187,49 @@ export interface MeasuredMaterialProjection {
   digest: DigestProjection;
   identity: string;
   revision: string;
+}
+/**
+ * The **current** qualification of one evidence reference the run's criterion decision relies on,
+ * resolved from the committed loss facts (#223, Q44/Q48). A disqualified dependency links the loss
+ * that caused it, so a stale or invalid dependency reads differently from a qualified one.
+ */
+export interface QualificationView {
+  evidence: RecordRefProjection1;
+  /**
+   * The loss that disqualified it, when there is one.
+   */
+  loss?: QualificationLossView | null;
+  /**
+   * Whether the evidence is currently qualified for a new decision.
+   */
+  qualified: boolean;
+}
+/**
+ * A reference to one immutable revision of another owner's material, projected
+ * for the run view: owner namespace, material kind, stable identity, revision
+ * (design "logical reference key"). The qualification is dropped on the way
+ * out because only a qualified link ever reaches an accepted decision.
+ */
+export interface RecordRefProjection1 {
+  identity: string;
+  kind: string;
+  owner: string;
+  revision: string;
+}
+/**
+ * The loss that disqualified one dependency, projected for the run view (#223, Q44/Q48). It names
+ * the authority ledger entry that carries the loss, so inspection can follow it back.
+ */
+export interface QualificationLossView {
+  /**
+   * The authority ledger entry that carries the loss.
+   */
+  loss_ref: string;
+  reason: string;
+  /**
+   * `stale`, `missing` or `invalid`.
+   */
+  state: string;
 }
 /**
  * One settlement declaration, projected for standing/reliability inspection

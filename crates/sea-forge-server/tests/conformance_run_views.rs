@@ -846,3 +846,76 @@ async fn run_list_surfaces_the_criterion_outcome() {
     assert_eq!(row("run-failed")["criterion_outcome"], "failed");
     assert!(row("run-legacy").get("criterion_outcome").is_none());
 }
+
+/// #223, Q44/Q48: the run view shows the **current** qualification of the decision's dependencies,
+/// resolved from the committed loss facts, and links the loss to the affected dependency — while the
+/// historical decision stays readable unchanged.
+#[tokio::test]
+async fn a_run_view_shows_current_qualification_and_links_a_loss_to_its_dependency() {
+    use sea_forge_authority::evidence_chain::{LinkQualification, RecordRef};
+    use sea_forge_authority::qualification::{
+        record_qualification_loss, LossState, QualificationLoss,
+    };
+
+    let (root, cell) = boot().await;
+    seed_rejected_despite_exit_zero(root.path(), "case-1", "run-qual");
+    seed_criterion_decision(root.path(), "run-qual", "accepted", &["a"], true);
+    let mut client = cell.connect().await;
+
+    // Before any loss, every dependency of the decision is qualified.
+    let before = client
+        .call(json!({"verb": "run_get", "run_id": "run-qual"}))
+        .await;
+    let deps = before["criterion_qualification"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a decision reports its dependencies: {before}"));
+    assert!(!deps.is_empty(), "{before}");
+    assert!(deps.iter().all(|d| d["qualified"] == true), "{before}");
+    assert!(
+        deps.iter()
+            .any(|d| d["evidence"]["identity"] == "obs:run-qual"),
+        "the qualifying observation is a reported dependency: {before}"
+    );
+
+    // The observation loses its qualification through the authority path.
+    record_qualification_loss(
+        root.path(),
+        "test-authority",
+        &QualificationLoss::new(
+            RecordRef {
+                owner: "realitytrace".into(),
+                kind: "observation".into(),
+                identity: "obs:run-qual".into(),
+                revision: "rev-1".into(),
+                qualification: LinkQualification::Qualified,
+            },
+            LossState::Stale,
+            "superseded by rev-2",
+        ),
+    )
+    .unwrap();
+
+    let after = client
+        .call(json!({"verb": "run_get", "run_id": "run-qual"}))
+        .await;
+    let deps = after["criterion_qualification"].as_array().unwrap();
+    let observation = deps
+        .iter()
+        .find(|d| d["evidence"]["identity"] == "obs:run-qual")
+        .unwrap_or_else(|| panic!("the observation dependency is still reported: {after}"));
+    assert_eq!(observation["qualified"], false, "{after}");
+    assert_eq!(observation["loss"]["state"], "stale", "{after}");
+    assert_eq!(observation["loss"]["reason"], "superseded by rev-2");
+    assert!(
+        observation["loss"]["loss_ref"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "the loss links back to its ledger entry: {after}"
+    );
+    // A dependency with no loss stays usable, and the historical decision is unchanged.
+    assert!(deps.iter().any(|d| d["qualified"] == true), "{after}");
+    assert_eq!(
+        after["criterion_decision"]["outcome"], "accepted",
+        "{after}"
+    );
+}

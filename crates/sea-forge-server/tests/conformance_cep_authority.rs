@@ -1974,3 +1974,142 @@ async fn without_ledger_signing_the_answer_says_why_it_has_no_proof() {
         "ledger_signing_not_configured"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #223 — revalidate qualification at reliance, over the socket
+// ---------------------------------------------------------------------------
+
+/// Gate every action (so the admission needs an approval), admit the loss surface, and approve.
+const QUALIFICATION_POLICY: &str = "version: \"0.1\"\nrules:\n  - name: gated\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_action\n    requires_approval: true\n  - name: qualify\n    verdict: allow\n    actor_role: service\n    operation_kind: qualification_loss\n  - name: approvers\n    verdict: allow\n    actor_role: operator\n    operation_kind: approval_resolution\n";
+
+/// Escalate one operation and have a different, authorized identity approve it; returns the approval id.
+async fn approve_one(cell: &mut authenticated::Cell, world: &str, op: &str) -> String {
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let operator = authenticated::principal("op-alice", ActorRole::Operator);
+    let initial = verb(request(world, op, "action", "run.start"), op);
+    let mut requester = cell.connect_for(&service, &initial).await;
+    let escalated = requester.call(initial).await;
+    assert_eq!(decision(&escalated), "escalate", "{escalated}");
+    let approval = escalated["envelope"]["extensions"]["godspeed.authority_decision"]
+        ["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_string();
+    let resolved = cell
+        .call_for(
+            &operator,
+            as_actor(
+                json!({"verb": "authority_approval", "approval_id": approval, "resolution": "approved", "request_id": format!("r-{op}")}),
+                "op-alice",
+                "operator",
+            ),
+        )
+        .await;
+    assert_eq!(resolved["ok"], true, "{resolved}");
+    approval
+}
+
+/// Admit `op` on the evidence-eligible path, relying on `relies_on` prior evidence.
+async fn admit_relying(
+    cell: &mut authenticated::Cell,
+    world: &str,
+    op: &str,
+    prev: &str,
+    approval: &str,
+    relies_on: Value,
+) -> Value {
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let mut admitted = request(world, op, "action", "run.start");
+    admitted["extensions"]["godspeed.authority_request"]["approval_id"] = json!(approval);
+    let mut binding = admission_binding(op, approval);
+    binding["relies_on"] = relies_on;
+    admitted["extensions"]["godspeed.authority_request"]["admission_binding"] = binding;
+    admitted["lineage_refs"] = json!([format!("env-authority_request-{prev}")]);
+    cell.call_for(&service, verb(admitted, op)).await
+}
+
+#[tokio::test]
+async fn a_loss_of_qualification_is_appended_and_refuses_reliance_over_the_socket() {
+    let (root, config) = fixture(true, QUALIFICATION_POLICY);
+    let mut cell = authenticated::Cell::start(config).await;
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let world = world_ref();
+
+    // Chronicle a loss of qualification for one observation, through the authority path.
+    let loss_verb = |request_id: &str| {
+        json!({"verb": "authority_qualification_loss",
+            "evidence": {"owner": "realitytrace", "kind": "observation", "identity": "obs:dq", "revision": "rev-1"},
+            "state": "stale", "reason": "superseded by rev-2", "request_id": request_id})
+    };
+    let recorded = cell
+        .call_for(
+            &service,
+            as_actor(loss_verb("loss-1"), "cognate-service", "service"),
+        )
+        .await;
+    assert_eq!(recorded["ok"], true, "{recorded}");
+    assert_eq!(recorded["state"], "stale");
+    let loss_ref = recorded["loss_ref"].as_str().expect("loss_ref").to_string();
+    // A duplicate delivery has the same effect as once.
+    let again = cell
+        .call_for(
+            &service,
+            as_actor(loss_verb("loss-2"), "cognate-service", "service"),
+        )
+        .await;
+    assert_eq!(again["loss_ref"], json!(loss_ref), "{again}");
+    assert_eq!(count_kind(root.path(), "qualification_loss"), 1);
+
+    // An admission that relies on the disqualified evidence is refused, naming the loss.
+    let approval = approve_one(&mut cell, &world, "op-q-esc").await;
+    let denied = admit_relying(
+        &mut cell,
+        &world,
+        "op-q-rely",
+        "op-q-esc",
+        &approval,
+        json!([{"owner": "realitytrace", "kind": "observation", "identity": "obs:dq", "revision": "rev-1"}]),
+    )
+    .await;
+    assert_eq!(decision(&denied), "deny", "{denied}");
+    let stored = authority_entries(root.path())
+        .into_iter()
+        .filter(|e| e.record_kind == "authority_decision")
+        .find(|e| {
+            e.payload
+                .pointer("/action_request/action/parameters/operation_id")
+                == Some(&json!("op-q-rely"))
+        })
+        .expect("the refusal is committed");
+    assert_eq!(
+        stored.payload["reason_codes"],
+        json!(["reliance_disqualified"]),
+        "{stored:?}"
+    );
+    let reason = stored.payload["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("obs:dq"), "{reason}");
+    assert!(
+        reason.contains(&loss_ref),
+        "the refusal names the loss: {reason}"
+    );
+
+    // A new decision relies only on currently qualified evidence: relying on other evidence is allowed.
+    let approval = approve_one(&mut cell, &world, "op-q-esc-ok").await;
+    let allowed = admit_relying(
+        &mut cell,
+        &world,
+        "op-q-ok",
+        "op-q-esc-ok",
+        &approval,
+        json!([{"owner": "realitytrace", "kind": "observation", "identity": "obs:sound", "revision": "rev-1"}]),
+    )
+    .await;
+    assert_eq!(decision(&allowed), "allow", "{allowed}");
+
+    // No ledger row was rewritten: the loss is append-only and the decisions stay readable.
+    sea_forge_ledger::LedgerStream::open(root.path(), sea_forge_authority::cep::LEDGER_ID, "test")
+        .unwrap()
+        .verify()
+        .unwrap();
+    cell.shutdown().await;
+}
