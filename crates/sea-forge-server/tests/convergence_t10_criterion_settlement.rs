@@ -476,3 +476,208 @@ async fn an_operation_with_no_admitted_criterion_refuses_rather_than_fabricate_a
 
     cell.shutdown().await;
 }
+
+// --- #213: the qualified measurement's references, verified through the RealityTrace bridge -------
+
+/// The `observation.recorded` row the current RealityTrace revision writes for a qualified
+/// measurement: the exact observation id, the recorded producer standing, and the recorded
+/// correlation references.
+fn observation_row(op: &str, obs_id: &str, standing: &str) -> Value {
+    json!({"ledger_id": "rt-213", "append_ordinal": 1, "record_kind": "observation.recorded",
+    "payload": {
+        "observations": [{"observation_id": obs_id}],
+        "extensions": {"sxr.observation_qualification": {
+            "qualified": standing == "verified",
+            "claimed_source": "cognate-runtime",
+            "producer_standing": standing,
+            "limitations": if standing == "verified" { json!([]) } else { json!(["unverified_source_identity"]) },
+            "references": {
+                "expectation": "question:q1",
+                "criterion": "crit:config-parses",
+                "run": "run:1",
+                "instrument": "instrument:json-check",
+                "invocation": op,
+                "attempt": format!("attempt-{op}"),
+                "showing": "showing:1"
+            }
+        }}
+    }})
+}
+
+/// The evidence chain for `op`, with its observation reference pointing at the recorded row.
+fn evidence_chain_pointing_at(op: &str, obs_id: &str) -> Value {
+    let mut chain = evidence_chain(op);
+    chain["observation"]["identity"] = json!(obs_id);
+    chain
+}
+
+/// Drive an operation to settlement with a RealityTrace source configured and one observation row
+/// placed. Returns the fixture root, the live stand-in source (kept alive for the socket), the live
+/// cell and the observation id used.
+async fn settlement_with_realitytrace(
+    op: &str,
+    obs_id: &str,
+    standing: &str,
+) -> (tempfile::TempDir, authenticated::RealityTrace, Cell) {
+    settlement_with_realitytrace_row(op, op, obs_id, standing).await
+}
+
+/// Like [`settlement_with_realitytrace`], but the placed row records its correlation references for
+/// `row_op` while the admitted operation is `admitted_op` — the two may differ.
+async fn settlement_with_realitytrace_row(
+    admitted_op: &str,
+    row_op: &str,
+    obs_id: &str,
+    standing: &str,
+) -> (tempfile::TempDir, authenticated::RealityTrace, Cell) {
+    let (root, mut config) = fixture();
+    let mut rt = authenticated::RealityTrace::new();
+    rt.place_row(observation_row(row_op, obs_id, standing));
+    config.cep_authority.realitytrace = Some(rt.config());
+    let mut cell = Cell::start(config).await;
+    let world = world_ref();
+    let approval = approve_one(&mut cell, &world, &format!("{admitted_op}-a")).await;
+    admit_with_criterion(
+        &mut cell,
+        &world,
+        admitted_op,
+        &approval,
+        &format!("{admitted_op}-a"),
+    )
+    .await;
+    submit_evidence(&mut cell, &world, admitted_op).await;
+    (root, rt, cell)
+}
+
+#[tokio::test]
+async fn a_verified_realitytrace_observation_is_correlated_and_accepted() {
+    let (root, _rt, mut cell) =
+        settlement_with_realitytrace("op-rt", "interaction:abc", "verified").await;
+    let settled = settle(
+        &mut cell,
+        "op-rt",
+        Some(evidence_chain_pointing_at("op-rt", "interaction:abc")),
+    )
+    .await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    let decision = &settled["criterion_decision"];
+    assert_eq!(decision["outcome"], "accepted", "{settled}");
+    assert_eq!(decision["observation"]["identity"], "interaction:abc");
+    // The separate decision record links the verified observation.
+    let decisions = criterion_decisions(root.path());
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].observation.identity, "interaction:abc");
+
+    cell.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_merely_claimed_realitytrace_producer_standing_refuses_the_decision() {
+    // The recorded observation is unqualified: the producer identity was merely claimed.
+    let (root, _rt, mut cell) =
+        settlement_with_realitytrace("op-rt-unq", "interaction:unq", "unsigned").await;
+    let settled = settle(
+        &mut cell,
+        "op-rt-unq",
+        Some(evidence_chain_pointing_at("op-rt-unq", "interaction:unq")),
+    )
+    .await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    assert!(
+        settled["criterion_decision_refused"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("unqualified")),
+        "{settled}"
+    );
+    assert_eq!(
+        criterion_decisions(root.path()).len(),
+        0,
+        "no decision is written"
+    );
+
+    cell.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_observation_that_does_not_correlate_refuses_the_decision() {
+    // The recorded row names a different invocation: the exact-slot correlation fails.
+    let (root, _rt, mut cell) =
+        settlement_with_realitytrace("op-rt-cor", "interaction:cor", "verified").await;
+    let mut chain = evidence_chain_pointing_at("op-rt-cor", "interaction:cor");
+    chain["invocation_id"] = json!("op-somewhere-else");
+    let settled = settle(&mut cell, "op-rt-cor", Some(chain)).await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    assert!(
+        settled["criterion_decision_refused"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("correlate")),
+        "{settled}"
+    );
+    assert_eq!(criterion_decisions(root.path()).len(), 0);
+
+    cell.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_missing_realitytrace_observation_refuses_the_decision() {
+    // No row for this observation id: the exact source row cannot be resolved.
+    let (root, _rt, mut cell) =
+        settlement_with_realitytrace("op-rt-miss", "interaction:present", "verified").await;
+    let settled = settle(
+        &mut cell,
+        "op-rt-miss",
+        Some(evidence_chain_pointing_at(
+            "op-rt-miss",
+            "interaction:absent",
+        )),
+    )
+    .await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    assert!(
+        settled["criterion_decision_refused"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no RealityTrace ledger holds observation")),
+        "{settled}"
+    );
+    assert_eq!(criterion_decisions(root.path()).len(), 0);
+
+    cell.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_observation_for_another_operation_refuses_even_when_row_and_chain_agree() {
+    // The recorded row and the presented chain agree with each other — both name
+    // `op-rt-other-b` — but neither names the admitted operation `op-rt-other-a`.
+    // Observation B must not settle operation A: refused, with no decision written
+    // (an inconclusive decision under A would block a corrected submission).
+    let (root, _rt, mut cell) = settlement_with_realitytrace_row(
+        "op-rt-other-a",
+        "op-rt-other-b",
+        "interaction:other",
+        "verified",
+    )
+    .await;
+    let settled = settle(
+        &mut cell,
+        "op-rt-other-a",
+        Some(evidence_chain_pointing_at(
+            "op-rt-other-b",
+            "interaction:other",
+        )),
+    )
+    .await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    assert!(
+        settled["criterion_decision_refused"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("correlate")),
+        "{settled}"
+    );
+    assert_eq!(
+        criterion_decisions(root.path()).len(),
+        0,
+        "no decision is written"
+    );
+
+    cell.shutdown().await;
+}

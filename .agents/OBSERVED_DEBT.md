@@ -1452,3 +1452,24 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
 - Observed: 2026-12-05.
 - Details and close condition: `.agents/DEBT.md` REL-01. The owner asked for the full entry to live there.
 - Impact: releases stay below 1.0 (`bump-minor-pre-major`, PR #179) until the public surfaces have a deprecation rule.
+
+## Open: RealityTrace records observations unqualified until an authenticated producer verifier is wired (#213)
+
+- Observed: 2026-12-09.
+- Evidence: `sxr-observed/src/qualification.rs` computes `qualified` at `observed ingest` from the
+  measured references plus the producer standing, but the CLI still calls the S1 default
+  `ingest::UnsignedOnly`, which returns `SignatureStatus::Verified` for no event. Every observation the
+  CLI produces today therefore records `producer_standing: "unsigned"` and
+  `limitations: ["unverified_source_identity"]`, so it is exposed UNQUALIFIED even when it carries a
+  complete reference set. The SEA-Forge bridge verifies a qualified row only when one is recorded (the
+  #213 socket tests place a recorded `producer_standing: "verified"` row).
+- Impact: the converged "settled" journey cannot be demonstrated end to end from a real CLI-produced
+  observation until an authenticated producer exists; only the unsettled journey is reachable today.
+  This is fail-closed (an unqualified observation can close no criterion), not a false positive.
+- Next move: supply the WP-33 workload-identity signature checker at the ingest boundary (a
+  `SignatureCheck` that verifies `emitter.signature`), select it in `observed ingest`, and re-run the
+  #213 socket path against a CLI-produced qualified row. This is a RealityTrace change and a
+  RealityTrace-only concern; SEA-Forge already consumes the recorded standing.
+- Scope: deliberately not done in #213; the ticket's seam is the reference carrier and the
+  qualification fact, and inventing a signature scheme (rather than wiring the designated one under
+  WP-33) would misstate the guarantee.
