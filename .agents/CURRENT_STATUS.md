@@ -1,43 +1,36 @@
 # Current status
 
-**Status revision:** 496
+**Status revision:** 497
 
-**Stage:** Convergent governed execution: revalidate qualification at reliance (#223)
+**Stage:** Convergent governed execution: record capability improvement from settled varied comparisons (#230)
 
-**Summary:** SEA-Forge now revalidates qualification at reliance (Q44/Q48). A loss of qualification is an append-only fact in the existing cognate-authority ledger: crates/sea-forge-authority/src/qualification.rs defines the versioned cge.qualification-loss.v1 record (the affected evidence RecordRef, a state of stale|missing|invalid, and the reason), committed idempotently by the digest of its own content so a duplicate delivery has the same effect as once, and recorded through the existing authority path (CepAuthorityService::record_qualification_loss, gated by the new qualification_loss policy surface, exposed as the authority_qualification_loss socket verb). The frozen admission binding (cge.admission-binding.v1) gains an additive optional relies_on list of prior evidence references; at bind time, before the verdict is finalised, the decider resolves each reference's CURRENT qualification from the committed loss facts and refuses reliance with reason reliance_disqualified, naming the affected evidence, its state and the loss ledger entry - an approval can never license reliance on disqualified evidence. A settlement-side gate makes a new criterion decision rely only on currently qualified evidence: settle_criterion resolves the observation's qualification and, when a loss names it, records the attempt as inconclusive with the distinct reason disqualified_evidence rather than accepted (a ledger that cannot be read fails closed). The run view (run.get) gains criterion_qualification, the current qualification of each dependency (the qualifying observation, the containment showing and the measured material) resolved from the loss facts, linking a disqualifying loss to the affected dependency; the #216 projection is extended and the Workbench contracts were regenerated. Nothing is rewritten: prior decisions and artifacts stay readable, because the ledger is append-only.
+**Summary:** Only `sea-forge-capability` now records capability improvement, and only from settled experiment Tasks under declared meaningful variation (Q30/Q37/Q40). A new module `crates/sea-forge-capability/src/improvement.rs` turns a campaign's authoritative comparison settlements (#228) into the recorded `cge.capability-improvement.v1` (additive under ADR-018, carried on `CapabilityRecord` as an optional `improvement` field). The accounting is Q37's: `account_comparisons` counts each eligible comparison once in the denominator (refused, failed, incomplete and inconclusive comparisons stay in it) and only a supportive outcome enters the numerator; a retry (the same comparison identity) and a repeated execution of one opportunity are one comparison and one unit. Promotion requires BOTH Q30 conditions — at least three supporting settlements from separate declared independent units, each contributing at most one, and a rate of at least 0.70 — and the record quotes its contributing settlements and the frozen rule so each is traceable. An exclusion leaves the denominator only with a recorded reason under the frozen rules; an ineligible comparison with no recorded reason cannot be silently dropped, so it stays in the denominator and blocks promotion. Uncertainty names the declared independent sampling unit and adds no promotion gate: a binomial (normal-approximation, 0.95, fixed-point) interval appears only for comparisons justified as independent with a common rate, shared tasks or conditions are kept as whole groups with the group count reported, and an uninformative sample shows the counts and the limitation. A linked loss of qualification (#223) removes the affected comparison, so current standing is recomputed from the remaining evidence; the assessment is a pure function, so history is not rewritten and a rebuild is byte-identical modulo `rebuilt_at`. A present-but-not-promoted improvement keeps a `CapabilityRecord` out of `proven`/`metabolized`, and producer authority holds: a self-declared or local claim cannot promote. The governing spec gains section 7.2.5 and the §7.3 record description.
 
 **Verified:**
 
-- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target cargo test -p sea-forge-authority -p sea-forge-server -p sea-forge-settlement --locked: 0 failed across every test binary. The new crates/sea-forge-authority/tests/qualification_reliance.rs is 5/5 (a loss is appended, linked and idempotent; reliance on disqualified evidence is refused naming the loss; invalidating one of several leaves the others usable; a different immutable revision of the same identity is unaffected; recording a loss through the authority path requires authority and writes nothing when refused).
-- crates/sea-forge-server/tests/conformance_cep_authority.rs: 35 passed, 0 failed, including a_loss_of_qualification_is_appended_and_refuses_reliance_over_the_socket - the verb appends the loss idempotently (exactly one qualification_loss ledger row), an admission relying on the disqualified observation is denied with reason_codes [reliance_disqualified] naming obs:dq and the loss entry, and an admission relying on other, still-qualified evidence is allowed.
-- crates/sea-forge-server/tests/conformance_run_views.rs: 18 passed, 0 failed, including a_run_view_shows_current_qualification_and_links_a_loss_to_its_dependency - every dependency reads qualified before the loss; after the loss the observation dependency reads not qualified and links loss.state=stale, its reason and its loss_ref, while a lossless dependency stays qualified and criterion_decision stays accepted.
-- crates/sea-forge-settlement/src/criterion.rs and tests/criteria_provenance.rs: the disqualified chain is unsettled with reason disqualified_evidence; a recorded loss leaves the prior accepted decision readable and settles a new one unsettled; the loss is an idempotent append-only fact in the same cognate-authority ledger the criterion decision uses.
-- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target cargo clippy -p sea-forge-authority -p sea-forge-server -p sea-forge-settlement --all-targets --locked -- -D warnings: exit 0 (only pre-existing manifest license warnings).
-- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target cargo fmt --all: no diff. CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target just workbench-contracts-generate regenerated contracts/schema/RunRecord.schema.json and the TS/AJV projections (RunRecord.ts, RunRecord.validator.ts); regeneration is byte-identical on the working tree, and conformance_sfwp::generated_schemas_are_committed_and_current passes.
+- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target cargo test -p sea-forge-capability -p sea-forge-settlement --locked: exit 0, 0 failed across every test binary. crates/sea-forge-capability/tests/conformance_improvement.rs is 16/16 (fewer than three separate supporting units does not promote; three units at 0.75 promote; a repeated success and a repeated unit add no coverage or unit; refused/failed/incomplete/inconclusive stay in the denominator and only supportive settlements enter the numerator; a rate below 0.70 does not promote; an ineligible comparison is excluded only with a recorded reason and otherwise stays in the denominator and blocks promotion; the record quotes its contributing settlements and rule; a binomial interval for independent comparisons, whole groups with the group count for shared conditions, and counts with a limitation for an uninformative sample; uncertainty adds no promotion gate; a linked loss recomputes standing from the remaining evidence while the prior record is unchanged; two builds with the same inputs and rebuild time are byte-identical while a different rebuild time changes only that field; a local and a self-declared claim cannot promote even with a promoted improvement). The existing capability binaries are unchanged and green: conformance_m4a 22, conformance_m4b 15, lib 5.
+- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target cargo clippy -p sea-forge-capability -p sea-forge-settlement --all-targets --locked -- -D warnings: exit 0 (only pre-existing manifest license warnings).
+- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target just no-async-kernel: ok, no async runtime or HTTP client in the 20 kernel crates on the host and x86_64-pc-windows-msvc graphs (the new `sea-forge-capability` -> `sea-forge-settlement` edge is synchronous).
+- CARGO_TARGET_DIR=/home/sprime01/projects/sea-rs/target cargo fmt --all: no diff.
 
 **Limits:**
 
 - The integration branch is a draft PR (#236), not yet on main.
-- The reliance gate is on the SEA-Forge authority admission path (the admission binding's relies_on). A caller that does not populate relies_on is unchanged; wiring a producer (Workbench/Cognate) to declare its dependencies is outside this SEA-Forge ticket, so the gate is proven at the admission and socket seams with fixtures and direct calls.
-- The run view reads the loss facts from the authority ledger at read time; a ledger that cannot be read reports no current qualification (the field is absent), never a fabricated qualified state.
-- The new qualification_loss policy surface must be granted to a caller that records losses; without a matching rule the surface is default-deny.
+- The improvement is assessed from the comparison settlements a campaign supplies; the campaign-to-capability association is the server/CLI caller's, so the assessment is proven at the crate-public seam with constructed authoritative settlements and at the capability-record seam.
+- `rebuild_capability` is unchanged and does not read comparison settlements from the ledger: the settlement records no per-capability association, so the record takes its improvement through `build_capability_record_with_improvement`. Wiring the campaign link is a caller/Workbench-side concern.
+- The uncertainty uses a normal-approximation (Wald) binomial interval at the 0.95 level in six-decimal fixed-point arithmetic so a rebuild stays deterministic; it is reported and never gates promotion.
 - The Workbench vertical is implemented but not verified; pin Cognate to 0.14.0 and run the vertical tests.
 - Nothing is verified under effective containment and no SLP settlement condition is satisfied.
 - REL-01 stays open until 1.0.0 ships under ADR-018.
 
-**Next:** Settle an experiment comparison per eligible comparison (#228) and show the same settlement and pinned evidence in Horizon (#225) on top of this run-view projection; continue the #201 convergent governed execution program.
+**Next:** Interpret a cited SEA-Forge capability record in GodSpeed-Agent and the growth canon (#232), which consumes this record; then export qualifying settlements through the existing CEP profiles and show the improvement counts and uncertainty in Workbench. Continue the #201 convergent governed execution program.
 
 **Evidence:**
 
-- crates/sea-forge-authority/src/qualification.rs
-- crates/sea-forge-authority/src/evidence_chain.rs
-- crates/sea-forge-authority/src/cep.rs
-- crates/sea-forge-authority/tests/qualification_reliance.rs
-- crates/sea-forge-settlement/src/criterion.rs
-- crates/sea-forge-settlement/tests/criteria_provenance.rs
-- crates/sea-forge-server/src/cep_authority.rs
-- crates/sea-forge-server/src/sfwp/run_views.rs
-- crates/sea-forge-server/tests/conformance_cep_authority.rs
-- crates/sea-forge-server/tests/conformance_run_views.rs
-- contracts/schema/RunRecord.schema.json
-- workbench/packages/contracts/generated/RunRecord.ts
+- crates/sea-forge-capability/src/improvement.rs
+- crates/sea-forge-capability/src/promotion.rs
+- crates/sea-forge-capability/src/lib.rs
+- crates/sea-forge-capability/Cargo.toml
+- crates/sea-forge-capability/tests/conformance_improvement.rs
+- crates/sea-forge-core/src/types.rs
+- .agents/specs/spec-full.md

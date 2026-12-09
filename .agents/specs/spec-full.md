@@ -1022,6 +1022,36 @@ once, and only a `supported` outcome enters the numerator; the outcome breakdown
 units are reported with the rate. The comparison settlement is a separate record; the minimal settlement
 receipt (§7.2.1, ADR-016) is unchanged, and the governing specification update is normative for it.
 
+### 7.2.5 Capability improvement from settled varied comparisons (new; convergent governed execution)
+
+Only `sea-forge-capability` records capability improvement, and only from settled experiment Tasks under
+declared meaningful variation. From a campaign's comparison settlements it produces the recorded
+`cge.capability-improvement.v1`, additive under ADR-018. The accounting is Q37's: each **eligible**
+comparison enters the denominator counted exactly once, including the refused, failed, incomplete and
+inconclusive ones; only a qualifying supportive settlement enters the numerator, at most once per
+comparison. A retry is the same comparison identity and a repeated execution of one opportunity is not a
+separate independent unit, so neither adds coverage or a unit.
+
+Promotion requires **both** Q30 conditions: at least three supporting settlements from **separate
+declared independent units**, each unit contributing at most one, and an observed rate of supporting
+settlements over eligible comparisons of at least `0.70`. An exclusion leaves the denominator only with a
+recorded reason under the frozen eligibility rules; an ineligible comparison with no recorded reason MUST
+NOT be silently dropped — it stays in the denominator and blocks promotion. The record MUST quote its
+contributing settlement references and the frozen rule, and publish the numerator, denominator, outcome
+breakdown and uncertainty, so an operator can trace each contributing settlement.
+
+Uncertainty names the declared independent sampling unit and adds **no** promotion gate. A binomial
+interval MUST appear only for comparisons justified as independent with a common rate; when the declared
+units depend on shared tasks or conditions the whole groups are preserved and the number of independent
+groups is reported, with no interval; and a sample that cannot support an interval MUST show the observed
+counts and the limitation explicitly.
+
+A linked loss of qualification (#223, §7.2.3) removes the affected comparison, so current standing is
+recomputed from the remaining evidence; the assessment is a pure function of its inputs, so history is not
+rewritten and a rebuild is byte-identical modulo `rebuilt_at`. Producer authority holds: a self-declared
+or local claim cannot promote, because a declaration that fails §7.2.1's admission (SoD authorship,
+strong strength, `qualifies_for_capability`, independence) is not a qualifying declaration.
+
 ### 7.3 CapabilityRecord (new; projection under `.sea-forge/capabilities/<name>.json`)
 
 **CapabilityPromotionPolicy** (immutable JSON under
@@ -1065,6 +1095,11 @@ proven < metabolized`.
 - `evidence_sample` (array of ≤ 10 `{run_id, settlement_status,
   declaration_id, weight}` most recent; declaration fields are null for raw-only
   observations).
+- `improvement` (optional `cge.capability-improvement.v1`, §7.2.5): the improvement recorded from a
+  campaign's settled comparisons, with its contributing settlements, frozen rules, numerator,
+  denominator, outcome breakdown and uncertainty. A present-but-not-promoted improvement keeps the
+  record out of `proven`/`metabolized`; a promoted improvement neither raises nor lowers status beyond
+  the declaration policy.
 - `rebuilt_at` (RFC 3339).
 
 Default v0.2 promotion policy: `demonstrated` requires one qualifying declaration;
