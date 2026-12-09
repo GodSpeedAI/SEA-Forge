@@ -4,6 +4,7 @@ use sea_forge_core::{errors::ForgeError, ids, types::*, RECORD_VERSION};
 use sea_forge_sandbox::safe_existing;
 
 pub mod declaration;
+pub mod experiment_rules;
 
 pub use declaration::{
     append_declaration, append_declaration_ledgered, append_declaration_ledgered_once,

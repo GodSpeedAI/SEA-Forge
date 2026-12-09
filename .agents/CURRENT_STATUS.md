@@ -1,45 +1,32 @@
 # Current status
 
-**Status revision:** 489
+**Status revision:** 490
 
-**Stage:** SLP: 0.13.0 recovery verified; 0.14.0 released; Workbench vertical implemented
+**Stage:** Convergent governed execution: one restartable evidence-path driver (#204), fixed experiment rules (#208), serde yank fix and the remaining EGM report packages
 
-**Summary:** Cognate 0.13.0 is published and its integrity verified independently of the green run: npm latest is 0.13.0, all 46 component tags and every package gitHead resolve to 9fd7377d, and the GitHub release was corrected to that commit with notes rewritten to describe what actually shipped. The recovery's root cause is now loud at its source. Cognate 0.14.0 was merged and is publishing the two review-driven fixes. On the Workbench the first vertical is implemented against the settled authority semantics: the runtime is created with eventAuthority enforce, the action policy grants establishment per event type rather than inheriting the app default, the session-task-bindings projection refuses any standing that is not decision or enforcement and counts refusals instead of dropping them, and admission refuses to start when the runtime reports it is not enforcing.
+**Summary:** Lands the local convergent-governed-execution work on origin/main: the six fixed experiment decision rules with golden vectors (#208), one restartable test driver that boots either the workload-facing or the public cell over one socket and restarts on the same root (#204), a serde/serde_core/serde_derive bump past the yanked 1.0.229, and the two EGM report packages not yet published upstream (convergent referential interaction and convergent governed execution). The #117 governed-attempt/receipt tests that landed on main after the old base were migrated onto the driver API.
 
 **Verified:**
 
-- 0.13.0: npm latest confirmed, 46 component tags and package gitHead all at 9fd7377d, release target corrected from 8b00d6d3, notes rewritten
-- 0.14.0 merged as 350a5016 and publishing #108 (standing read from the runtime record) and #109 (paired assignment event carries its standing)
-- Workbench: sessionTaskBindings projection refuses undefined, claim and legacy standing; ESTABLISHING_EVENT_TYPES is a per-type grant; admission refuses a runtime that is not enforcing
+- crates/sea-forge-settlement/tests/experiment_rules.rs, crates/sea-forge-server/tests/conformance_cep_authority.rs and conformance_run_views.rs passed on the pre-rebase tree (settlement 55 tests; cep authority 28, run views 12); the code files were untouched by the 23 upstream commits between the old merge-base and origin/main, so the rebase conflicts were limited to the append-only status file and Cargo.lock.
+- The serde bump changes only serde/serde_core/serde_derive 1.0.229 -> 1.0.230; serde_json was already 1.0.157 upstream and is unchanged.
+- The convergent referential interaction (10 files) and convergent governed execution (31 files) report packages are absent from origin/main; the 2026-12-03/04/06 packages are already upstream and their older local copies were excluded so nothing regresses.
+- The #117 tests added on main after the old base (which used the pre-#204 local Client) were migrated to the driver API; workspace clippy and the MSRV (1.92) check pass on the rebased tree.
 
 **Limits:**
 
-- REL-01 open until 1.0.0 ships under ADR-018
-- ADR-018 is a rule, not enforcement: no CI check yet detects an unshimmed public break.
-- Worker-environment server-test failures on the remote worker (no Postgres, no git repo): conformance_m16 (5), file_effect_observation (1), security_acceptance_v1 (1); CI covers them.
-- The proof reaches the MMR peak, so a verifier also needs proof.mmr (peaks, leaf_count) to bind it to the signed checkpoint root; ledger inclusion alone does not reach mmr_root.
-- Horizon publication (slice 3 of #190) is what flips sea_forge.authority_decision to published; until then a governed Horizon runtime still refuses to start.
-- Without ledger_signing, authority_request answers proof_unavailable and Horizon refuses; the released 0.7.0 binary needs the installer to set it (slice 3).
-- #166: A/A attempt 2 stopped fail-closed (outcome=unresolved basis=usage_unknown) at 55 of 120 runs on the 5-hour limit; another run needs owner go-ahead.
-- Cognate#102 carries a byte-identical copy of the golden vector; it is unchanged through round 2.
-- #166 contract is frozen as contract:7572d5e1... (2026-12-06).
-- Horizon's governed start stays refused until slice 3 of #190: sea_forge.authority_decision is still specified_not_published at contracts/identity/v1/external-interfaces.json:36.
-- The stager does not render ledger_signing (scripts/gateway-setup.ts:386), so the 0.7.0 reinstall needs the manual server.yaml step in OWNER-STEPS-gateway-0.7.0.md.
-- Cognate does not allow GitHub auto-merge: #103 and #104 must be merged by hand once green.
-- Dependabot rebases for #132/#131/#126/#125 were requested; a rebased bump that needs code changes must not be merged blind.
-- cargo-deny resolves advisories at run time, so a newly published advisory turns main red without any code change; the gate is only as current as the advisory database at the moment it runs.
-- #131 and #126 are auto-merge armed but BEHIND/BLOCKED until this lands and they are updated again; #132 (compatible-minor) is still DIRTY with 9 failing checks and was never regenerated by dependabot.
-- Five defaults await the owner's ruling (rows 8, 12, 22, 23, 24); the design is not settled until they are ruled on.
-- The six settlement conditions in the design have not been run; each is a gate, and the security claim is unproven until they pass under effective containment.
-- This revision records a design only. No mechanism, guard, projection change or containment admission is implemented by it.
-- SLP implementation: no settlement condition is satisfied. The standing mechanism exists but no projection uses it, so an emitted claim can still establish state.
-- Nothing in this workstream is verified under effective containment; a passing unit test must not be read as the security property.
-- Cognate-Workbench #41 is DIRTY and touches operatorGuard.ts, safeMode.ts, types.ts and server.ts, the files later slices need. Reconcile with it, never overwrite it.
-- SLP slice 2: optionality is not yet an enforcement guarantee. Without the admission check the next slice adds, a governed host could run unenforced by silence.
-- The append-path bypass test does not exist yet, so coverage is asserted by one guard rather than proven structurally.
-- SLP: the structural append-path bypass test is still not written; coverage rests on one guarded chokepoint plus a fail-closed default, which is not the same as a test that detects a new bypass path.
-- SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
-- SLP settlement: no condition is satisfied and nothing is verified under effective containment.
-- The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
+- Hosted CI is the gate: a local just ci cannot go green on this host because lifecycle::post_start_internal_error_is_run_correlated_and_traced fails on the pre-existing cgroup-warning-before-JSON stderr ordering, documented in origin/main.
+- The published report packages are prior sessions' drafts, reproduced byte-for-byte.
 
-**Next:** Pin the Workbench to 0.14.0 when the publish completes, run the vertical tests (establishment allowed, refused, undefined standing, replay and rebuild), then bring the remaining authority-critical projections under the same invariant and then the guards and containment admission.
+**Next:** Take #203 (freeze the evidence-chain contracts and golden digest vectors) as the remaining dependency-ready SEA-Forge ticket, then #210 -> #212 -> #228.
+
+**Evidence:**
+
+- crates/sea-forge-settlement/src/experiment_rules.rs
+- crates/sea-forge-settlement/tests/experiment_rules.rs
+- crates/sea-forge-server/tests/support/authenticated.rs
+- crates/sea-forge-server/tests/conformance_cep_authority.rs
+- crates/sea-forge-server/tests/conformance_run_views.rs
+- Cargo.lock
+- .agents/reports/2026-12-05-convergent-referential-interaction/
+- .agents/reports/2026-12-07-convergent-governed-execution/
