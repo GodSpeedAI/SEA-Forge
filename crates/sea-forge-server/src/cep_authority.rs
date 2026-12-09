@@ -763,7 +763,12 @@ pub fn settle(
                 // observation's evidence chain, SEA-Forge evaluates it against the criterion admitted at
                 // allow and persists one logical decision per attempt.
                 if let Some(evidence) = criterion_evidence {
-                    match record_criterion_decision(root, operation_id, evidence) {
+                    match record_criterion_decision(
+                        root,
+                        operation_id,
+                        evidence,
+                        config.cep_authority.realitytrace.as_ref(),
+                    ) {
                         Ok(decision) => {
                             response["criterion_decision"] = decision;
                         }
@@ -799,6 +804,7 @@ fn record_criterion_decision(
     root: &Path,
     operation_id: &str,
     evidence: &Value,
+    realitytrace: Option<&crate::config::CepRealityTraceConfig>,
 ) -> Result<Value, Value> {
     let admitted = match sea_forge_authority::cep::admitted_binding(root, operation_id) {
         Ok(Some(binding)) => binding,
@@ -820,6 +826,18 @@ fn record_criterion_decision(
                 ))
             }
         };
+    // #213: with a RealityTrace source configured, verify the observation's exact recorded row, its
+    // recorded producer standing and its correlation to the admitted invocation, attempt, criterion
+    // and instrument BEFORE any decision is written. The caller's claims are moved out of the trust
+    // path: a merely-claimed, unqualified or non-correlating observation refuses the decision.
+    if let Some(rt) = realitytrace {
+        verify_recorded_observation(
+            &crate::realitytrace_source::RealityTraceSource::new(rt.clone()),
+            &admitted,
+            &chain,
+        )
+        .map_err(|why| refusal("criterion_settlement_refused", why))?;
+    }
     match sea_forge_settlement::settle_criterion(
         root,
         "sea-forge-criterion-settler",
@@ -837,6 +855,66 @@ fn record_criterion_decision(
         })),
         Err(e) => Err(refusal("criterion_settlement_refused", e)),
     }
+}
+
+/// #213: verify the qualified measurement's observation through the existing RealityTrace bridge.
+///
+/// Resolves the exact `observation.recorded` row (membership is the verified ledger chain), requires
+/// the recorded producer standing to be authenticated, and checks the recorded correlation references
+/// against the admitted invocation, attempt, criterion and instrument. The claimed source name is
+/// read from the record but never trusted for standing. Any missing row, unqualified observation,
+/// unauthenticated producer or correlation mismatch is a refusal — no criterion decision is written.
+fn verify_recorded_observation(
+    source: &crate::realitytrace_source::RealityTraceSource,
+    admitted: &sea_forge_authority::evidence_chain::AdmissionBinding,
+    chain: &sea_forge_settlement::CriterionEvidenceChain,
+) -> Result<(), String> {
+    if chain.observation.owner != "realitytrace" {
+        return Err(format!(
+            "the presented observation is not a RealityTrace observation (owner {:?})",
+            chain.observation.owner
+        ));
+    }
+    let recorded = source
+        .recorded_observation(&chain.observation.identity)
+        .map_err(|why| format!("the RealityTrace observation cannot be verified: {why}"))?;
+    if !recorded.qualified {
+        return Err(format!(
+            "the RealityTrace observation {} is unqualified: {}",
+            recorded.observation_id,
+            recorded.limitations.join(", ")
+        ));
+    }
+    if recorded.producer_standing != "verified" {
+        return Err(format!(
+            "the RealityTrace observation {} has producer standing {:?}, not an authenticated producer",
+            recorded.observation_id, recorded.producer_standing
+        ));
+    }
+    let field = |name: &str| recorded.references.get(name).and_then(Value::as_str);
+    if field("invocation") != Some(chain.invocation_id.as_str())
+        || field("attempt") != Some(chain.attempt_id.as_str())
+    {
+        return Err(format!(
+            "the RealityTrace observation {} does not correlate to the admitted invocation and attempt",
+            recorded.observation_id
+        ));
+    }
+    if field("criterion") != Some(admitted.criterion.identity.as_str()) {
+        return Err(format!(
+            "the RealityTrace observation {} does not correlate to the admitted criterion",
+            recorded.observation_id
+        ));
+    }
+    if let Some(instrument) = admitted.instrument_digest.source.as_ref() {
+        if field("instrument") != Some(instrument.identity.as_str()) {
+            return Err(format!(
+                "the RealityTrace observation {} does not correlate to the admitted instrument",
+                recorded.observation_id
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Record a loss of qualification for evidence a governed decision later relies on (#223, Q44/Q48):

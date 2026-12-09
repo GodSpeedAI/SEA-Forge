@@ -23,6 +23,28 @@ pub struct RealityTraceSource {
     repos: RefCell<Option<Vec<String>>>,
 }
 
+/// The qualification and limitation facts RealityTrace recorded on one observation row, read back
+/// after the row's ledger chain verified. Nothing here is taken from a caller's claim: the reported
+/// producer standing and the correlation references are what the authenticated observation boundary
+/// recorded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagedObservation {
+    pub observation_id: String,
+    pub ledger_id: String,
+    pub ordinal: u64,
+    /// True only when the recorded observation carried every required reference from an
+    /// authenticated producer.
+    pub qualified: bool,
+    /// The recorded producer standing: `verified`, `unsigned` or `unverified`.
+    pub producer_standing: String,
+    /// The source name the emitter claimed, kept separate from the identity the boundary established.
+    pub claimed_source: Option<String>,
+    /// The recorded limitations; empty exactly when `qualified`.
+    pub limitations: Vec<String>,
+    /// The recorded references (expectation, criterion, run, instrument, invocation, attempt, showing).
+    pub references: Value,
+}
+
 impl RealityTraceSource {
     pub fn new(config: CepRealityTraceConfig) -> Self {
         Self {
@@ -123,6 +145,74 @@ impl RealityTraceSource {
         }
         self.verified.borrow_mut().push(repo.to_string());
         Ok(())
+    }
+
+    /// The exact `observation.recorded` row RealityTrace recorded for `observation_id`, from the
+    /// verified ledger that holds it, with its recorded qualification, producer standing and
+    /// correlation references (#213). A row without recorded qualification facts cannot be verified:
+    /// an observation the boundary did not qualify is not evidence. Membership is the verified chain;
+    /// the claimed source name and the established producer standing stay separate.
+    pub fn recorded_observation(&self, observation_id: &str) -> Result<StagedObservation, String> {
+        for repo in self.repos()? {
+            let rows = self.export(&repo)?;
+            let Some(row) = rows.iter().find(|r| {
+                r.get("record_kind").and_then(Value::as_str) == Some("observation.recorded")
+                    && r.pointer("/payload/observations/0/observation_id")
+                        .and_then(Value::as_str)
+                        == Some(observation_id)
+            }) else {
+                continue;
+            };
+            self.verify_chain(&repo)?;
+            let ordinal = row
+                .get("append_ordinal")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    format!("observation {observation_id} row has no numeric append_ordinal")
+                })?;
+            let note = row
+                .pointer("/payload/extensions/sxr.observation_qualification")
+                .cloned()
+                .unwrap_or(Value::Null);
+            if !note.is_object() {
+                return Err(format!(
+                    "observation {observation_id} records no qualification facts; it cannot be verified"
+                ));
+            }
+            return Ok(StagedObservation {
+                observation_id: observation_id.to_string(),
+                ledger_id: row
+                    .get("ledger_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                ordinal,
+                qualified: note.get("qualified").and_then(Value::as_bool) == Some(true),
+                producer_standing: note
+                    .get("producer_standing")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unsigned")
+                    .to_string(),
+                claimed_source: note
+                    .get("claimed_source")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                limitations: note
+                    .get("limitations")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                references: note.get("references").cloned().unwrap_or(Value::Null),
+            });
+        }
+        Err(format!(
+            "no RealityTrace ledger holds observation {observation_id}"
+        ))
     }
 }
 
@@ -344,5 +434,82 @@ mod tests {
         let no_kind = json!({"ledger_id": "L", "append_ordinal": 2, "record_kind": 7});
         let err = rows_of_ledger(&[good, no_kind], "L").unwrap_err();
         assert!(err.contains("record_kind"), "{err}");
+    }
+
+    /// The `observation.recorded` row the current RealityTrace revision writes.
+    fn observation_row(id: &str, standing: &str) -> Value {
+        json!({"ledger_id": "L", "append_ordinal": 2, "record_kind": "observation.recorded",
+            "payload": {"observations": [{"observation_id": id}],
+                "extensions": {"sxr.observation_qualification": {
+                    "qualified": standing == "verified",
+                    "claimed_source": "cognate-runtime",
+                    "producer_standing": standing,
+                    "limitations": if standing == "verified" { json!([]) } else { json!(["unverified_source_identity"]) },
+                    "references": {"invocation": "inv-1", "attempt": "att-1"}}}}})
+    }
+
+    #[test]
+    fn reads_the_exact_recorded_observation_with_its_standing_and_correlation() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = RealityTraceSource::new(fake(
+            dir.path(),
+            &json!([
+                {"ledger_id": "L", "append_ordinal": 1, "record_kind": "run.begun", "payload": {}},
+                observation_row("interaction:abc", "verified")
+            ]),
+            true,
+        ));
+        let o = source.recorded_observation("interaction:abc").unwrap();
+        assert_eq!(o.observation_id, "interaction:abc");
+        assert_eq!(o.ledger_id, "L");
+        assert_eq!(o.ordinal, 2);
+        assert!(o.qualified);
+        // The claimed source name and the established standing stay separate.
+        assert_eq!(o.producer_standing, "verified");
+        assert_eq!(o.claimed_source.as_deref(), Some("cognate-runtime"));
+        assert_eq!(o.references["invocation"], "inv-1");
+        assert!(o.limitations.is_empty());
+    }
+
+    #[test]
+    fn refuses_a_missing_unqualified_or_unrecorded_observation_and_a_broken_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = RealityTraceSource::new(fake(
+            dir.path(),
+            &json!([
+                {"ledger_id": "L", "append_ordinal": 1, "record_kind": "run.begun", "payload": {}},
+                observation_row("interaction:abc", "unsigned"),
+                {"ledger_id": "L", "append_ordinal": 3, "record_kind": "observation.recorded",
+                 "payload": {"observations": [{"observation_id": "interaction:bare"}]}}
+            ]),
+            true,
+        ));
+        // Recorded but a merely-claimed producer: returned unqualified, never silently qualified.
+        let o = source.recorded_observation("interaction:abc").unwrap();
+        assert!(!o.qualified);
+        assert_eq!(o.producer_standing, "unsigned");
+        assert!(o
+            .limitations
+            .contains(&"unverified_source_identity".to_string()));
+        // A row with no recorded qualification facts cannot be verified.
+        assert!(source
+            .recorded_observation("interaction:bare")
+            .unwrap_err()
+            .contains("records no qualification facts"));
+        // Unknown observation.
+        assert!(source
+            .recorded_observation("interaction:absent")
+            .unwrap_err()
+            .contains("no RealityTrace ledger holds"));
+
+        let broken = RealityTraceSource::new(fake(
+            dir.path(),
+            &json!([observation_row("interaction:abc", "verified")]),
+            false,
+        ));
+        assert!(broken
+            .recorded_observation("interaction:abc")
+            .unwrap_err()
+            .contains("does not verify"));
     }
 }
