@@ -3095,7 +3095,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sxr-core"
 version = "0.5.0"
-source = "git+https://github.com/GodSpeedAI/RealityTrace?rev=01fd2260ba7d90910770d6575a593377d0f04c86#01fd2260ba7d90910770d6575a593377d0f04c86"
+source = "git+https://github.com/GodSpeedAI/RealityTrace?rev=54df5503e09c603db387a4cb482d64c5f619a906#54df5503e09c603db387a4cb482d64c5f619a906"
 dependencies = [
  "hex",
  "jsonschema 0.18.3",
