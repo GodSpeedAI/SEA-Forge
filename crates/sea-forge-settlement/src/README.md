@@ -11,7 +11,8 @@ transport-backed authority).
 ## Interface
 
 - Module tree: `declaration` (`src/lib.rs:declaration`), re-exported by
-  `lib.rs` (`lib.rs:pub use declaration::{...}`).
+  `lib.rs` (`lib.rs:pub use declaration::{...}`); `experiment_rules`
+  (`src/lib.rs:experiment_rules`).
 - Claim evaluation (`lib.rs`):
   - `settle(claim, workspace, run_dir) -> Result<SettlementEvent, ForgeError>`
     (`lib.rs:settle`): evaluates authority verdicts and execution results into
@@ -42,12 +43,21 @@ transport-backed authority).
     `CommandSweSeedTransport` (`declaration.rs:CommandSweSeedTransport`),
     `SweSeedSettlementAuthority<T>` (`declaration.rs:SweSeedSettlementAuthority`),
     `SweSeedResponse` (`declaration.rs:SweSeedResponse`).
+- Experiment rules (`experiment_rules.rs`):
+  - `Rule` — the closed six-rule set; `Rule::validate` checks the frozen
+    parameters before `Rule::evaluate` runs (`experiment_rules.rs:Rule`).
+  - `RuleInput`, `RuleDecision`, `RuleEvaluation`, `ReportMetric` — the input, a
+    decision with its basis, and report-only metrics
+    (`experiment_rules.rs:RuleEvaluation`).
 
 ## Invariants
 
 - A write-only item has no process result to settle; it settles with the
   honest `write_only` basis — never a fabricated process result (F-10,
   `lib.rs:settle`).
+- Each experiment rule validates its frozen parameters before evaluation and
+  leaves the rule `Unresolved`, naming what was missing, when required input is
+  absent; McNemar is report-only (`experiment_rules.rs:Rule::evaluate`).
 - Declaration hash covers canonical content excluding `declaration_hash`
   (`declaration.rs:compute_declaration_hash`).
 - The declaration ledger is append-only JSONL; duplicate-sensitive appends go

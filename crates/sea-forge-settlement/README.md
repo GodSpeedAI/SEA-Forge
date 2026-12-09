@@ -11,7 +11,7 @@ command).
 ## Interface
 
 - Crate contract lives in [./src/README.md](./src/README.md) (modules
-  `lib.rs`, `declaration.rs`).
+  `lib.rs`, `declaration.rs`, `experiment_rules.rs`).
 - Key entry points, cited from source:
   - `settle(claim, workspace, run_dir)` — `src/lib.rs:settle`.
   - `evaluate_agent_output` / `validate_response_schema` / `evaluate_batch` —
@@ -23,6 +23,9 @@ command).
   - Authority: `SettlementAuthority`, `LocalSettlementAuthority`,
     `SweSeedSettlementAuthority<T>`, `SweSeedTransport`,
     `CommandSweSeedTransport` — `src/declaration.rs:SettlementAuthority`.
+  - Experiment rules: the six fixed 12-04 decision rules — `Rule`,
+    `RuleInput`, `RuleDecision`, `RuleEvaluation`, `ReportMetric` —
+    `src/experiment_rules.rs:Rule`.
 
 ## Invariants
 
@@ -36,6 +39,9 @@ command).
   wins (`src/lib.rs:settle_inner`).
 - Declarations are append-only and canonically hash-chained (hash excludes
   `declaration_hash`) (`src/declaration.rs:compute_declaration_hash`).
+- Each experiment rule validates its frozen parameters before evaluation and
+  leaves the rule `Unresolved`, naming what was missing, when required input is
+  absent; McNemar is report-only (`src/experiment_rules.rs:Rule::evaluate`).
 
 ## Side Effects
 

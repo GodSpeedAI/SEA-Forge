@@ -17,6 +17,7 @@ sea-forge-sandbox = { path = "../sea-forge-sandbox", version = "0.7.0" }
 time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sea-forge-os = { path = "../sea-forge-os", version = "0.7.0" }

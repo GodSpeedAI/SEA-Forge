@@ -30,7 +30,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)]
 #[path = "support/authenticated.rs"]
 mod authenticated;
 

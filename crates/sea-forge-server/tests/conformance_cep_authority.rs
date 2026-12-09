@@ -7,16 +7,16 @@ use sea_forge_core::types::ActorRole;
 use sea_forge_domainforge::{SeaSourceSet, SourceFile, WorldRegistry};
 use sea_forge_server::config::{CepAuthorityConfig, CepWorldConfig};
 use sea_forge_server::identity::{IdentityBinding, IdentityBindings};
-use sea_forge_server::{run, ServerConfig};
+use sea_forge_server::ServerConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{unix::OwnedReadHalf, unix::OwnedWriteHalf, UnixStream};
 
 #[path = "support/authenticated.rs"]
 mod authenticated;
+
+use authenticated::{Cell, PublicClient};
 
 const SRC: &str = "@namespace \"t\"\nentity \"Tank\" { key id: uuid }\n";
 const POLICY: &str = "version: \"0.1\"\nrules:\n  - name: allow-actions\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_action\n  - name: gate-capabilities\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_capability\n    requires_approval: true\n";
@@ -71,7 +71,7 @@ fn request(world: &str, op: &str, kind: &str, name: &str) -> Value {
     })
 }
 
-async fn boot(enabled: bool) -> (tempfile::TempDir, PathBuf) {
+async fn boot(enabled: bool) -> (tempfile::TempDir, Cell) {
     boot_with(enabled, POLICY).await
 }
 
@@ -148,47 +148,10 @@ fn fixture(enabled: bool, policy: &str) -> (tempfile::TempDir, ServerConfig) {
     (root, config)
 }
 
-async fn boot_with(enabled: bool, policy: &str) -> (tempfile::TempDir, PathBuf) {
+async fn boot_with(enabled: bool, policy: &str) -> (tempfile::TempDir, Cell) {
     let (root, config) = fixture(enabled, policy);
-    let socket = config.socket_path.clone();
-    tokio::spawn(async move {
-        let _ = run(config).await;
-    });
-    for _ in 0..500 {
-        if socket.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    (root, socket)
-}
-
-struct Client {
-    writer: OwnedWriteHalf,
-    reader: BufReader<OwnedReadHalf>,
-}
-
-impl Client {
-    async fn connect(socket: &Path) -> Self {
-        let (reader, writer) = UnixStream::connect(socket).await.unwrap().into_split();
-        Self {
-            writer,
-            reader: BufReader::new(reader),
-        }
-    }
-    async fn call(&mut self, value: Value) -> Value {
-        self.writer
-            .write_all(format!("{value}\n").as_bytes())
-            .await
-            .unwrap();
-        self.writer.flush().await.unwrap();
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(30), self.reader.read_line(&mut line))
-            .await
-            .expect("read timed out")
-            .unwrap();
-        serde_json::from_str(line.trim()).unwrap()
-    }
+    let cell = Cell::start_public(config).await;
+    (root, cell)
 }
 
 fn verb(envelope: Value, op: &str) -> Value {
@@ -204,8 +167,8 @@ fn decision(response: &Value) -> &str {
 
 #[tokio::test]
 async fn an_actor_is_required() {
-    let (_root, socket) = boot(true).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
     let req = json!({"verb": "authority_request", "envelope": request(&world_ref(), "op-1", "action", "run.start"), "request_id": "op-1"});
     let response = c.call(req).await;
     assert_eq!(response["error_class"], "identity_required", "{response}");
@@ -213,8 +176,8 @@ async fn an_actor_is_required() {
 
 #[tokio::test]
 async fn a_disabled_cell_refuses_every_request() {
-    let (_root, socket) = boot(false).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot(false).await;
+    let mut c = cell.connect().await;
     let response = c
         .call(verb(
             request(&world_ref(), "op-1", "action", "run.start"),
@@ -229,8 +192,8 @@ async fn a_disabled_cell_refuses_every_request() {
 
 #[tokio::test]
 async fn policy_decides_and_the_decision_is_a_cep_envelope() {
-    let (_root, socket) = boot(true).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
 
     let allow = c
@@ -261,8 +224,8 @@ async fn policy_decides_and_the_decision_is_a_cep_envelope() {
 
 #[tokio::test]
 async fn the_same_operation_id_replays_the_recorded_decision() {
-    let (_root, socket) = boot(true).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
     let req = verb(
         request(&world_ref(), "op-replay", "action", "run.start"),
         "op-replay",
@@ -278,8 +241,8 @@ async fn the_same_operation_id_replays_the_recorded_decision() {
 
 #[tokio::test]
 async fn an_unregistered_world_is_refused() {
-    let (_root, socket) = boot(true).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
     let ghost = format!("world:demo@sha256:{}", "d".repeat(64));
     let response = c
         .call(verb(
@@ -291,10 +254,105 @@ async fn an_unregistered_world_is_refused() {
     assert!(response.get("envelope").is_none());
 }
 
+/// Place a minimal run record so the run view has something to serve. A run
+/// directory is readable once it carries a trace event or a settlement; the
+/// `plan.json` alone is not consulted by the list projection.
+fn seed_run(root: &Path, run_id: &str) {
+    let dir = root.join("runs").join(run_id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plan.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": "0.2",
+            "plan_id": "plan-1",
+            "case_id": "case-1",
+            "run_id": run_id,
+            "intent_id": "int-1",
+            "items": [{
+                "plan_item_id": "item-1",
+                "name": "Restartable work",
+                "settlement_criteria": {"require_exit_zero": true},
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let started = json!({
+        "version": "0.1",
+        "event_id": "evt-restart-1",
+        "run_id": run_id,
+        "plan_item_id": "item-1",
+        "kind": "run_started",
+        "actor_id": "operator_local",
+        "timestamp": "2026-10-04T12:00:01Z",
+        "payload": {},
+    });
+    std::fs::write(dir.join("trace.jsonl"), format!("{started}\n")).unwrap();
+}
+
+/// The driver boots one cell that serves the CEP authority route and the run
+/// views over the same socket, and a restart on the same root serves the
+/// recorded ledger and run records.
+#[tokio::test]
+async fn a_restarted_cell_serves_the_recorded_ledger_and_run_views() {
+    let (root, mut cell) = boot_with(true, POLICY).await;
+    let world = world_ref();
+
+    let first = {
+        let mut c = cell.connect().await;
+        c.call(verb(
+            request(&world, "op-restart", "action", "run.start"),
+            "op-restart",
+        ))
+        .await
+    };
+    assert_eq!(decision(&first), "allow", "{first}");
+    let entry = first["ledger_entry"].clone();
+    assert!(entry.as_str().is_some_and(|s| !s.is_empty()), "{first}");
+
+    // The same cell serves the run views, not just the authority route.
+    seed_run(root.path(), "run-restart");
+    let listed = {
+        let mut c = cell.connect().await;
+        c.call(json!({"verb": "run_list"})).await
+    };
+    assert_eq!(listed["runs"][0]["run_id"], "run-restart", "{listed}");
+
+    let before = cell.generation();
+    cell.restart().await;
+    assert_eq!(
+        cell.generation(),
+        before + 1,
+        "the server was actually stopped and started"
+    );
+
+    // After the restart the recorded decision replays from the ledger on disk,
+    // and the run view is served from the same root.
+    let replay = {
+        let mut c = cell.connect().await;
+        c.call(verb(
+            request(&world, "op-restart", "action", "run.start"),
+            "op-restart",
+        ))
+        .await
+    };
+    assert_eq!(replay["ledger_entry"], entry, "{replay}");
+    assert_eq!(replay["envelope"], first["envelope"]);
+    let listed_after = {
+        let mut c = cell.connect().await;
+        c.call(json!({"verb": "run_list"})).await
+    };
+    assert_eq!(
+        listed_after["runs"][0]["run_id"], "run-restart",
+        "{listed_after}"
+    );
+    cell.shutdown().await;
+}
+
 #[tokio::test]
 async fn editing_a_world_file_never_serves_a_stale_cached_world() {
-    let (root, socket) = boot(true).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
     let old = world_ref();
     let first = c
         .call(verb(
@@ -336,10 +394,9 @@ fn as_actor(mut verb: Value, actor_id: &str, role: &str) -> Value {
 async fn an_escalation_is_approved_by_someone_else_and_used_once_over_the_socket() {
     let (root, config) = fixture(true, GATED_POLICY);
     let mut cell = authenticated::Cell::start(config).await;
-    let socket = cell.socket.clone();
     let service = authenticated::principal("cognate-service", ActorRole::Service);
     let operator = authenticated::principal("op-alice", ActorRole::Operator);
-    let mut c = Client::connect(&socket).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
 
     let initial = verb(request(&world, "op-e1", "action", "run.start"), "op-e1");
@@ -390,7 +447,7 @@ async fn an_escalation_is_approved_by_someone_else_and_used_once_over_the_socket
     let journal_before = std::fs::read(&journal_path).unwrap();
     let switched = requester.call(resolve.clone()).await;
     assert_eq!(switched["error_class"], "identity_authentication_refused");
-    let mut forged = Client::connect(&socket).await;
+    let mut forged = cell.connect().await;
     let impersonated = forged.call(resolve.clone()).await;
     assert_eq!(
         impersonated["error_class"],
@@ -442,7 +499,7 @@ async fn resolution_needs_a_verified_actor_and_a_valid_resolution() {
     let no_actor_request = json!({"verb": "authority_approval", "approval_id": "apr-x", "resolution": "approved", "request_id": "r1"});
     let no_actor = cell.call_for(&operator, no_actor_request.clone()).await;
     assert_eq!(no_actor["error_class"], "identity_required", "{no_actor}");
-    let mut public = Client::connect(&cell.socket).await;
+    let mut public = cell.connect().await;
     let unauthenticated = public.call(no_actor_request).await;
     assert_eq!(
         unauthenticated["error_class"],
@@ -495,8 +552,8 @@ fn evidence_packet(world: &str, op: &str, direction: &str) -> Value {
 
 #[tokio::test]
 async fn evidence_then_settlement_over_the_socket_and_completion_alone_settles_nothing() {
-    let (_root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
 
     // Execution without evidence: allowed, but there is nothing to settle.
@@ -594,8 +651,8 @@ fn non_decision_entries(root: &Path) -> std::collections::BTreeMap<String, usize
 
 #[tokio::test]
 async fn a_revoked_owner_gets_no_stored_settlement_by_replay_or_status() {
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     let allowed = c
         .call(verb(
@@ -663,10 +720,9 @@ fn transition(source: &str, target: &str, op: &str, kind: &str) -> Value {
 async fn stage10_a_world_transition_is_decided_approved_and_listed_over_the_socket() {
     let (root, config) = fixture(true, TRANSITION_POLICY);
     let mut cell = authenticated::Cell::start(config).await;
-    let socket = cell.socket.clone();
     let service = authenticated::principal("cognate-service", ActorRole::Service);
     let operator = authenticated::principal("op-alice", ActorRole::Operator);
-    let mut c = Client::connect(&socket).await;
+    let mut c = cell.connect().await;
     let (base, edited, changed) = (world_ref(), world_ref_of(EDITED), world_ref_of(CHANGED));
 
     // Nothing has moved yet.
@@ -724,7 +780,7 @@ async fn stage10_a_world_transition_is_decided_approved_and_listed_over_the_sock
     let before = std::fs::read(&journal_path).unwrap();
     let switched = requester.call(resolution.clone()).await;
     assert_eq!(switched["error_class"], "identity_authentication_refused");
-    let mut forged = Client::connect(&socket).await;
+    let mut forged = cell.connect().await;
     let impersonated = forged.call(resolution.clone()).await;
     assert_eq!(
         impersonated["error_class"],
@@ -796,9 +852,8 @@ async fn a_prior_identity_boots_resolves_and_its_compiler_upgrade_is_allowed_and
 ) {
     let (_root, config) = upgrade_fixture(PRIOR_0_21_0);
     let mut cell = authenticated::Cell::start(config).await;
-    let socket = cell.socket.clone();
     let service = authenticated::principal("cognate-service", ActorRole::Service);
-    let mut c = Client::connect(&socket).await;
+    let mut c = cell.connect().await;
     assert_eq!(
         world_ref(),
         NEW_REF,
@@ -841,9 +896,8 @@ async fn a_governed_action_in_a_prior_identity_is_refused_over_the_socket() {
 #[tokio::test]
 async fn a_malformed_prior_identity_fails_closed_with_a_clear_error() {
     let (_root, config) = upgrade_fixture("{\"producer\": \"domainforge-core\", \"surprise\": 1}");
-    let socket = config.socket_path.clone();
     let cell = authenticated::Cell::start(config).await;
-    let mut c = Client::connect(&socket).await;
+    let mut c = cell.connect().await;
     let refused = c.call(json!({"verb": "authority_transitions"})).await;
     assert_eq!(refused["error_class"], "cep_world_config", "{refused}");
     let message = refused["error"].as_str().unwrap_or("");
@@ -870,8 +924,8 @@ async fn an_execution_profile_allow_is_spent_only_on_its_digest_over_the_socket(
     let policy = format!(
         "version: \"0.1\"\nrules:\n  - name: broad\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_capability\n  - name: exec\n    verdict: allow\n    actor_role: service\n    operation_kind: cognate_capability\n    resources: [\"cap.exec\"]\n    disposition: boundary\n    boundary_constraints:\n      execution_profile: [\"{PROFILE_D1}\", \"{PROFILE_D2}\"]\n"
     );
-    let (_root, socket) = boot_with(true, &policy).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot_with(true, &policy).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
 
     let allowed = c
@@ -922,7 +976,7 @@ fn service_call(verb: Value) -> Value {
 }
 
 /// An allowed operation with one evidence packet in the given direction.
-async fn ready(c: &mut Client, world: &str, op: &str, direction: &str) {
+async fn ready(c: &mut PublicClient, world: &str, op: &str, direction: &str) {
     let allowed = c
         .call(verb(request(world, op, "action", "run.start"), op))
         .await;
@@ -934,7 +988,7 @@ async fn ready(c: &mut Client, world: &str, op: &str, direction: &str) {
     assert_eq!(acked["ok"], true, "{acked}");
 }
 
-async fn receipt(c: &mut Client, op: &str, request_id: &str) -> Value {
+async fn receipt(c: &mut PublicClient, op: &str, request_id: &str) -> Value {
     c.call(service_call(json!({"verb": "authority_settle_receipt",
         "operation_id": op, "request_id": request_id})))
         .await
@@ -985,8 +1039,8 @@ fn tamper(root: &Path, kind: &str, edit: impl Fn(&mut Value), rehash: bool) {
 
 #[tokio::test]
 async fn a_first_call_receipt_is_exactly_the_allowlist_for_settled_and_rejected() {
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     for (op, direction, status) in [
         ("op-r-settled", "supports", "settled"),
@@ -1029,8 +1083,8 @@ async fn a_first_call_receipt_is_exactly_the_allowlist_for_settled_and_rejected(
 
 #[tokio::test]
 async fn receipt_refusals_carry_distinct_codes_and_truthful_effect_flags() {
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
 
     // A receipt after the legacy verb is a replay: refused, nothing but the gate's decision appended.
@@ -1110,8 +1164,8 @@ async fn receipt_refuses_corrupt_history_and_a_clean_control_succeeds() {
         "decision_edited",
         "decision_edited_and_rehashed",
     ] {
-        let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-        let mut c = Client::connect(&socket).await;
+        let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+        let mut c = cell.connect().await;
         let world = world_ref();
         ready(&mut c, &world, "op-t", "supports").await;
         let edit_reason = |p: &mut Value| p["reason"] = json!("edited after the fact");
@@ -1151,8 +1205,8 @@ async fn receipt_refuses_corrupt_history_and_a_clean_control_succeeds() {
 
 #[tokio::test]
 async fn an_operation_named_like_a_marker_selects_only_its_own_records() {
-    let (_root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     // Another operation is fully decided and has evidence.
     ready(&mut c, &world, "op-other", "supports").await;
@@ -1176,8 +1230,8 @@ async fn an_operation_named_like_a_marker_selects_only_its_own_records() {
 
 #[tokio::test]
 async fn every_accepted_operation_id_yields_a_projectable_receipt() {
-    let (_root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     let longest = "o".repeat(sea_forge_authority::cep::MAX_OPERATION_ID_BYTES);
     ready(&mut c, &world, &longest, "supports").await;
@@ -1197,8 +1251,8 @@ async fn every_accepted_operation_id_yields_a_projectable_receipt() {
 
 #[tokio::test]
 async fn a_durable_append_followed_by_an_mmr_failure_is_not_reported_as_no_effect() {
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     ready(&mut c, &world, "op-mmr", "supports").await;
     // The next append writes its JSONL row, then fails saving the MMR.
@@ -1231,34 +1285,6 @@ fn rt_argv() -> Vec<Value> {
     ]
 }
 
-/// A stand-in `realitytrace` that answers `repo list`, `ledger export` and `ledger verify` from files.
-fn fake_realitytrace(dir: &Path) -> sea_forge_server::config::CepRealityTraceConfig {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(
-        dir.join("repos.json"),
-        json!({"repos": [{"repo_id": "r1"}]}).to_string(),
-    )
-    .unwrap();
-    std::fs::write(dir.join("export.json"), "[]").unwrap();
-    std::fs::write(dir.join("verify.json"), json!({"ok": true}).to_string()).unwrap();
-    let bin = dir.join("realitytrace");
-    let d = dir.display();
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\n[ -n \"$XDG_DATA_HOME\" ] || exit 9\ncase \"$1 $2\" in\n  \"repo list\") cat {d}/repos.json;;\n  \"ledger export\") cat {d}/export.json;;\n  \"ledger verify\") cat {d}/verify.json;;\n  *) exit 2;;\nesac\n"
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    sea_forge_server::config::CepRealityTraceConfig {
-        bin: bin.display().to_string(),
-        data_home: dir.display().to_string(),
-        state_home: dir.display().to_string(),
-        require_corroboration: false,
-    }
-}
-
 fn rt_row(ordinal: u64, kind: &str, payload: Value) -> Value {
     json!({"ledger_id": RT_LEDGER, "append_ordinal": ordinal, "record_kind": kind, "payload": payload})
 }
@@ -1284,21 +1310,12 @@ fn rt_observation(ordinal: u64, id: &str, started: time::OffsetDateTime, exit: i
 async fn obligation_ready(
     op: &str,
     verification_exits: &[i64],
-) -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+) -> (tempfile::TempDir, authenticated::RealityTrace, Cell) {
     let (root, mut config) = fixture(true, EVIDENCE_POLICY);
-    let rt_dir = tempfile::tempdir().unwrap();
-    config.cep_authority.realitytrace = Some(fake_realitytrace(rt_dir.path()));
-    let socket = config.socket_path.clone();
-    tokio::spawn(async move {
-        let _ = run(config).await;
-    });
-    for _ in 0..500 {
-        if socket.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let mut c = Client::connect(&socket).await;
+    let mut rt = authenticated::RealityTrace::new();
+    config.cep_authority.realitytrace = Some(rt.config());
+    let cell = Cell::start_public(config).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     let closes_at = sea_forge_core::timefmt::now() + time::Duration::milliseconds(2500);
     let mut envelope = request(&world, op, "action", "run.start");
@@ -1344,8 +1361,9 @@ async fn obligation_ready(
             *exit,
         ));
     }
-    let rows = json!(rows);
-    std::fs::write(rt_dir.path().join("export.json"), rows.to_string()).unwrap();
+    for row in rows {
+        rt.place_row(row);
+    }
     let wait = (closes_at - sea_forge_core::timefmt::now())
         .whole_milliseconds()
         .max(0) as u64
@@ -1359,13 +1377,13 @@ async fn obligation_ready(
         ))
         .await;
     assert_eq!(closed["ok"], true, "{closed}");
-    (root, rt_dir, socket)
+    (root, rt, cell)
 }
 
 #[tokio::test]
 async fn an_obligation_receipt_is_issued_over_the_socket() {
-    let (_root, _rt, socket) = obligation_ready("op-obl", &[0]).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, _rt, cell) = obligation_ready("op-obl", &[0]).await;
+    let mut c = cell.connect().await;
     let got = receipt(&mut c, "op-obl", "rc-obl").await;
     assert_eq!(got["ok"], true, "{got}");
     let r = got["receipt"].as_object().unwrap();
@@ -1380,7 +1398,7 @@ async fn an_obligation_receipt_is_issued_over_the_socket() {
 
 #[tokio::test]
 async fn an_unprojectable_obligation_receipt_is_refused_before_the_settlement_commits() {
-    let (root, _rt, socket) = obligation_ready("op-obl-bad", &[0]).await;
+    let (root, _rt, cell) = obligation_ready("op-obl-bad", &[0]).await;
     // The committed ALLOW decision now names a malformed world, with the chain consistently rewritten.
     rewrite_consistently(root.path(), "authority_decision", |p| {
         if p.pointer("/action_request/action/parameters/operation_id") == Some(&json!("op-obl-bad"))
@@ -1390,7 +1408,7 @@ async fn an_unprojectable_obligation_receipt_is_refused_before_the_settlement_co
     });
     let packets = count_kind(root.path(), "settlement_packet");
     let decisions = count_kind(root.path(), "authority_decision");
-    let mut c = Client::connect(&socket).await;
+    let mut c = cell.connect().await;
     let got = receipt(&mut c, "op-obl-bad", "rc-obl-bad").await;
     assert_eq!(got["error_class"], "receipt_reference_mismatch", "{got}");
     assert_eq!(got["no_side_effect"], true, "{got}");
@@ -1433,8 +1451,8 @@ fn rewrite_consistently(root: &Path, kind: &str, edit: impl Fn(&mut Value)) {
 #[tokio::test]
 async fn an_obligation_receipt_covers_rejection_replay_and_an_inconsistent_run_set() {
     // Contradicted (every known run failed): a final rejected receipt.
-    let (_root, _rt, socket) = obligation_ready("op-obl-rej", &[1]).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, _rt, cell) = obligation_ready("op-obl-rej", &[1]).await;
+    let mut c = cell.connect().await;
     let rejected = receipt(&mut c, "op-obl-rej", "rc-rej-1").await;
     assert_eq!(rejected["ok"], true, "{rejected}");
     assert_eq!(rejected["receipt"]["status"], "rejected");
@@ -1444,8 +1462,8 @@ async fn an_obligation_receipt_covers_rejection_replay_and_an_inconsistent_run_s
     assert_eq!(again["error_class"], "receipt_replay_refused", "{again}");
 
     // Inconsistent (one pass and one fail judge "unsettled"): refused before the settlement commits.
-    let (root, _rt, socket) = obligation_ready("op-obl-inc", &[0, 1]).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, _rt, cell) = obligation_ready("op-obl-inc", &[0, 1]).await;
+    let mut c = cell.connect().await;
     let packets = count_kind(root.path(), "settlement_packet");
     let decisions = count_kind(root.path(), "authority_decision");
     let inconsistent = receipt(&mut c, "op-obl-inc", "rc-inc-1").await;
@@ -1474,8 +1492,8 @@ async fn an_obligation_receipt_covers_rejection_replay_and_an_inconsistent_run_s
 
 #[tokio::test]
 async fn an_unauthorized_caller_gets_the_same_refusal_on_every_obligation_path() {
-    let (root, _rt, socket) = obligation_ready("op-obl-auth", &[0]).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, _rt, cell) = obligation_ready("op-obl-auth", &[0]).await;
+    let mut c = cell.connect().await;
     std::fs::write(
         root.path().join("sea-forge-policy.yaml"),
         EVIDENCE_POLICY.replace("settlement_declaration", "cognate_capability"),
@@ -1509,8 +1527,8 @@ async fn an_unauthorized_caller_gets_the_same_refusal_on_every_obligation_path()
 async fn a_denied_caller_gets_the_gate_refusal_before_obligation_configuration_and_malformed_ids_record_nothing(
 ) {
     // No RealityTrace is configured on this cell.
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     let mut envelope = request(&world, "op-needs-rt", "action", "run.start");
     envelope["extensions"]["godspeed.authority_request"]["claims"] = json!({
@@ -1582,7 +1600,7 @@ async fn a_denied_caller_gets_the_gate_refusal_before_obligation_configuration_a
 #[tokio::test]
 async fn the_same_edit_without_the_consistent_rewrite_is_caught_as_an_integrity_failure() {
     // Negative control for `rewrite_consistently`: identical edit, payload only, hashes and chain left alone.
-    let (root, _rt, socket) = obligation_ready("op-obl-raw", &[0]).await;
+    let (root, _rt, cell) = obligation_ready("op-obl-raw", &[0]).await;
     tamper(
         root.path(),
         "authority_decision",
@@ -1596,7 +1614,7 @@ async fn the_same_edit_without_the_consistent_rewrite_is_caught_as_an_integrity_
         false,
     );
     let packets = count_kind(root.path(), "settlement_packet");
-    let mut c = Client::connect(&socket).await;
+    let mut c = cell.connect().await;
     let got = receipt(&mut c, "op-obl-raw", "rc-obl-raw").await;
     assert_eq!(got["error_class"], "receipt_integrity_failed", "{got}");
     assert_eq!(count_kind(root.path(), "settlement_packet"), packets);
@@ -1607,8 +1625,8 @@ async fn the_same_edit_without_the_consistent_rewrite_is_caught_as_an_integrity_
 #[tokio::test]
 async fn a_governed_attempt_without_a_settlement_is_not_a_receipt_and_the_genuine_one_is_distinguishable(
 ) {
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
 
     // A governed attempt: the ALLOW decision is committed, no evidence and no settlement exists.
@@ -1653,8 +1671,8 @@ async fn a_governed_attempt_without_a_settlement_is_not_a_receipt_and_the_genuin
 #[tokio::test]
 async fn a_receipt_preserves_producer_subject_issuer_disposition_and_finality_of_the_committed_row()
 {
-    let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-    let mut c = Client::connect(&socket).await;
+    let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
     let world = world_ref();
     for (op, direction, status) in [
         ("op-pres-s", "supports", "settled"),
@@ -1715,8 +1733,8 @@ async fn historical_decisions_missing_fields_cannot_be_reclassified_into_a_recei
         }),
     ];
     for (name, edit) in cases {
-        let (root, socket) = boot_with(true, EVIDENCE_POLICY).await;
-        let mut c = Client::connect(&socket).await;
+        let (root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+        let mut c = cell.connect().await;
         let world = world_ref();
         ready(&mut c, &world, "op-hist", "supports").await;
         rewrite_consistently(root.path(), "authority_decision", |p| {
@@ -1758,7 +1776,7 @@ async fn boot_signed(key_dir: &Path) -> (tempfile::TempDir, tempfile::TempDir, S
     let socket = config.socket_path.clone();
     let run_config = config.clone();
     tokio::spawn(async move {
-        let _ = run(run_config).await;
+        let _ = sea_forge_server::run(run_config).await;
     });
     for _ in 0..500 {
         if socket.exists() {
@@ -1776,7 +1794,7 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
     use std::os::unix::fs::PermissionsExt;
     let keys = tempfile::tempdir().unwrap();
     let (_root, _socket_dir, config) = boot_signed(keys.path()).await;
-    let mut c = Client::connect(&config.socket_path).await;
+    let mut c = PublicClient::connect(&config.socket_path).await;
     let response = c
         .call(verb(
             request(&world_ref(), "op-proof", "action", "run.start"),
@@ -1857,8 +1875,8 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
 
 #[tokio::test]
 async fn without_ledger_signing_the_answer_says_why_it_has_no_proof() {
-    let (_root, socket) = boot(true).await;
-    let mut c = Client::connect(&socket).await;
+    let (_root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
     let response = c
         .call(verb(
             request(&world_ref(), "op-noproof", "action", "run.start"),

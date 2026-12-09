@@ -1,0 +1,147 @@
+{
+  "host-preflight": {
+    "os": "Linux",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "architecture": "x86_64",
+    "git_refs": {
+      "sea-rs": {
+        "HEAD": {
+          "exit_code": 0,
+          "stdout": "188a823b7b1494d1d45067901fa8168606be8190",
+          "stderr": ""
+        },
+        "origin/main": {
+          "exit_code": 0,
+          "stdout": "10c34d8ea69ea62e5a04897b4286a1d7894c90a3",
+          "stderr": ""
+        }
+      },
+      "cognate": {
+        "HEAD": {
+          "exit_code": 0,
+          "stdout": "86fb45d1c53a07730c5e857b7e347e0d29c1a968",
+          "stderr": ""
+        },
+        "origin/main": {
+          "exit_code": 0,
+          "stdout": "7eeac555faa9b13a88f7f44008c3af26c1858416",
+          "stderr": ""
+        }
+      },
+      "cognate-workbench": {
+        "HEAD": {
+          "exit_code": 0,
+          "stdout": "eab0dc2e90633f71c4c6f4a9783b786599d929bb",
+          "stderr": ""
+        },
+        "origin/main": {
+          "exit_code": 0,
+          "stdout": "6a0eab15d3d56fc2ce59dbe4cef901ee50210411",
+          "stderr": ""
+        }
+      },
+      "sxr": {
+        "HEAD": {
+          "exit_code": 0,
+          "stdout": "e3144872cdf065db0d4ced911e563365ade2a3cd",
+          "stderr": ""
+        },
+        "origin/main": {
+          "exit_code": 0,
+          "stdout": "1151d0b3361a0c839f23b4e5da705d633c64ac40",
+          "stderr": ""
+        }
+      }
+    },
+    "tools": {
+      "bwrap": "/home/sprime01/.local/bin/bwrap",
+      "bun": "/home/sprime01/.local/bin/bun",
+      "just": "/home/sprime01/.local/bin/just"
+    },
+    "bubblewrap": {
+      "path": "/home/sprime01/.local/bin/bwrap",
+      "sha256": "6a10c38092524d5f4ca0898b057d8b1f354fbd91d262aa993b7139f401d09381",
+      "version": {
+        "exit_code": 0,
+        "stdout": "bubblewrap 0.13.1",
+        "stderr": ""
+      }
+    }
+  },
+  "native-default": {
+    "probe": "native bubblewrap launch with one permitted synthetic workspace write",
+    "label": "default",
+    "binary": "/home/sprime01/.local/bin/bwrap",
+    "binary_sha256": "6a10c38092524d5f4ca0898b057d8b1f354fbd91d262aa993b7139f401d09381",
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "bwrap: loopback: Failed to create NETLINK_ROUTE socket: Operation not permitted",
+    "allowed_workspace_marker": null,
+    "status": "BLOCKED"
+  },
+  "native-host": {
+    "probe": "native bubblewrap launch with one permitted synthetic workspace write",
+    "label": "host",
+    "binary": "/home/sprime01/.local/bin/bwrap",
+    "binary_sha256": "6a10c38092524d5f4ca0898b057d8b1f354fbd91d262aa993b7139f401d09381",
+    "exit_code": 0,
+    "stdout": "SEA-FORGE-ALLOWED-SMOKE",
+    "stderr": "",
+    "allowed_workspace_marker": "SEA-FORGE-ALLOWED-SMOKE",
+    "status": "PASS"
+  },
+  "provider-source": {
+    "ref": "7eeac555faa9b13a88f7f44008c3af26c1858416",
+    "files_sha256": {
+      "packages/execution/src/bubblewrap.ts": "2bf1563071737107ea3600fef08ecad2e83e0974c9bb56a53fc4875f452a9d6f",
+      "packages/execution/src/command.ts": "322fd09db4ff22a171e2f218bdc868b8ee2084a79d781b852f7712d68ffd2770",
+      "packages/execution/src/types.ts": "90870247f63d21cb21d5cf5e7325f11a225fad44e2448414a2f56f726d364c48",
+      "packages/execution/src/posix.ts": "9a699e2869d65d58256bc333f128ffd2fbc2d6d326104635a23c489828597e49"
+    }
+  },
+  "provider-precondition": {
+    "check": "provider requires reviewed provenance",
+    "verdict": "PASS",
+    "reason": "bubblewrap requires operator-verified patched binary provenance and SHA-256"
+  },
+  "design_sha256": "c541cf7fd077ac308df0659d440fabaa6aa932f753b32911d154ed04548221bd",
+  "provider-positive": {
+    "probe": "pinned Cognate provider with documented temporary provenance fixture and allowed I/O",
+    "cognate_revision": "7eeac555faa9b13a88f7f44008c3af26c1858416",
+    "binary_sha256": "44f8437bfc9a54233d765590038b497fb7a3726e797b611da29e2bc8f4d6cee1",
+    "exit_code": 0,
+    "expected_marker_observed": true,
+    "stdout": "SEA-FORGE-REVIEWED-FIXTURE",
+    "stderr": "",
+    "runtime_result_fields": [
+      "exitCode",
+      "stderr",
+      "stdout",
+      "timedOut"
+    ],
+    "status": "PASS"
+  },
+  "provider-release-comparison": {
+    "tag": "cognate-execution-v0.12.0",
+    "commit": "1cf7b5f0aeb490ef1b7d1ab8d170737c075b2690",
+    "source_files": {
+      "packages/execution/src/bubblewrap.ts": {
+        "sha256": "2bf1563071737107ea3600fef08ecad2e83e0974c9bb56a53fc4875f452a9d6f",
+        "identical_to_tested_source": true
+      },
+      "packages/execution/src/command.ts": {
+        "sha256": "322fd09db4ff22a171e2f218bdc868b8ee2084a79d781b852f7712d68ffd2770",
+        "identical_to_tested_source": true
+      },
+      "packages/execution/src/types.ts": {
+        "sha256": "90870247f63d21cb21d5cf5e7325f11a225fad44e2448414a2f56f726d364c48",
+        "identical_to_tested_source": true
+      },
+      "packages/execution/src/posix.ts": {
+        "sha256": "9a699e2869d65d58256bc333f128ffd2fbc2d6d326104635a23c489828597e49",
+        "identical_to_tested_source": true
+      }
+    },
+    "all_executed_provider_source_files_identical": true
+  }
+}
