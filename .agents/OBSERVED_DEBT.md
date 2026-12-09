@@ -1452,3 +1452,42 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
 - Observed: 2026-12-05.
 - Details and close condition: `.agents/DEBT.md` REL-01. The owner asked for the full entry to live there.
 - Impact: releases stay below 1.0 (`bump-minor-pre-major`, PR #179) until the public surfaces have a deprecation rule.
+
+### J-CAP-suspend: resume-while-draining asserts a race it does not await
+- Date: 2026-12-08
+- Location: `test/J-CAP-suspend.test.ts:113` (resume while a graceful stop is still draining)
+- Debt: the test suspends 100 ms into a 300 ms in-flight MCP call and then asserts `respawned` immediately. Under CI
+  scheduling the in-flight call has not necessarily reached the server when the suspend commits, so the drain produces no
+  terminal record and `resume` legitimately returns `respawned: []`. It fails intermittently (observed on Workbench #51
+  at commit 9dd76d6 and again on #52 at 0c192aa) and passed on every local run and on re-run. The test name states the
+  behaviour it wants (resume waits for the terminal record), so a retry around the assertion would hide a real
+  regression; the fixture needs a deterministic "the call is in flight" signal before the suspend.
+- Evidence: `J-CAP-suspend.test.ts:113` annotation diff on `"respawned"`; 34 pass locally for J-CAP-suspend + J-CAP-mcp;
+  passes 7/7 twice standalone.
+- Confidence: high
+- Closure: add a deterministic in-flight signal to the stub before suspending (or have `installAndStart` return one), then
+  assert without retry. `test/J-CAP-suspend.test.ts` and the mcp stub helper. Size S.
+
+### SLP-CW-1: `plans` keys authoritative state on a payload field, and agent runs may establish its events
+- Date: 2026-12-08
+- Location: `cognate-workbench/src/projections/plans.ts:40,50` (key = `${event.tenant}/${payload.sessionId}`); the grant is `ESTABLISHING_PRODUCERS["plan.*"] = ["agent.coding"]` in `src/server.ts:484` area
+- Debt: The owner authorized `agent.coding` to establish the four enumerated `plan.*` types *scoped to the agent's authorized planning context*. The grant is implemented; the scoping is not. The projection derives its row key from `payload.sessionId`, which the emitter chooses, so a coding run that emitted a plan event naming a different session would write that session's plan row. That is the one place left where authority-critical state is keyed on a payload field rather than on a runtime-established fact (`event.scopeId` exists for exactly this, and nothing else in the SLP work trusts a payload).
+- Evidence: `plans.ts:40` and `:50` both build the key from `payload.sessionId`; `src/agents/agentCoding.ts:580,587,773,785,791` emit with the run's own `sessionId`, so the legitimate path is correct. Exploiting it needs *agent code* to choose a foreign session — the model cannot, because no tool exposes an emit with a caller-supplied `sessionId`. So it is a violated invariant with no current attacker path, not a live exploit.
+- Confidence: high (code read, both lines).
+- Closure: bind the run to its session at start (`scopeId` = session id, the runtime's existing notion of a run's scope) and key authoritative plan events on `event.scopeId`, keeping `payload.sessionId` only as the legacy fallback so history stays readable. Needs a decision on whether `scopeId` becomes the session binding for session runs. Files: `src/projections/plans.ts`, the session run-start path, `test/slp-authority.test.ts`. Size M.
+
+### J-CAP-t3-review-r4 handshake assertion is timing-flaky in CI
+- Date: 2026-12-08
+- Location: `cognate-workbench/test/J-CAP-t3-review-r4.test.ts:175` — `expect(client.invoke("capability.mcp.start", …)).rejects.toThrow(/handshake/)`
+- Debt: The assertion depends on a handshake failing before `graceMs`/`killMs` (both 400 ms in the test) elapse. In CI shard 2 it resolved instead of rejecting, failing the shard on a branch that does not touch MCP: `mcpManage.ts:326-335` only rejects after `McpClient.connect` throws. A test that can pass by winning a 400 ms race will keep failing unrelated PRs, and the usual response (rerun) hides real regressions in the same shard.
+- Evidence: failed on Workbench #54 (`verify` run 48169833712, `Expected promise that rejects` / `Received promise that resolved`). Same test passes **38/38 three times locally** on the failing branch, and the branch touches no MCP file. Rerun of the failed job was the only remedy available.
+- Confidence: high (log line plus three local runs).
+- Closure: make the junk server's handshake failure deterministic (an unresponsive stub with a shorter, injected timeout) instead of racing the supervisor's grace/kill budget. Test-only change; files: `test/J-CAP-t3-review-r4.test.ts` and whatever fixture provides the junk server. Size S.
+
+### SLP-CW-2: nothing records which world produced a piece of evidence
+- Date: 2026-12-08
+- Location: `cognate-workbench/src/projections/sessionHarnessBindings.ts:44` (`posture` read from `payload.posture`); the settlement path `src/settlement/realitytrace.ts:105` + `orchestrator.ts:138` run a verifier under a containment config and derive evidence, but no evidence row records that world's determination
+- Debt: Settlement condition 6 — evidence produced during uncontained execution must not acquire trusted status by being replayed or rebuilt under containment — has no implementation. The fact that would close it (the producing world's containment determination) is not written anywhere: the harness binding takes `posture` from the emitter's payload, and the settlement path knows the containment config at verification time but stamps nothing on the result. So a rebuild under containment stamps the record with the wrong world, which is precisely the laundering path.
+- Evidence: `sessionHarnessBindings.ts:44` takes the value from the payload; `grep` for `posture` across `src/projections/` finds no other site and there is no evidence-side equivalent.
+- Confidence: high for "not implemented"; medium for the exact closure shape.
+- Closure: stamp the producing world's determination on the record at production (the runtime's `standing`/metadata mechanism already does this for authority — evidence needs the equivalent), and have consumers read that stamped fact rather than re-deriving it at fold. This is the same *pattern* as SLP-CW-1: a fact that must be runtime-established rather than payload-supplied, which is why the two should be decided together. Size M.
