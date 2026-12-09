@@ -1,16 +1,18 @@
 # Current status
 
-**Status revision:** 489
+**Status revision:** 490
 
-**Stage:** SLP: 0.13.0 recovery verified; 0.14.0 released; Workbench vertical implemented
+**Stage:** CGE #203: evidence-chain contracts and cross-language golden digest vectors frozen (SEA-Forge half)
 
-**Summary:** Cognate 0.13.0 is published and its integrity verified independently of the green run: npm latest is 0.13.0, all 46 component tags and every package gitHead resolve to 9fd7377d, and the GitHub release was corrected to that commit with notes rewritten to describe what actually shipped. The recovery's root cause is now loud at its source. Cognate 0.14.0 was merged and is publishing the two review-driven fixes. On the Workbench the first vertical is implemented against the settled authority semantics: the runtime is created with eventAuthority enforce, the action policy grants establishment per event type rather than inheriting the app default, the session-task-bindings projection refuses any standing that is not decision or enforcement and counts refusals instead of dropping them, and admission refuses to start when the runtime reports it is not enforcing.
+**Summary:** Ticket #203, the prefactor of #201, freezes SEA-Forge's two identity-table records additively under ADR-018 with no behaviour change. A new module crates/sea-forge-authority/src/evidence_chain.rs holds versioned shapes for the admission binding (cge.admission-binding.v1) and the criterion decision (cge.criterion-decision.v1), with every required identity-table link present and distinguishable from the optional ones (plain field vs Option), each digest carrying the authenticated record source it was computed from, and the measured material named by identity plus digest. Both shapes are hashed with the one canonical encoding sea-forge-core::canonical (jcs-nfc-v1, reused, not reinvented). The cross-language contract lives at contracts/convergent-governed-execution/: two golden vector files (input -> canonical_utf8 -> sha256) and the paired measured-material revisions file, produced by an independent encoder so the Rust tests and the TypeScript side must reproduce the same bytes. Contract tests prove the fail-closed rejected cases with no product path enabled: missing required link, stale link, unqualified link, mismatched link, malformed input, unsupported version, a claimed digest without its authenticated source, and an accepted decision with no matching showing; a fixture shows the edited later revision failing to match the earlier revision's acceptance.
 
 **Verified:**
 
-- 0.13.0: npm latest confirmed, 46 component tags and package gitHead all at 9fd7377d, release target corrected from 8b00d6d3, notes rewritten
-- 0.14.0 merged as 350a5016 and publishing #108 (standing read from the runtime record) and #109 (paired assignment event carries its standing)
-- Workbench: sessionTaskBindings projection refuses undefined, claim and legacy standing; ESTABLISHING_EVENT_TYPES is a per-type grant; admission refuses a runtime that is not enforcing
+- cargo test -p sea-forge-authority --test convergent_evidence_chain --locked: 17 passed, 0 failed (2 golden cross-language vectors, 13 rejected cases, 2 measured-material cases)
+- cargo test -p sea-forge-authority -p sea-forge-settlement --locked: every suite passes, including the new convergent_evidence_chain; no existing test changed
+- cargo clippy -p sea-forge-authority --all-targets --locked -- -D warnings: clean
+- cargo fmt --all: no change
+- the golden vectors reproduce byte-for-byte from an independently generated fixture under contracts/convergent-governed-execution/
 
 **Limits:**
 
@@ -41,5 +43,8 @@
 - SLP: no projection refuses a claim yet, so a persisted claim can still establish state. The vertical proof through sessionTaskBindings is blocked on a Cognate release, not on design.
 - SLP settlement: no condition is satisfied and nothing is verified under effective containment.
 - The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
+- #203 freezes contracts only: the SEA-Forge evidence-chain shapes are not read by any product path and no writer is enabled.
+- #203 tests the Rust half of the cross-language vectors; the TypeScript/Cognate/Workbench/RealityTrace implementations must still reproduce the same contracts/convergent-governed-execution fixtures before any writer is enabled.
+- The measured-material digests are the design's paired-fixture bytes (rev-1 68fcb1b9..., rev-2-edited 15a230cb...); the product's canonical pinned material reference for that fixture is not yet recorded.
 
-**Next:** Pin the Workbench to 0.14.0 when the publish completes, run the vertical tests (establishment allowed, refused, undefined standing, replay and rebuild), then bring the remaining authority-critical projections under the same invariant and then the guards and containment admission.
+**Next:** Land the evidence-chain contracts with the other #201 tickets on the integration branch; the TypeScript/Cognate/Workbench/RealityTrace owner records (approved snapshot, containment showing, observation, disposition) remain unfrozen in this repo and are other-repo work. No ticket enables a writer yet.
