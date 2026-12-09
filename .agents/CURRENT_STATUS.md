@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 508
+**Status revision:** 509
 
-**Stage:** SLP: session identity, harness posture and producing world all derived from established facts (conditions 2 and 6 implemented)
+**Stage:** SLP: Cognate #118 merged (declared run scope); Workbench #56 in CI; 0.16.0 release PR unblocked
 
-**Summary:** Resolved all three findings through established facts rather than payload assertions: plans keys on the canonical session correlation (or a declared run scope), harness posture comes from the verified catalog via postureFor, and settlement evidence carries the producing world stamped at production with only a contained stamp qualifying. Cognate #118 adds an optional declared run scope defaulting to the kernel scope, so no existing caller moves.
+**Summary:** Resolved all three findings through established facts rather than payload assertions: plans keys on the canonical session correlation (or a declared run scope), harness posture comes from the verified catalog via postureFor, and settlement evidence carries the producing world stamped at production with only a contained stamp qualifying. Cognate #118 adds an optional declared run scope defaulting to the kernel scope, so no existing caller moves. Found and fixed a fail-open in my own posture derivation: an unrecognised permission mode defaulted to ask, under-reporting containment; it now establishes no posture. Cognate #118 merged; the 0.16.0 release PR arrived with four runs in action_required (the third time this gate has blocked a release) and is now unblocked.
 
 **Verified:**
 
@@ -41,6 +41,7 @@
 - slp-authority 40 pass: an agent naming another session writes to its own; no established session establishes nothing; an asserted posture cannot survive; unstamped and uncontained evidence never qualify; the production helper's stamp qualifies; one session across two worlds keeps each record's world
 - ten-suite sweep 66 pass / 0 fail after all three derivations
 - Cognate event-authority 15 pass: a declared scope is what the run's events carry, and the default is unchanged
+- slp-authority 41 pass after the fail-closed mode fix: an unverifiable or absent mode confers no posture
 
 **Limits:**
 
@@ -90,4 +91,4 @@
 - The declared-scope branch is exercised by fixture only until Cognate #118 is published and the Workbench pin moves.
 - Condition 6 is unit-verified, not yet exercised by a real settlement run under containment.
 
-**Next:** Merge Cognate #118 and Workbench #56, cut the release, bump the pin, then declare the scope where the Workbench starts session-scoped runs; then re-run the containment battery on the other contained worlds.
+**Next:** Merge Workbench #56 and the 0.16.0 release PR, bump the pin, declare the scope where the Workbench starts session-scoped runs, then re-run the containment battery on the other contained worlds.

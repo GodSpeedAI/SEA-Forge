@@ -883,3 +883,19 @@ All three projections bumped their version, so a stale checkpoint rebuilds rathe
 2. Condition 2's remaining half is then closed by the same change; condition 6 is implemented and unit-verified but not
    yet exercised by a real settlement run under containment.
 3. The battery should be re-run on the other contained worlds.
+
+## Slice 19: a fail-open I found in my own label, and the release train
+
+Reviewing the posture derivation after writing it, I found a defect of my own: an unrecognised permission mode defaulted
+it to `ask`. For a harness that supports approvals that reports `harness-bridged-approvals` for a binding that may have
+been `full` — the security label failing open, which is the one direction it must never fail. A mode the catalog entry
+does not offer now establishes **no posture at all**, the same rule the producing-world stamp applies to missing
+provenance. Test added for both the bogus-mode and absent-mode cases (41 pass).
+
+**Release mechanics, again worth recording.** The release PR (#119) arrived with its four workflows in `action_required` —
+the same bot-approval gate that held #185 in SEA-Forge and #103 in Cognate earlier — so it was BLOCKED with *no checks*
+rather than failing ones. Approving the runs is the whole fix. This has now happened three times in this programme; it is
+worth a note in the runbook rather than re-diagnosing it each time.
+
+**Merged:** Cognate **#118** (`7a4151f4`, declared run scope). **Open:** Workbench **#56** (the three derivations),
+Cognate **#119** (release 0.16.0, runs approved).
