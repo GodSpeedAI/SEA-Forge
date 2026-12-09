@@ -121,6 +121,23 @@ const FIELD_MAX: usize = 256;
 const SETTLEMENT_ENVELOPE_AFFIX_BYTES: usize = "env-settlement_packet-".len() + 1 + 12;
 pub const MAX_OPERATION_ID_BYTES: usize = FIELD_MAX - SETTLEMENT_ENVELOPE_AFFIX_BYTES;
 
+/// Deny reason: an admission binding that does not satisfy the frozen evidence-chain contract, or whose
+/// claimed criterion digest does not name the criterion reference it was computed from.
+pub const ADMISSION_BINDING_INVALID: &str = "admission_binding_invalid";
+/// Deny reason: the binding's authenticated principal is not the caller the identity gate resolved.
+pub const ADMISSION_BINDING_PRINCIPAL_MISMATCH: &str = "admission_binding_principal_mismatch";
+/// Deny reason: the binding's approval reference is unknown, or is not an approved approval.
+pub const ADMISSION_BINDING_UNAPPROVED: &str = "admission_binding_unapproved";
+/// Deny reason: the binding's approval reference resolves to an approved approval, but that approval
+/// was granted for a different operation, subject, world or requester than the binding's operation.
+/// An approval for one operation never authorises another.
+pub const ADMISSION_BINDING_SCOPE_MISMATCH: &str = "admission_binding_scope_mismatch";
+/// Settlement refusal: the criterion digest presented for this attempt is not the one bound at allow.
+pub const CRITERION_DIGEST_MISMATCH: &str = "criterion_digest_mismatch";
+/// Deny reason: this admission relies on evidence that later lost its qualification (#223, Q44/Q48).
+/// The reason names the loss.
+pub const RELIANCE_DISQUALIFIED: &str = "reliance_disqualified";
+
 /// Why a request was refused before any decision existed. Never an allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CepAuthorityError {
@@ -141,6 +158,9 @@ pub enum CepAuthorityError {
     Transition(String),
     /// The request's `claims` are not a bounded, flat map of plain keys to strings or numbers.
     Claims(String),
+    /// A loss of qualification was refused: malformed input, or the caller has no authority for the
+    /// `qualification_loss` surface (#223).
+    Qualification(String),
     Internal(String),
     /// A settlement receipt was refused. Carries only a code with a fixed public message.
     Receipt(ReceiptRefusal),
@@ -199,6 +219,7 @@ impl fmt::Display for CepAuthorityError {
             Self::SettlementPending(m) => write!(f, "settlement pending: {m}"),
             Self::Transition(m) => write!(f, "world transition refused: {m}"),
             Self::Claims(m) => write!(f, "malformed authority request: claims {m}"),
+            Self::Qualification(m) => write!(f, "qualification loss refused: {m}"),
             Self::Internal(m) => write!(f, "{m}"),
             Self::Receipt(r) => f.write_str(r.message()),
         }
@@ -225,6 +246,7 @@ impl CepAuthorityError {
             Self::Evidence(_) => "cep_evidence_refused",
             Self::SettlementPending(_) => "cep_settlement_pending",
             Self::Transition(_) => "cep_transition_refused",
+            Self::Qualification(_) => "cep_qualification_refused",
             Self::Internal(_) => "cep_authority_internal",
             Self::Receipt(r) => r.code(),
         }
@@ -274,6 +296,10 @@ pub struct ParsedRequest {
     /// The frozen contract this operation names (`{id, scope?, sha256}`), as sent. Checked by `bind_contract`,
     /// never trusted: a malformed value is a deny, not a parse error.
     pub contract_ref: Option<Value>,
+    /// The admission binding this request carries (`cge.admission-binding.v1`), as sent. Validated by
+    /// `bind_criterion`, never trusted blind: it is recorded with the allow, exposed by the envelope and
+    /// re-read at settlement.
+    pub admission_binding: Option<Value>,
     /// The scope the operation runs in (`owner`, `global`, `client:<id>`): stated, else the contract's, else owner.
     pub scope: sea_forge_core::contract::Scope,
     /// What kind of improvement operation this is (a row of the decision-class policy). Defaults to the operation name.
@@ -699,6 +725,11 @@ pub fn parse_request(
         None | Some(Value::Null) => None,
         Some(v) => Some(v.clone()),
     };
+    // Kept raw so a malformed binding is a deny with its own reason, not a parse error that appends nothing.
+    let admission_binding = match envelope.pointer(&format!("{ns}/admission_binding")) {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.clone()),
+    };
     let scope = parse_scope(envelope, ns, contract_ref.as_ref())?;
     let operation_name =
         text(envelope, &format!("{ns}/operation_name"), "operation_name")?.to_string();
@@ -800,6 +831,7 @@ pub fn parse_request(
         transition,
         claims: parse_claims(envelope, ns)?,
         contract_ref,
+        admission_binding,
     })
 }
 
@@ -1037,6 +1069,10 @@ fn request_action(request: &ParsedRequest) -> AuthorityAction {
     if let Some(c) = &request.contract_ref {
         // Recorded with the decision so settlement can resolve the same contract again.
         parameters["contract_ref"] = c.clone();
+    }
+    if let Some(binding) = &request.admission_binding {
+        // Recorded with the allow so the envelope exposes the binding and settlement re-reads its digest.
+        parameters["admission_binding"] = binding.clone();
     }
     if request.is_improvement() {
         // The triage inputs, so the ledger alone shows which class table row and scope applied.
@@ -1429,6 +1465,140 @@ impl CepAuthorityService<'_> {
         }
     }
 
+    /// An operation that carries an admission binding is on the evidence-eligible path. The binding is
+    /// validated against the frozen contract, the authenticated caller and a real, approved approval
+    /// *before* the allow stands; then its criterion digest is bound beside the contract and world
+    /// bindings, and the allow carries `criterion-binding:<sha256>`. A missing link, a mismatched claimed
+    /// digest, an unapproved reference or a principal that is not the caller denies the operation with a
+    /// distinct reason, and nothing but that refusal is written.
+    fn bind_criterion(
+        &self,
+        request: &ParsedRequest,
+        caller: &Actor,
+        entries: &[LedgerEntry],
+        decision: &mut AuthorityDecision,
+    ) {
+        let Some(raw) = &request.admission_binding else {
+            return;
+        };
+        if decision.verdict == Verdict::Deny {
+            // Another check already refused this operation; its refusal stands.
+            return;
+        }
+        let binding: crate::evidence_chain::AdmissionBinding =
+            match serde_json::from_value(raw.clone()) {
+                Ok(binding) => binding,
+                Err(e) => {
+                    return deny(
+                        decision,
+                        ADMISSION_BINDING_INVALID,
+                        format!("{ADMISSION_BINDING_INVALID}: {e}"),
+                    )
+                }
+            };
+        if let Err(e) = crate::evidence_chain::validate_admission_binding(&binding) {
+            return deny(
+                decision,
+                ADMISSION_BINDING_INVALID,
+                format!("{ADMISSION_BINDING_INVALID}: {e}"),
+            );
+        }
+        if binding.principal != caller.actor_id {
+            return deny(
+                decision,
+                ADMISSION_BINDING_PRINCIPAL_MISMATCH,
+                format!(
+                    "{ADMISSION_BINDING_PRINCIPAL_MISMATCH}: the binding principal {} is not the authenticated caller {}",
+                    binding.principal, caller.actor_id
+                ),
+            );
+        }
+        match self.standing_in(
+            entries,
+            &binding.approval_ref,
+            sea_forge_core::timefmt::now(),
+        ) {
+            Some(standing) if standing.state == ApprovalState::Approved => {
+                // An approved escalation for one operation, subject, world or requester must not
+                // license a binding submitted for another. The approval is resolved to its recorded
+                // scope here, before it is accepted, so a request that supplies the approval only
+                // inside the binding does not skip the requester/world/operation checks the outer
+                // approval path applies.
+                let same = standing.world_ref == request.world_ref
+                    && standing.kind == request.kind.resource_type()
+                    && standing.operation_name == request.operation_name
+                    && standing.resource_id == request.resource_id
+                    && standing.subject_actor_ref == request.subject_actor_ref
+                    && standing.execution_profile_digest.as_deref()
+                        == request
+                            .claims
+                            .as_ref()
+                            .and_then(|claims| claims.get("execution_profile_digest"))
+                            .and_then(Value::as_str)
+                    && standing.requester == caller.actor_id;
+                if !same {
+                    return deny(
+                        decision,
+                        ADMISSION_BINDING_SCOPE_MISMATCH,
+                        format!(
+                            "{ADMISSION_BINDING_SCOPE_MISMATCH}: {} was granted for a different operation, subject, world or requester",
+                            binding.approval_ref
+                        ),
+                    );
+                }
+            }
+            Some(standing) => {
+                return deny(
+                    decision,
+                    ADMISSION_BINDING_UNAPPROVED,
+                    format!(
+                        "{ADMISSION_BINDING_UNAPPROVED}: {} is {}, not approved",
+                        binding.approval_ref,
+                        standing.state.as_str()
+                    ),
+                )
+            }
+            None => {
+                return deny(
+                    decision,
+                    ADMISSION_BINDING_UNAPPROVED,
+                    format!(
+                        "{ADMISSION_BINDING_UNAPPROVED}: {} is not a known approval",
+                        binding.approval_ref
+                    ),
+                )
+            }
+        }
+        // #223, Q44/Q48: resolve the CURRENT qualification of every prior evidence reference this
+        // admission relies on. A loss of qualification recorded through the authority path refuses
+        // the reliance, naming the loss — whatever the policy verdict, so an approval can never
+        // license reliance on stale, missing or invalid evidence.
+        let facts = crate::qualification::qualification_losses_in(entries);
+        for reference in &binding.relies_on {
+            if let crate::qualification::Qualification::Disqualified(fact) =
+                crate::qualification::resolve_qualification(&facts, reference)
+            {
+                return deny(
+                    decision,
+                    RELIANCE_DISQUALIFIED,
+                    format!(
+                        "{RELIANCE_DISQUALIFIED}: reliance on {} is refused ({}): {} [loss {}]",
+                        crate::qualification::evidence_label(reference),
+                        fact.loss.state.as_str(),
+                        fact.loss.reason,
+                        fact.loss_ref
+                    ),
+                );
+            }
+        }
+        if decision.verdict == Verdict::Allow {
+            let reference = format!("criterion-binding:{}", binding.criterion_digest.sha256);
+            if !decision.policy_refs.contains(&reference) {
+                decision.policy_refs.push(reference);
+            }
+        }
+    }
+
     /// An operation that names a contract is allowed only if SEA-Forge itself resolves it: under the contracts
     /// root, owned by the contracts account, hashing to the claimed digest. Any failure denies it
     /// (`contract_unbound`), whatever policy said, and an allow carries `contract:<sha256>`.
@@ -1538,6 +1708,46 @@ impl CepAuthorityService<'_> {
                 }
             }
         }
+    }
+
+    /// Record one loss of qualification through the authority path (#223, Q44/Q48), linked to the
+    /// affected evidence. Policy must allow the `qualification_loss` surface for the caller; a
+    /// refusal writes nothing. The fact is appended idempotently: a duplicate delivery commits one
+    /// record. Returns the committed fact, which names the loss.
+    pub fn record_qualification_loss(
+        &self,
+        caller: &Actor,
+        evidence: crate::evidence_chain::RecordRef,
+        state: crate::qualification::LossState,
+        reason: &str,
+    ) -> Result<crate::qualification::QualificationFact, CepAuthorityError> {
+        let loss = crate::qualification::QualificationLoss::new(evidence, state, reason);
+        loss.validate()
+            .map_err(|e| CepAuthorityError::Qualification(format!("invalid loss: {e}")))?;
+        let decision = evaluate_gate(
+            self.engine,
+            self.bundle,
+            self.root,
+            "qualification_loss",
+            json!({
+                "evidence": loss.evidence,
+                "state": loss.state.as_str(),
+            }),
+            &loss.evidence.identity,
+            caller,
+        )?;
+        if decision.verdict != Verdict::Allow {
+            return Err(CepAuthorityError::Qualification(format!(
+                "the caller {} has no authority to record a loss of qualification: {}",
+                caller.actor_id, decision.reason
+            )));
+        }
+        let committed =
+            crate::qualification::record_qualification_loss(self.root, &caller.actor_id, &loss)?;
+        Ok(crate::qualification::QualificationFact {
+            loss,
+            loss_ref: committed.entry_ulid().to_string(),
+        })
     }
 
     fn evaluate(
@@ -1817,6 +2027,12 @@ impl CepAuthorityService<'_> {
         }
         let mut decision = self.evaluate(&request, caller)?;
         self.bind_contract(&request, &mut decision);
+        // Bind the approved criterion before any other allow path can run, so a bad binding denies the
+        // operation and is never overridden (an approval branch only acts on an escalation or floor allow).
+        {
+            let entries = ledger.read_entries()?;
+            self.bind_criterion(&request, caller, &entries, &mut decision);
+        }
         let mut note = ApprovalNote::default();
         {
             let entries = ledger.read_entries()?;
@@ -1914,6 +2130,11 @@ impl CepAuthorityService<'_> {
                 decision.policy_refs.push(format!("approval:{approval_id}"));
                 self.bind_contract(&request, &mut decision);
                 self.bind_criteria(&mut decision);
+                // The approved escalation turns the decision into an allow; re-bind the criterion now
+                // that the verdict is Allow, so an evidence-eligible operation approved this way also
+                // records `criterion-binding:<sha256>` in the decision's policy references (SPEC #201
+                // §7.2.2). The binding was already validated above; this only records it on the allow.
+                self.bind_criterion(&request, caller, &entries, &mut decision);
                 self.precheck_envelope(
                     envelope,
                     &request,
@@ -2584,6 +2805,9 @@ pub(crate) struct AllowedOperation {
     /// The `contract:<sha256>` bound at allow, and the `contract_ref` it was resolved from.
     pub(crate) contract_sha256: Option<String>,
     pub(crate) contract_ref: Option<Value>,
+    /// The approved criterion digest bound at allow (`criterion-binding:<sha256>`), when the operation was
+    /// admitted on the evidence-eligible path. Settlement refuses a different digest presented afterwards.
+    pub(crate) criterion_digest: Option<String>,
     pub(crate) decision_envelope_id: String,
     pub(crate) claims: Option<serde_json::Map<String, Value>>,
     /// A rollback's reverted operation and cause, as recorded with its allow (#170).
@@ -2638,6 +2862,10 @@ pub(crate) fn allowed_operation(
                 .find_map(|r| r.strip_prefix("contract:"))
                 .map(str::to_string),
             contract_ref: action.pointer("/parameters/contract_ref").cloned(),
+            criterion_digest: action
+                .pointer("/parameters/admission_binding/criterion_digest/sha256")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             rollback: action
                 .pointer("/parameters/reverts")
                 .and_then(Value::as_str)
@@ -3045,6 +3273,23 @@ impl CepAuthorityService<'_> {
                         .is_none_or(|c| e.subject_refs.iter().any(|s| s == c))
             })
             .collect();
+        // The criterion digest bound at allow must be the one this attempt's evidence presents: a digest
+        // that changed after the allow is refused, never judged against a different criterion.
+        if let Some(bound_criterion) = &allowed.criterion_digest {
+            for entry in &packets {
+                if let Some(claimed) = entry
+                    .payload
+                    .pointer("/extensions/godspeed.evidence_packet/criterion_digest")
+                    .and_then(Value::as_str)
+                {
+                    if claimed != bound_criterion {
+                        return Err(CepAuthorityError::Evidence(format!(
+                            "{CRITERION_DIGEST_MISMATCH}: evidence for {operation_id} carries criterion digest {claimed}, but the allow bound {bound_criterion}"
+                        )));
+                    }
+                }
+            }
+        }
         // A contract's claims are the questions, so a report with no evidence at all is still judged
         // (every claim unevidenced) instead of refused.
         if packets.is_empty() && claims_decide.is_none() {
@@ -3931,6 +4176,34 @@ fn settlement_ledger(root: &Path) -> Result<LedgerStream, CepAuthorityError> {
         LEDGER_ID,
         "sea-forge-cep-authority",
     )?)
+}
+
+/// The admission binding a committed ALLOW recorded for `operation_id`, when the operation is on the
+/// evidence-eligible path (#210). Settlement-side criterion evaluation (#212) is judged against exactly
+/// this binding — never against one a caller presents after the allow — so the server reads it here and
+/// passes it to the settlement crate. A read-only lookup over the recorded decision: `None` when the
+/// operation was never allowed, or was allowed without a binding.
+pub fn admitted_binding(
+    root: &Path,
+    operation_id: &str,
+) -> Result<Option<crate::evidence_chain::AdmissionBinding>, CepAuthorityError> {
+    let entries = settlement_ledger(root)?.read_entries()?;
+    Ok(entries.iter().find_map(|entry| {
+        let key = entry.idempotency_key.as_deref()?;
+        if entry.record_kind != "authority_decision"
+            || !(key.starts_with("cep:") || key.starts_with("cep-approval-use:"))
+            || operation_subject(entry) != Some(operation_id)
+        {
+            return None;
+        }
+        let decision: AuthorityDecision = serde_json::from_value(entry.payload.clone()).ok()?;
+        if decision.verdict != Verdict::Allow {
+            return None;
+        }
+        let action = serde_json::to_value(&decision.action_request.action).ok()?;
+        let raw = action.pointer("/parameters/admission_binding")?.clone();
+        serde_json::from_value(raw).ok()
+    }))
 }
 
 fn malformed_pending() -> CepAuthorityError {
@@ -5127,6 +5400,17 @@ fn decision_envelope(
             .map_err(|e| CepAuthorityError::Internal(format!("request envelope hash: {e}")))?),
     );
     ext.insert("identity_binding_hash".into(), json!(identity_binding_hash));
+    // An allow on the evidence-eligible path exposes the approved criterion binding it recorded, exactly
+    // as the request carried it. A denied or unrelated decision exposes none.
+    if decision.verdict == Verdict::Allow {
+        if let Some(binding) = decision
+            .action_request
+            .action
+            .pointer("/parameters/admission_binding")
+        {
+            ext.insert("criterion_binding".into(), binding.clone());
+        }
+    }
     if let Some(approval_id) = &note.approval_id {
         ext.insert("approval_id".into(), json!(approval_id));
         if let Some(expires) = &note.issued_expires_at {

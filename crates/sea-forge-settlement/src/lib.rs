@@ -3,8 +3,25 @@ use std::{fs::File, io::Read, path::Path};
 use sea_forge_core::{errors::ForgeError, ids, types::*, RECORD_VERSION};
 use sea_forge_sandbox::safe_existing;
 
+pub mod comparison;
+pub mod criterion;
 pub mod declaration;
 pub mod experiment_rules;
+
+pub use criterion::{
+    commit_criterion_decision, committed_criterion_decision, evaluate_criterion, settle_criterion,
+    CheckResult, CriterionEvaluationError, CriterionEvidenceChain, ProducerRef,
+    CRITERION_DECISION_KIND,
+};
+
+pub use comparison::{
+    account_comparisons, commit_comparison_settlement, evaluate_comparison,
+    freeze_experiment_declaration, settle_comparison, ComparisonAccounting,
+    ComparisonEvaluationError, ComparisonExclusion, ComparisonInputs, ComparisonOutcome,
+    ComparisonRequest, ComparisonSettlement, ExclusionReason, ExperimentDeclaration,
+    COMPARISON_SETTLEMENT_KIND, COMPARISON_SETTLEMENT_VERSION, EXPERIMENT_DECLARATION_KIND,
+    EXPERIMENT_DECLARATION_VERSION,
+};
 
 pub use declaration::{
     append_declaration, append_declaration_ledgered, append_declaration_ledgered_once,

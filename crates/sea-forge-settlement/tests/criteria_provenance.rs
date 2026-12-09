@@ -260,3 +260,60 @@ fn write_only_item_settles_without_fabricated_process_result() {
         event.basis
     );
 }
+
+// ── #223: a loss of qualification is an append-only authority fact beside the criterion ledger ──
+
+/// When evidence that supported a criterion decision later loses qualification, the loss is a fact
+/// in the same existing authority ledger the criterion decision is written to. It is append-only and
+/// idempotent: a duplicate delivery has the same effect as once, and the prior decision is untouched.
+#[test]
+fn a_loss_of_qualification_is_an_idempotent_fact_beside_the_criterion_ledger() {
+    use sea_forge_authority::evidence_chain::{LinkQualification, RecordRef};
+    use sea_forge_authority::qualification::{
+        read_qualification_losses, record_qualification_loss, LossState, QualificationLoss,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let observation = RecordRef {
+        owner: "realitytrace".into(),
+        kind: "observation".into(),
+        identity: "obs:1".into(),
+        revision: "rev-1".into(),
+        qualification: LinkQualification::Qualified,
+    };
+    let loss = QualificationLoss::new(
+        observation.clone(),
+        LossState::Stale,
+        "superseded by a later revision",
+    );
+    let first = record_qualification_loss(dir.path(), "authority", &loss).unwrap();
+    let again = record_qualification_loss(dir.path(), "authority", &loss).unwrap();
+    assert_eq!(first.entry_ulid(), again.entry_ulid());
+
+    let facts = read_qualification_losses(dir.path()).unwrap();
+    assert_eq!(
+        facts.len(),
+        1,
+        "one logical loss for one update delivered twice"
+    );
+    assert_eq!(facts[0].loss.evidence, observation);
+    assert_eq!(facts[0].loss.state, LossState::Stale);
+    assert_eq!(facts[0].loss.reason, "superseded by a later revision");
+
+    // The loss lives in the same authority ledger the criterion decision uses, as an extra record kind.
+    let entries = sea_forge_ledger::LedgerStream::open(
+        dir.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "test",
+    )
+    .unwrap()
+    .read_entries()
+    .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e.record_kind == sea_forge_authority::qualification::QUALIFICATION_LOSS_KIND)
+            .count(),
+        1
+    );
+}

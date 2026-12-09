@@ -40,8 +40,9 @@ use sea_forge_server::sfwp::readiness::{
     ReadinessGetParams, ReadinessItem, ReadinessView, SourceRecordRef,
 };
 use sea_forge_server::sfwp::run_views::{
-    AuthorityProjection, CriterionCheck, DeclarationRow, EvidenceRow, RecordPresence,
-    RunListResult, RunRecord, RunSummary, RunTermination, SettlementDetail, TraceRow,
+    AuthorityProjection, CriterionCheck, CriterionDecisionView, DeclarationRow, DigestProjection,
+    EvidenceRow, MeasuredMaterialProjection, RecordPresence, RecordRefProjection, RunListResult,
+    RunRecord, RunSummary, RunTermination, SettlementDetail, TraceRow,
 };
 use sea_forge_server::sfwp::thoth::{ClaimView, ThothAnswerView};
 use sea_forge_server::sfwp::{
@@ -105,6 +106,10 @@ pub fn generated_schemas() -> Vec<(String, String)> {
         schema!(AuthorityProjection, "AuthorityProjection"),
         schema!(CriterionCheck, "CriterionCheck"),
         schema!(SettlementDetail, "SettlementDetail"),
+        schema!(CriterionDecisionView, "CriterionDecisionView"),
+        schema!(RecordRefProjection, "RecordRefProjection"),
+        schema!(DigestProjection, "DigestProjection"),
+        schema!(MeasuredMaterialProjection, "MeasuredMaterialProjection"),
         schema!(DeclarationRow, "DeclarationRow"),
         schema!(EvidenceRow, "EvidenceRow"),
         schema!(TraceRow, "TraceRow"),

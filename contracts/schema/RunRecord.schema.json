@@ -35,6 +35,27 @@
         "null"
       ]
     },
+    "criterion_decision": {
+      "description": "The authoritative SEA-Forge criterion decision for this run's attempt\n(#216, `cge.criterion-decision.v1`). The read side both Workbench and\nHorizon consume. Absent when the run has no decision — a legacy record,\nor an attempt that never settled a criterion — which is distinctly *no\ndecision*, never a fabricated one. Execution, termination and settlement\nstay separate facts; this joins none of them.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CriterionDecisionView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "criterion_qualification": {
+      "description": "The **current** qualification of each evidence reference the criterion decision relies on\n(#223, Q44/Q48), resolved from the committed loss facts. `Some` when there is a decision and\nthe loss ledger was readable; `None` when there is no decision, or its standing cannot be\nresolved — distinct from \"all qualified\".",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/QualificationView"
+      }
+    },
     "declarations": {
       "type": "array",
       "default": [],
@@ -219,6 +240,82 @@
         "standing"
       ]
     },
+    "CriterionDecisionView": {
+      "description": "The authoritative SEA-Forge criterion decision (`cge.criterion-decision.v1`,\n#212) projected for the run view (convergent governed execution #216, Q39).\n\nThis is the READ side of the decision. It carries the decision's **scope**\n(the approved Task, contract and criterion revisions, the attempt and the\nmeasured material), the **qualifying observation** and the containment\n**showing** it was judged on, and the decision's own **outcome** with its\nreasons and exclusions. It projects the record SEA-Forge committed; it never\nre-evaluates the criterion, so it cannot become a second settlement engine.\n\nAn `accepted` decision carries a `matching_showing`; `failed`, `inconclusive`\nand `contradicted` decisions carry their own reasons and no showing. That is\nwhat makes an accepted, a failed and an unqualified outcome read differently.",
+      "type": "object",
+      "properties": {
+        "attempt_id": {
+          "type": "string"
+        },
+        "contract": {
+          "$ref": "#/$defs/RecordRefProjection"
+        },
+        "criterion": {
+          "$ref": "#/$defs/RecordRefProjection"
+        },
+        "decision_id": {
+          "type": "string"
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instrument_digest": {
+          "$ref": "#/$defs/DigestProjection"
+        },
+        "matching_showing": {
+          "description": "The execution-bound containment showing that qualified the measurement.\nPresent only on an `accepted` or `contradicted` decision.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordRefProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "measured_material": {
+          "$ref": "#/$defs/MeasuredMaterialProjection"
+        },
+        "observation": {
+          "$ref": "#/$defs/RecordRefProjection"
+        },
+        "operation_receipts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outcome": {
+          "description": "`accepted`, `contradicted`, `failed`, `inconclusive`, `refused`.",
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "task": {
+          "$ref": "#/$defs/RecordRefProjection"
+        }
+      },
+      "required": [
+        "decision_id",
+        "outcome",
+        "task",
+        "contract",
+        "criterion",
+        "attempt_id",
+        "measured_material",
+        "instrument_digest",
+        "observation",
+        "operation_receipts"
+      ]
+    },
     "CriterionStanding": {
       "description": "Whether the settlement record judged a declared criterion satisfied.",
       "oneOf": [
@@ -290,6 +387,36 @@
         "issued_at"
       ]
     },
+    "DigestProjection": {
+      "description": "A digest as the criterion decision recorded it, with the authenticated\nsource it was computed from. A digest without its source proves nothing, so\nthe source travels with it (the same rule the frozen contract enforces).",
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordRefProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "algorithm",
+        "encoding",
+        "sha256"
+      ]
+    },
     "EvidenceRow": {
       "description": "One row of the run's evidence journal.",
       "type": "object",
@@ -357,6 +484,77 @@
         }
       ]
     },
+    "MeasuredMaterialProjection": {
+      "description": "The measured material under test: the pinned identity and revision, and the\ndigest of exactly those bytes.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/DigestProjection"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "revision",
+        "digest"
+      ]
+    },
+    "QualificationLossView": {
+      "description": "The loss that disqualified one dependency, projected for the run view (#223, Q44/Q48). It names\nthe authority ledger entry that carries the loss, so inspection can follow it back.",
+      "type": "object",
+      "properties": {
+        "loss_ref": {
+          "description": "The authority ledger entry that carries the loss.",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`stale`, `missing` or `invalid`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "loss_ref",
+        "state",
+        "reason"
+      ]
+    },
+    "QualificationView": {
+      "description": "The **current** qualification of one evidence reference the run's criterion decision relies on,\nresolved from the committed loss facts (#223, Q44/Q48). A disqualified dependency links the loss\nthat caused it, so a stale or invalid dependency reads differently from a qualified one.",
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "description": "The evidence reference (owner, kind, identity, revision) this row reports on.",
+          "$ref": "#/$defs/RecordRefProjection"
+        },
+        "loss": {
+          "description": "The loss that disqualified it, when there is one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualificationLossView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qualified": {
+          "description": "Whether the evidence is currently qualified for a new decision.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "evidence",
+        "qualified"
+      ]
+    },
     "RecordPresence": {
       "description": "Whether a canonical run-record file was present on disk.",
       "type": "object",
@@ -381,6 +579,30 @@
       "required": [
         "record",
         "present"
+      ]
+    },
+    "RecordRefProjection": {
+      "description": "A reference to one immutable revision of another owner's material, projected\nfor the run view: owner namespace, material kind, stable identity, revision\n(design \"logical reference key\"). The qualification is dropped on the way\nout because only a qualified link ever reaches an accepted decision.",
+      "type": "object",
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "kind",
+        "identity",
+        "revision"
       ]
     },
     "RunTermination": {

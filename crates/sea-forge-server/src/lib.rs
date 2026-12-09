@@ -975,8 +975,16 @@ pub enum Request {
         require_hardened: bool,
     },
     /// Settle an operation from the evidence committed for it, against the criteria bound at decision time.
+    /// An optional `criterion_evidence` carries the qualified observation's evidence chain (#212) and an
+    /// optional `comparison_evidence` the frozen experiment declaration with its linked settled rounds
+    /// (#228); when present, SEA-Forge evaluates a criterion decision against the criterion admitted at
+    /// allow and/or the frozen comparison rule over the linked inputs.
     AuthoritySettle {
         operation_id: String,
+        #[serde(default)]
+        criterion_evidence: Option<serde_json::Value>,
+        #[serde(default)]
+        comparison_evidence: Option<serde_json::Value>,
         #[serde(default)]
         request_id: Option<String>,
         #[serde(default)]
@@ -997,6 +1005,21 @@ pub enum Request {
         discrimination_observation_id: String,
         #[serde(default)]
         verification_observation_ids: Vec<String>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Record a loss of qualification for evidence a governed decision later relies on (#223,
+    /// Q44/Q48). The fact is appended to the existing authority ledger, linked to the affected
+    /// evidence, and refuses future reliance on it at admission. `request_id` makes the append
+    /// replayable; a duplicate delivery commits the same record.
+    AuthorityQualificationLoss {
+        /// The affected evidence reference: `{owner, kind, identity, revision}`.
+        evidence: serde_json::Value,
+        /// `stale`, `missing` or `invalid`.
+        state: String,
+        reason: String,
         #[serde(default)]
         request_id: Option<String>,
         #[serde(default)]
@@ -2165,6 +2188,7 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::AuthoritySettle { request_id, .. }
         | Request::AuthoritySettleReceipt { request_id, .. }
         | Request::AuthorityClosure { request_id, .. }
+        | Request::AuthorityQualificationLoss { request_id, .. }
         | Request::Delegate { request_id, .. }
         | Request::CancelDelegation { request_id, .. }
         | Request::CaseCommit { request_id, .. }
@@ -2208,6 +2232,7 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::AuthoritySettle { .. }
             | Request::AuthoritySettleReceipt { .. }
             | Request::AuthorityClosure { .. }
+            | Request::AuthorityQualificationLoss { .. }
             | Request::Delegate { .. }
             | Request::CancelDelegation { .. }
             | Request::CaseCommit { .. }
@@ -3395,6 +3420,8 @@ pub async fn handle_request_as(
         }
         Request::AuthoritySettle {
             operation_id,
+            criterion_evidence,
+            comparison_evidence,
             request_id,
             require_hardened,
         } => {
@@ -3414,7 +3441,14 @@ pub async fn handle_request_as(
                         };
                         let root = state.root.clone();
                         tokio::task::spawn_blocking(move || {
-                            cep_authority::settle(&config, &root, &operation_id, &caller)
+                            cep_authority::settle(
+                                &config,
+                                &root,
+                                &operation_id,
+                                &caller,
+                                criterion_evidence.as_ref(),
+                                comparison_evidence.as_ref(),
+                            )
                         })
                         .await
                         .unwrap_or_else(|_| {
@@ -3528,6 +3562,60 @@ pub async fn handle_request_as(
                 }),
             };
             record_outcome(state, request_id.as_deref(), "authority.closure", &response);
+            response
+        }
+        Request::AuthorityQualificationLoss {
+            evidence,
+            state: loss_state,
+            reason,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "authority.qualification_loss");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::record_qualification_loss(
+                                &config,
+                                &root,
+                                &evidence,
+                                &loss_state,
+                                &reason,
+                                &caller,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|_| {
+                            serde_json::json!({
+                                "error": "qualification loss task failed",
+                                "error_class": "cep_authority_internal",
+                            })
+                        })
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "authority_qualification_loss requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "authority.qualification_loss",
+                &response,
+            );
             response
         }
         Request::AuthorityApprovals => {

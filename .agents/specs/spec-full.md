@@ -919,6 +919,139 @@ exposure and MAY reduce weight to zero. Only a separately trusted authority can
 issue a strong declaration. Settlement declarations are immutable source
 records; indexes and capability records are rebuildable projections.
 
+### 7.2.2 Admission binding and criterion binding at allow (new; convergent governed execution)
+
+The approved Task criterion is bound to operation authority before any governed effect, and the binding
+keeps its scope. This subsection is additive under ADR-018 and does not change existing records.
+
+An **admission binding** is the versioned record `cge.admission-binding.v1` (owned by SEA Forge; frozen
+with cross-language digest vectors in `contracts/convergent-governed-execution/`). Its required links are:
+`version`, `workspace`, `task` and `criterion` references, `approval_ref`, `criterion_digest`,
+`instrument_digest`, `invocation_id`, `attempt_id`, `principal` and `governing_context`; the optional links
+are `verified_assignment` and `case_or_plan_item`. A reference names an owner, a kind, a stable identity and
+an immutable revision. A digest is `sha256` over the canonical bytes (`jcs-nfc-v1`) of the record it names,
+and a claimed digest is meaningless without its authenticated source; a claimed digest with no source, or one
+whose source disagrees with the criterion reference, MUST be refused.
+
+When a Workbench authority request carries an admission binding, the operation is on the **evidence-eligible
+path** and SEA Forge MUST, before the allow stands:
+
+1. validate the binding against the frozen contract (every required link present and qualified, no
+   unsupported version, every claimed digest well-formed and sourced);
+2. verify that `principal` is the authenticated caller the identity gate resolved;
+3. resolve `approval_ref` to a committed, approved approval for the operation.
+
+A missing, mismatched or unapproved required binding, or a principal that is not the caller, MUST be refused
+with a distinct reason code before any governed effect, and MUST append nothing but that refusal. On an
+allow, SEA Forge records `criterion-binding:<sha256>` in the decision's policy references, beside the
+existing `settlement-criteria:` and `contract:` bindings, and the decision envelope exposes the binding. A
+binding for one Task or criterion is bound to the one operation that carried it and never authorises another.
+
+At settlement, the criterion digest presented for the attempt MUST equal the digest bound at allow; a digest
+that changed after the allow is refused with `criterion_digest_mismatch`. A replay of the same operation
+identifier returns the recorded decision unchanged (with its binding); a retry is a fresh attempt and
+authority record in the same approved revision.
+
+Operations that carry no admission binding behave exactly as before: the existing approval, no-criterion
+escalation and unrelated-caller behaviour are unchanged. Per ADR-016 the minimal settlement receipt's export
+allowlist and its first-call, final-only, gate-first rules are not extended; the criterion binding is not an
+exported receipt field.
+
+### 7.2.3 Criterion decision at settlement (new; convergent governed execution)
+
+When a settled, evidence-eligible operation's qualified observation is presented, SEA Forge owns the
+**criterion decision** `cge.criterion-decision.v1` (frozen with cross-language digest vectors in
+`contracts/convergent-governed-execution/`). Its evaluation lives in `sea-forge-settlement`; the server
+passes it the admission binding recorded with the allow (§7.2.2) and the observation's evidence chain, so
+the existing dependency direction `settlement → authority → core` is preserved. The decision is a
+**separate** record in the existing settlement ledger: the minimal settlement receipt (§7.2.1, ADR-016) is
+unchanged.
+
+A criterion decision is **accepted** only from a fully linked observation: the exact admitted invocation
+and attempt, criterion and instrument digests that equal the ones bound at allow, a pinned measured-material
+revision, a producer with standing distinct from the acting principal, a matching execution-bound containment
+showing and a recorded verifier, together with a completed check that agrees. The decision links the
+applicable operation receipts and the qualifying observation.
+
+Every broken link is fail-closed: a missing containment showing, stale evidence, a mismatched instrument,
+an unsupported producer, a missing verifier or an attempt mismatch yields an unsettled decision with a
+**distinct reason** and no accepted decision; the diagnostic record is preserved. A completed check that
+disagrees is a qualified `contradicted`; an execution that failed is `failed`; a check that cannot complete
+is `inconclusive`. Exit zero alone, a completed status alone, or a partial attestation settles nothing. The
+decision is idempotent per attempt, so a restart or a duplicate delivery preserves one logical decision, and
+a conflicting re-evaluation of the same attempt is refused. An operation that carries no admission binding
+is not evidence-eligible: settlement writes no criterion decision, and the operation remains inspectable.
+
+The governing specification update is normative for the settlement-side decision; the allow-side binding
+remains §7.2.2.
+
+### 7.2.4 Experiment comparison settlement and per-comparison accounting (new; convergent governed execution)
+
+An **experiment** is a Task whose frozen contract declares a comparison. Its **experiment declaration**
+`cge.experiment-declaration.v1` is owned by SEA Forge and carries: the version, the comparison, Task and
+contract references, the pinned `baseline` and `intervention`, the `scoring_command`, the `repeats`, the
+`allocation` rule, the `eligibility` rule, the fixed `rule` and its parameters, the `observable_property`,
+the `comparison_conditions`, the `budget`, and the declared `independent_unit`. The declaration is frozen
+with the existing canonical-digest (`jcs-nfc-v1`) and idempotent, append-once ledger checks: an invalid
+rule, threshold, bound, missing link or empty field MUST be refused, not defaulted; re-freezing identical
+content is idempotent; and a substitution at the same revision MUST be refused. A substitution is a **new
+approved revision** (a new declaration key). The six fixed rules of §7.2.1's experiment set live in
+`sea-forge-settlement` and this path never reimplements one.
+
+When the rounds of a comparison are settled, the server passes SEA Forge the frozen declaration, its
+pinned `declaration_digest`, the `criterion_digest` bound at allow (§7.2.2), the linked rule inputs, the
+recorded exclusions and the lineage. SEA Forge:
+
+1. validates the declaration and refuses a presented declaration that does not hash to its pinned
+   `declaration_digest` (`declaration_digest_mismatch`);
+2. refuses a `criterion_digest` that is not the one bound at allow (`criterion_digest_mismatch`);
+3. evaluates the frozen rule **once** over the linked inputs and records its decision, deterministic
+   basis and report-only metrics; the report-only metrics never change the decision;
+4. emits one authoritative **comparison settlement** `cge.comparison-settlement.v1` in the existing
+   settlement ledger, recording the comparison lineage, every exclusion with its reason (`refused`,
+   `failed`, `incomplete`, `inconclusive`, `missing_pair`, `budget_exhausted`, `ineligible`) and the
+   unresolved conditions.
+
+A missing pair, a refused round and a budget interruption affect the comparison exactly as the frozen
+rule says and are recorded with their reason. The settlement is keyed per comparison identity, not per
+attempt: each eligible comparison yields **exactly one** settlement (the one accounting entry) with its
+outcome, retries stay within their original comparison, and late evidence or a duplicate delivery cannot
+produce a second settlement. An independent unit is recorded once per comparison; a repeated execution of
+one opportunity is not a separate unit. Per Q37, only eligible comparisons enter the denominator, counted
+once, and only a `supported` outcome enters the numerator; the outcome breakdown and the independent
+units are reported with the rate. The comparison settlement is a separate record; the minimal settlement
+receipt (§7.2.1, ADR-016) is unchanged, and the governing specification update is normative for it.
+
+### 7.2.5 Capability improvement from settled varied comparisons (new; convergent governed execution)
+
+Only `sea-forge-capability` records capability improvement, and only from settled experiment Tasks under
+declared meaningful variation. From a campaign's comparison settlements it produces the recorded
+`cge.capability-improvement.v1`, additive under ADR-018. The accounting is Q37's: each **eligible**
+comparison enters the denominator counted exactly once, including the refused, failed, incomplete and
+inconclusive ones; only a qualifying supportive settlement enters the numerator, at most once per
+comparison. A retry is the same comparison identity and a repeated execution of one opportunity is not a
+separate independent unit, so neither adds coverage or a unit.
+
+Promotion requires **both** Q30 conditions: at least three supporting settlements from **separate
+declared independent units**, each unit contributing at most one, and an observed rate of supporting
+settlements over eligible comparisons of at least `0.70`. An exclusion leaves the denominator only with a
+recorded reason under the frozen eligibility rules; an ineligible comparison with no recorded reason MUST
+NOT be silently dropped — it stays in the denominator and blocks promotion. The record MUST quote its
+contributing settlement references and the frozen rule, and publish the numerator, denominator, outcome
+breakdown and uncertainty, so an operator can trace each contributing settlement.
+
+Uncertainty names the declared independent sampling unit and adds **no** promotion gate. A binomial
+interval MUST appear only for comparisons justified as independent with a common rate; when the declared
+units depend on shared tasks or conditions the whole groups are preserved and the number of independent
+groups is reported, with no interval; and a sample that cannot support an interval MUST show the observed
+counts and the limitation explicitly.
+
+A linked loss of qualification (#223, §7.2.3) removes the affected comparison, so current standing is
+recomputed from the remaining evidence; the assessment is a pure function of its inputs, so history is not
+rewritten and a rebuild is byte-identical modulo `rebuilt_at`. Producer authority holds: a self-declared
+or local claim cannot promote, because a declaration that fails §7.2.1's admission (SoD authorship,
+strong strength, `qualifies_for_capability`, independence) is not a qualifying declaration.
+
 ### 7.3 CapabilityRecord (new; projection under `.sea-forge/capabilities/<name>.json`)
 
 **CapabilityPromotionPolicy** (immutable JSON under
@@ -962,6 +1095,11 @@ proven < metabolized`.
 - `evidence_sample` (array of ≤ 10 `{run_id, settlement_status,
   declaration_id, weight}` most recent; declaration fields are null for raw-only
   observations).
+- `improvement` (optional `cge.capability-improvement.v1`, §7.2.5): the improvement recorded from a
+  campaign's settled comparisons, with its contributing settlements, frozen rules, numerator,
+  denominator, outcome breakdown and uncertainty. A present-but-not-promoted improvement keeps the
+  record out of `proven`/`metabolized`; a promoted improvement neither raises nor lowers status beyond
+  the declaration policy.
 - `rebuilt_at` (RFC 3339).
 
 Default v0.2 promotion policy: `demonstrated` requires one qualifying declaration;

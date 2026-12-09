@@ -1302,7 +1302,105 @@ pub struct CapabilityRecord {
     pub confidence: String,
     pub contraction_reasons: Vec<String>,
     pub evidence_sample: Vec<CapabilityEvidenceSampleItem>,
+    /// The improvement recorded from settled varied comparisons (convergent governed execution #230),
+    /// when an experiment campaign backs this capability. Absent for a declaration-only record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improvement: Option<CapabilityImprovement>,
     pub rebuilt_at: String,
+}
+
+// === Capability improvement from settled varied comparisons (#230, Q30/Q37/Q40) ===
+
+/// One contributing settlement, quoted so an operator can trace the improvement to it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityImprovementContribution {
+    pub settlement_id: String,
+    /// The affected comparison reference, rendered `owner:kind:identity@revision`.
+    pub comparison: String,
+    /// The declared independent unit this settlement belongs to.
+    pub unit: String,
+    /// The frozen rule that decided the settlement.
+    pub rule: String,
+    pub outcome: String,
+}
+
+/// One comparison excluded from the denominator, with its recorded reason under the frozen rules.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityImprovementExclusion {
+    pub comparison: String,
+    pub unit: String,
+    pub outcome: String,
+    /// The recorded exclusion reason, or `ineligible_without_recorded_reason` when none was recorded.
+    pub reason: String,
+}
+
+/// The method the uncertainty uses. A binomial interval appears only for comparisons justified as
+/// independent with a common rate; shared tasks or conditions are kept as whole groups; a sample that
+/// cannot support an interval is reported as uninformative.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImprovementUncertaintyMethod {
+    Binomial,
+    WholeGroups,
+    Uninformative,
+}
+
+/// The uncertainty reported beside the rate. It never adds a promotion gate.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityImprovementUncertainty {
+    /// The declared independent sampling unit(s), named from the frozen protocol.
+    pub unit: String,
+    pub method: ImprovementUncertaintyMethod,
+    /// The interval level (fixed point), e.g. `0.950000` for a binomial interval.
+    pub level: String,
+    pub estimate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper: Option<String>,
+    /// The number of independent groups preserved in the calculation.
+    pub groups: u64,
+    /// The number of eligible comparisons in the sample.
+    pub observations: u64,
+    /// The limitation named when the sample cannot support an interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limitation: Option<String>,
+    /// Always false: uncertainty reporting never gates promotion.
+    pub adds_promotion_gate: bool,
+}
+
+/// The capability improvement recorded by `sea-forge-capability` alone from settled experiment Tasks
+/// under declared meaningful variation. It quotes its contributing settlements and the frozen rules,
+/// publishes the numerator, denominator, outcome breakdown and uncertainty, and gates promotion on at
+/// least three supporting settlements from separate independent units at a rate of at least 0.70.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityImprovement {
+    pub version: String,
+    /// The frozen floor: the least number of supporting independent units.
+    pub min_supporting_units: u64,
+    /// The frozen threshold: the least rate of supporting settlements (fixed point).
+    pub min_rate: String,
+    /// Eligible comparisons, counted once (the Q37 denominator).
+    pub denominator: u64,
+    /// Qualifying supportive settlements (the numerator).
+    pub supporting: u64,
+    pub rate: String,
+    pub outcome_counts: BTreeMap<String, u64>,
+    /// Every declared independent unit among the counted comparisons, sorted.
+    pub independent_units: Vec<String>,
+    /// The units that contributed at least one supporting settlement, each at most once.
+    pub supporting_units: Vec<String>,
+    /// The distinct frozen rules that decided the contributing settlements, sorted.
+    pub rules: Vec<String>,
+    /// The quoted contributing (supporting) settlements.
+    pub contributing: Vec<CapabilityImprovementContribution>,
+    /// The excluded comparisons with their recorded reasons.
+    pub exclusions: Vec<CapabilityImprovementExclusion>,
+    pub uncertainty: CapabilityImprovementUncertainty,
+    /// Whether the improvement promotes under the frozen rules.
+    pub promoted: bool,
+    /// Why promotion was withheld; empty when promoted.
+    pub reasons: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

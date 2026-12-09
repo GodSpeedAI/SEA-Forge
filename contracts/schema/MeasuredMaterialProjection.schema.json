@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MeasuredMaterialProjection",
+  "description": "The measured material under test: the pinned identity and revision, and the\ndigest of exactly those bytes.",
+  "type": "object",
+  "properties": {
+    "digest": {
+      "$ref": "#/$defs/DigestProjection"
+    },
+    "identity": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "identity",
+    "revision",
+    "digest"
+  ],
+  "$defs": {
+    "DigestProjection": {
+      "description": "A digest as the criterion decision recorded it, with the authenticated\nsource it was computed from. A digest without its source proves nothing, so\nthe source travels with it (the same rule the frozen contract enforces).",
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordRefProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "algorithm",
+        "encoding",
+        "sha256"
+      ]
+    },
+    "RecordRefProjection": {
+      "description": "A reference to one immutable revision of another owner's material, projected\nfor the run view: owner namespace, material kind, stable identity, revision\n(design \"logical reference key\"). The qualification is dropped on the way\nout because only a qualified link ever reaches an accepted decision.",
+      "type": "object",
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "kind",
+        "identity",
+        "revision"
+      ]
+    }
+  }
+}

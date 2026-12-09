@@ -10,7 +10,7 @@ use sea_forge_ledger::types::hash_canonical;
 
 // ── Fixed-point arithmetic (6 decimal places, i64 millionths) ──
 
-const SCALE: i64 = 1_000_000;
+pub(crate) const SCALE: i64 = 1_000_000;
 
 pub fn parse_fixed(s: &str) -> i64 {
     let s = s.trim();
@@ -176,10 +176,33 @@ pub fn load_envelopes(path: &Path) -> Result<Vec<SemanticEnvelope>, ForgeError> 
     Ok(envelopes)
 }
 
-/// Build a CapabilityRecord from envelopes, declarations, and a promotion policy.
-/// This is the pure projection — same inputs always produce the same record
+/// Build a capability record from envelopes, declarations, and policy, without comparison-based
+/// improvement evidence. See [`build_capability_record_with_improvement`].
+pub fn build_capability_record(
+    capability_name: &str,
+    envelopes: &[SemanticEnvelope],
+    declarations: &[SettlementDeclaration],
+    policy: &CapabilityPromotionPolicy,
+    rebuilt_at: &str,
+) -> Result<CapabilityRecord, ForgeError> {
+    build_capability_record_with_improvement(
+        capability_name,
+        envelopes,
+        declarations,
+        None,
+        policy,
+        rebuilt_at,
+    )
+}
+
+/// Build a CapabilityRecord from envelopes, declarations, an optional recorded improvement, and a
+/// promotion policy. This is the pure projection — same inputs always produce the same record
 /// modulo `rebuilt_at`.
-/// Build a capability record from envelopes, declarations, and policy.
+///
+/// A present-but-not-promoted improvement gates promotion: comparison settlements are the
+/// authoritative improvement evidence (#230), so a rate below the frozen threshold keeps the record
+/// out of `proven`/`metabolized`. A promoted improvement neither raises nor lowers the record beyond
+/// the declaration policy, and the uncertainty it carries never adds a gate.
 ///
 /// F-13: declarations map to the capability by *exact* `plan_item_id`
 /// equality — the same identity rule envelopes already apply to
@@ -187,10 +210,11 @@ pub fn load_envelopes(path: &Path) -> Result<Vec<SemanticEnvelope>, ForgeError> 
 /// inflate provenance (a capability named `test` must never aggregate
 /// `itm_contest_7`), and inflated provenance gates `require_proven`
 /// side-effect authority, so `"*"` is rejected outright.
-pub fn build_capability_record(
+pub fn build_capability_record_with_improvement(
     capability_name: &str,
     envelopes: &[SemanticEnvelope],
     declarations: &[SettlementDeclaration],
+    improvement: Option<&CapabilityImprovement>,
     policy: &CapabilityPromotionPolicy,
     rebuilt_at: &str,
 ) -> Result<CapabilityRecord, ForgeError> {
@@ -411,6 +435,23 @@ pub fn build_capability_record(
     contraction_reasons.sort();
     contraction_reasons.dedup();
 
+    // A present-but-not-promoted improvement gates promotion: comparison settlements are the
+    // authoritative improvement evidence (#230), so a rate below the frozen threshold, too few
+    // separate supporting units, or an unreasoned exclusion keeps the record out of
+    // `proven`/`metabolized`.
+    let status = if improvement.is_some_and(|improvement| !improvement.promoted)
+        && matches!(
+            status,
+            CapabilityStatus::Proven | CapabilityStatus::Metabolized
+        ) {
+        contraction_reasons.push("improvement_not_promoted".into());
+        contraction_reasons.sort();
+        contraction_reasons.dedup();
+        CapabilityStatus::Demonstrated
+    } else {
+        status
+    };
+
     // Evidence sample (≤ 10 most recent)
     let mut evidence_sample: Vec<CapabilityEvidenceSampleItem> = cap_envs
         .iter()
@@ -456,6 +497,7 @@ pub fn build_capability_record(
         confidence: format_fixed(confidence),
         contraction_reasons,
         evidence_sample,
+        improvement: improvement.cloned(),
         rebuilt_at: rebuilt_at.into(),
     })
 }

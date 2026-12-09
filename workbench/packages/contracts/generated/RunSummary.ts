@@ -23,6 +23,13 @@ export interface RunSummary {
    * than dropped from the list.
    */
   case_id?: string | null;
+  /**
+   * The run's authoritative criterion decision outcome (`accepted`,
+   * `contradicted`, `failed`, `inconclusive`, `refused`), when the run has
+   * one (#216). Absent for a legacy record, or an attempt that settled no
+   * criterion — distinctly *no decision*, never a fabricated one.
+   */
+  criterion_outcome?: string | null;
   evidence_count: number;
   execution: ExecutionStanding;
   finished_at?: string | null;

@@ -710,7 +710,14 @@ fn receipt_error(e: &sea_forge_authority::cep::CepAuthorityError) -> (&'static s
 }
 
 /// Settle an operation from its committed evidence (`authority_settle` verb).
-pub fn settle(config: &ServerConfig, root: &Path, operation_id: &str, caller: &Actor) -> Value {
+pub fn settle(
+    config: &ServerConfig,
+    root: &Path,
+    operation_id: &str,
+    caller: &Actor,
+    criterion_evidence: Option<&Value>,
+    comparison_evidence: Option<&Value>,
+) -> Value {
     with_service(config, root, |service| {
         let required = config
             .cep_authority
@@ -740,19 +747,191 @@ pub fn settle(config: &ServerConfig, root: &Path, operation_id: &str, caller: &A
             Err(e) => Err(e),
         };
         match outcome {
-            Ok(done) => json!({
+            Ok(done) => {
+                let mut response = json!({
+                    "ok": true,
+                    "authority_profile": profile_tag(config),
+                    "operation_id": operation_id,
+                    "status": done.status,
+                    "final": done.final_status,
+                    "replayed": done.replayed,
+                    "envelope": done.envelope,
+                    "ledger_entry": done.committed.entry_ulid(),
+                });
+                // The criterion decision is a SEPARATE record in the settlement ledger (#212): the
+                // minimal settlement receipt above is unchanged. When the caller supplies the qualified
+                // observation's evidence chain, SEA-Forge evaluates it against the criterion admitted at
+                // allow and persists one logical decision per attempt.
+                if let Some(evidence) = criterion_evidence {
+                    match record_criterion_decision(root, operation_id, evidence) {
+                        Ok(decision) => {
+                            response["criterion_decision"] = decision;
+                        }
+                        Err(refusal) => {
+                            response["criterion_decision_refused"] = refusal;
+                        }
+                    }
+                }
+                // The comparison settlement is a SEPARATE record (#228): when the caller presents the
+                // frozen experiment declaration and its linked, settled rounds, SEA-Forge evaluates the
+                // frozen rule ONCE over them and emits the authoritative settlement with its lineage.
+                if let Some(evidence) = comparison_evidence {
+                    match record_comparison_settlement(root, operation_id, evidence) {
+                        Ok(settlement) => {
+                            response["comparison_settlement"] = settlement;
+                        }
+                        Err(refusal) => {
+                            response["comparison_settlement_refused"] = refusal;
+                        }
+                    }
+                }
+                response
+            }
+            Err(e) => refusal(e.class(), e),
+        }
+    })
+}
+
+/// Evaluate and persist the criterion decision for one settled, evidence-eligible operation. Reads the
+/// admission binding the allow recorded (#210), not anything the caller presents, so a criterion that
+/// changed after the allow cannot be judged against a different one.
+fn record_criterion_decision(
+    root: &Path,
+    operation_id: &str,
+    evidence: &Value,
+) -> Result<Value, Value> {
+    let admitted = match sea_forge_authority::cep::admitted_binding(root, operation_id) {
+        Ok(Some(binding)) => binding,
+        Ok(None) => {
+            return Err(refusal(
+                "criterion_settlement_refused",
+                "the operation carries no admitted criterion; a criterion decision requires an evidence-eligible allow",
+            ))
+        }
+        Err(e) => return Err(refusal("cep_authority_internal", e)),
+    };
+    let chain: sea_forge_settlement::CriterionEvidenceChain =
+        match serde_json::from_value(evidence.clone()) {
+            Ok(chain) => chain,
+            Err(e) => {
+                return Err(refusal(
+                    "criterion_settlement_refused",
+                    format!("criterion evidence chain is malformed: {e}"),
+                ))
+            }
+        };
+    match sea_forge_settlement::settle_criterion(
+        root,
+        "sea-forge-criterion-settler",
+        operation_id,
+        &admitted,
+        &chain,
+    ) {
+        Ok(decision) => Ok(json!({
+            "decision_id": decision.decision_id,
+            "outcome": decision.outcome,
+            "reasons": decision.reasons,
+            "attempt_id": decision.attempt_id,
+            "operation_receipts": decision.operation_receipts,
+            "observation": decision.observation,
+        })),
+        Err(e) => Err(refusal("criterion_settlement_refused", e)),
+    }
+}
+
+/// Record a loss of qualification for evidence a governed decision later relies on (#223, Q44/Q48):
+/// the append-only fact, linked to the affected evidence, is written through the existing authority
+/// path. Idempotent — a duplicate delivery commits the same record.
+pub fn record_qualification_loss(
+    config: &ServerConfig,
+    root: &Path,
+    evidence: &Value,
+    state: &str,
+    reason: &str,
+    caller: &Actor,
+) -> Value {
+    let evidence: sea_forge_authority::evidence_chain::RecordRef =
+        match serde_json::from_value(evidence.clone()) {
+            Ok(evidence) => evidence,
+            Err(e) => {
+                return refusal(
+                    "cep_qualification_refused",
+                    format!("affected evidence is malformed: {e}"),
+                )
+            }
+        };
+    let Some(state) = sea_forge_authority::qualification::LossState::parse(state) else {
+        return refusal(
+            "cep_qualification_refused",
+            "state must be stale, missing or invalid",
+        );
+    };
+    with_service(config, root, |service| {
+        match service.record_qualification_loss(caller, evidence.clone(), state, reason) {
+            Ok(fact) => json!({
                 "ok": true,
                 "authority_profile": profile_tag(config),
-                "operation_id": operation_id,
-                "status": done.status,
-                "final": done.final_status,
-                "replayed": done.replayed,
-                "envelope": done.envelope,
-                "ledger_entry": done.committed.entry_ulid(),
+                "evidence": fact.loss.evidence,
+                "state": fact.loss.state.as_str(),
+                "reason": fact.loss.reason,
+                "loss_ref": fact.loss_ref,
             }),
             Err(e) => refusal(e.class(), e),
         }
     })
+}
+
+/// Evaluate and persist the authoritative comparison settlement for one comparison (#228). Reads the
+/// admission binding the allow recorded (#210) and uses its criterion digest as the one bound at allow,
+/// so a comparison that presents a different criterion digest is refused. The frozen declaration, its
+/// linked rounds, the recorded exclusions and the lineage are all presented by the caller; SEA-Forge
+/// evaluates the frozen rule once and writes exactly one settlement per comparison.
+fn record_comparison_settlement(
+    root: &Path,
+    operation_id: &str,
+    evidence: &Value,
+) -> Result<Value, Value> {
+    let admitted = match sea_forge_authority::cep::admitted_binding(root, operation_id) {
+        Ok(Some(binding)) => binding,
+        Ok(None) => {
+            return Err(refusal(
+                "comparison_settlement_refused",
+                "the operation carries no admitted criterion; a comparison settlement requires an evidence-eligible allow",
+            ))
+        }
+        Err(e) => return Err(refusal("cep_authority_internal", e)),
+    };
+    let request: sea_forge_settlement::ComparisonRequest =
+        match serde_json::from_value(evidence.clone()) {
+            Ok(request) => request,
+            Err(e) => {
+                return Err(refusal(
+                    "comparison_settlement_refused",
+                    format!("comparison evidence is malformed: {e}"),
+                ))
+            }
+        };
+    match sea_forge_settlement::settle_comparison(
+        root,
+        "sea-forge-comparison-settler",
+        &admitted.criterion_digest,
+        &request,
+    ) {
+        Ok(settlement) => Ok(json!({
+            "version": settlement.version,
+            "settlement_id": settlement.settlement_id,
+            "comparison": settlement.comparison,
+            "rule": settlement.rule,
+            "outcome": settlement.outcome,
+            "eligible": settlement.eligible,
+            "decision": settlement.decision,
+            "independent_unit": settlement.independent_unit,
+            "lineage": settlement.lineage,
+            "exclusions": settlement.exclusions,
+            "unresolved": settlement.unresolved,
+        })),
+        Err(e) => Err(refusal("comparison_settlement_refused", e)),
+    }
 }
 
 /// Whether `caller` may still be handed a stored outcome of `method`. Only a successful settlement or
