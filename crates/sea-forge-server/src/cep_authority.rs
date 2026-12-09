@@ -710,7 +710,13 @@ fn receipt_error(e: &sea_forge_authority::cep::CepAuthorityError) -> (&'static s
 }
 
 /// Settle an operation from its committed evidence (`authority_settle` verb).
-pub fn settle(config: &ServerConfig, root: &Path, operation_id: &str, caller: &Actor) -> Value {
+pub fn settle(
+    config: &ServerConfig,
+    root: &Path,
+    operation_id: &str,
+    caller: &Actor,
+    criterion_evidence: Option<&Value>,
+) -> Value {
     with_service(config, root, |service| {
         let required = config
             .cep_authority
@@ -740,19 +746,83 @@ pub fn settle(config: &ServerConfig, root: &Path, operation_id: &str, caller: &A
             Err(e) => Err(e),
         };
         match outcome {
-            Ok(done) => json!({
-                "ok": true,
-                "authority_profile": profile_tag(config),
-                "operation_id": operation_id,
-                "status": done.status,
-                "final": done.final_status,
-                "replayed": done.replayed,
-                "envelope": done.envelope,
-                "ledger_entry": done.committed.entry_ulid(),
-            }),
+            Ok(done) => {
+                let mut response = json!({
+                    "ok": true,
+                    "authority_profile": profile_tag(config),
+                    "operation_id": operation_id,
+                    "status": done.status,
+                    "final": done.final_status,
+                    "replayed": done.replayed,
+                    "envelope": done.envelope,
+                    "ledger_entry": done.committed.entry_ulid(),
+                });
+                // The criterion decision is a SEPARATE record in the settlement ledger (#212): the
+                // minimal settlement receipt above is unchanged. When the caller supplies the qualified
+                // observation's evidence chain, SEA-Forge evaluates it against the criterion admitted at
+                // allow and persists one logical decision per attempt.
+                if let Some(evidence) = criterion_evidence {
+                    match record_criterion_decision(root, operation_id, evidence) {
+                        Ok(decision) => {
+                            response["criterion_decision"] = decision;
+                        }
+                        Err(refusal) => {
+                            response["criterion_decision_refused"] = refusal;
+                        }
+                    }
+                }
+                response
+            }
             Err(e) => refusal(e.class(), e),
         }
     })
+}
+
+/// Evaluate and persist the criterion decision for one settled, evidence-eligible operation. Reads the
+/// admission binding the allow recorded (#210), not anything the caller presents, so a criterion that
+/// changed after the allow cannot be judged against a different one.
+fn record_criterion_decision(
+    root: &Path,
+    operation_id: &str,
+    evidence: &Value,
+) -> Result<Value, Value> {
+    let admitted = match sea_forge_authority::cep::admitted_binding(root, operation_id) {
+        Ok(Some(binding)) => binding,
+        Ok(None) => {
+            return Err(refusal(
+                "criterion_settlement_refused",
+                "the operation carries no admitted criterion; a criterion decision requires an evidence-eligible allow",
+            ))
+        }
+        Err(e) => return Err(refusal("cep_authority_internal", e)),
+    };
+    let chain: sea_forge_settlement::CriterionEvidenceChain =
+        match serde_json::from_value(evidence.clone()) {
+            Ok(chain) => chain,
+            Err(e) => {
+                return Err(refusal(
+                    "criterion_settlement_refused",
+                    format!("criterion evidence chain is malformed: {e}"),
+                ))
+            }
+        };
+    match sea_forge_settlement::settle_criterion(
+        root,
+        "sea-forge-criterion-settler",
+        operation_id,
+        &admitted,
+        &chain,
+    ) {
+        Ok(decision) => Ok(json!({
+            "decision_id": decision.decision_id,
+            "outcome": decision.outcome,
+            "reasons": decision.reasons,
+            "attempt_id": decision.attempt_id,
+            "operation_receipts": decision.operation_receipts,
+            "observation": decision.observation,
+        })),
+        Err(e) => Err(refusal("criterion_settlement_refused", e)),
+    }
 }
 
 /// Whether `caller` may still be handed a stored outcome of `method`. Only a successful settlement or

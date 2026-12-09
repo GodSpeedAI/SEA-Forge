@@ -3,8 +3,14 @@ use std::{fs::File, io::Read, path::Path};
 use sea_forge_core::{errors::ForgeError, ids, types::*, RECORD_VERSION};
 use sea_forge_sandbox::safe_existing;
 
+pub mod criterion;
 pub mod declaration;
 pub mod experiment_rules;
+
+pub use criterion::{
+    commit_criterion_decision, evaluate_criterion, settle_criterion, CheckResult,
+    CriterionEvaluationError, CriterionEvidenceChain, ProducerRef, CRITERION_DECISION_KIND,
+};
 
 pub use declaration::{
     append_declaration, append_declaration_ledgered, append_declaration_ledgered_once,

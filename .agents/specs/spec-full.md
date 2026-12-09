@@ -957,6 +957,34 @@ escalation and unrelated-caller behaviour are unchanged. Per ADR-016 the minimal
 allowlist and its first-call, final-only, gate-first rules are not extended; the criterion binding is not an
 exported receipt field.
 
+### 7.2.3 Criterion decision at settlement (new; convergent governed execution)
+
+When a settled, evidence-eligible operation's qualified observation is presented, SEA Forge owns the
+**criterion decision** `cge.criterion-decision.v1` (frozen with cross-language digest vectors in
+`contracts/convergent-governed-execution/`). Its evaluation lives in `sea-forge-settlement`; the server
+passes it the admission binding recorded with the allow (§7.2.2) and the observation's evidence chain, so
+the existing dependency direction `settlement → authority → core` is preserved. The decision is a
+**separate** record in the existing settlement ledger: the minimal settlement receipt (§7.2.1, ADR-016) is
+unchanged.
+
+A criterion decision is **accepted** only from a fully linked observation: the exact admitted invocation
+and attempt, criterion and instrument digests that equal the ones bound at allow, a pinned measured-material
+revision, a producer with standing distinct from the acting principal, a matching execution-bound containment
+showing and a recorded verifier, together with a completed check that agrees. The decision links the
+applicable operation receipts and the qualifying observation.
+
+Every broken link is fail-closed: a missing containment showing, stale evidence, a mismatched instrument,
+an unsupported producer, a missing verifier or an attempt mismatch yields an unsettled decision with a
+**distinct reason** and no accepted decision; the diagnostic record is preserved. A completed check that
+disagrees is a qualified `contradicted`; an execution that failed is `failed`; a check that cannot complete
+is `inconclusive`. Exit zero alone, a completed status alone, or a partial attestation settles nothing. The
+decision is idempotent per attempt, so a restart or a duplicate delivery preserves one logical decision, and
+a conflicting re-evaluation of the same attempt is refused. An operation that carries no admission binding
+is not evidence-eligible: settlement writes no criterion decision, and the operation remains inspectable.
+
+The governing specification update is normative for the settlement-side decision; the allow-side binding
+remains §7.2.2.
+
 ### 7.3 CapabilityRecord (new; projection under `.sea-forge/capabilities/<name>.json`)
 
 **CapabilityPromotionPolicy** (immutable JSON under

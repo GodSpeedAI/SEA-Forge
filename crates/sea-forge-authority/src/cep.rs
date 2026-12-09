@@ -4071,6 +4071,34 @@ fn settlement_ledger(root: &Path) -> Result<LedgerStream, CepAuthorityError> {
     )?)
 }
 
+/// The admission binding a committed ALLOW recorded for `operation_id`, when the operation is on the
+/// evidence-eligible path (#210). Settlement-side criterion evaluation (#212) is judged against exactly
+/// this binding — never against one a caller presents after the allow — so the server reads it here and
+/// passes it to the settlement crate. A read-only lookup over the recorded decision: `None` when the
+/// operation was never allowed, or was allowed without a binding.
+pub fn admitted_binding(
+    root: &Path,
+    operation_id: &str,
+) -> Result<Option<crate::evidence_chain::AdmissionBinding>, CepAuthorityError> {
+    let entries = settlement_ledger(root)?.read_entries()?;
+    Ok(entries.iter().find_map(|entry| {
+        let key = entry.idempotency_key.as_deref()?;
+        if entry.record_kind != "authority_decision"
+            || !(key.starts_with("cep:") || key.starts_with("cep-approval-use:"))
+            || operation_subject(entry) != Some(operation_id)
+        {
+            return None;
+        }
+        let decision: AuthorityDecision = serde_json::from_value(entry.payload.clone()).ok()?;
+        if decision.verdict != Verdict::Allow {
+            return None;
+        }
+        let action = serde_json::to_value(&decision.action_request.action).ok()?;
+        let raw = action.pointer("/parameters/admission_binding")?.clone();
+        serde_json::from_value(raw).ok()
+    }))
+}
+
 fn malformed_pending() -> CepAuthorityError {
     CepAuthorityError::Internal(
         "ledger_integrity_error: malformed settlement_pending record".into(),

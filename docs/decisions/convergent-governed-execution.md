@@ -1,6 +1,6 @@
 # ADR: Convergent governed execution — bind the approved criterion at allow
 
-Status: accepted, 2026-12-09 (convergent governed execution, ticket #210). Additive under ADR-018.
+Status: accepted, 2026-12-09 (convergent governed execution, ticket #210; settlement-side criterion decision added by ticket #212). Additive under ADR-018.
 
 ## Context
 
@@ -42,6 +42,29 @@ seam and changing no existing record.
   extended: the criterion binding is not a receipt field.
 
 The governing specification is updated in the same change (`.agents/specs/spec-full.md` §7.2.2).
+
+### Settlement-side criterion decision (ticket #212)
+
+Settlement now qualifies the observation and writes the criterion decision the allow-side binding made
+possible, reusing the frozen `cge.criterion-decision.v1` shape rather than a new one.
+
+* **One evaluator.** The criterion decision is evaluated in `sea-forge-settlement` (which already depends on
+  `sea-forge-authority`), preserving the `settlement → authority → core` direction. The server passes it the
+  admission binding the allow recorded and the observation's evidence chain; neither the settlement crate
+  nor the decision record depends on the server.
+* **A separate record.** The decision is persisted in the existing settlement ledger under its own record
+  kind, linked to the operation receipts and the qualifying observation. The minimal settlement receipt
+  (ADR-016) is unchanged and its export allowlist is not extended.
+* **Fail closed.** A fully linked observation with an agreeing completed check is `accepted`; a completed
+  check that disagrees is `contradicted`; a failed execution is `failed`; an incomplete check is
+  `inconclusive`. Every broken link (missing containment showing, stale evidence, mismatched instrument,
+  unsupported producer, missing verifier, attempt mismatch) is an unsettled decision with a distinct reason
+  and no accepted decision. Exit zero, a completed status or a partial attestation alone settles nothing.
+* **Idempotent per attempt.** The commitment is keyed on the attempt, so a restart or a duplicate delivery
+  preserves one logical decision and a conflicting re-evaluation is refused. An operation with no admission
+  binding writes no criterion decision; it remains inspectable.
+
+The governing specification records it in `.agents/specs/spec-full.md` §7.2.3.
 
 ## Consequences
 

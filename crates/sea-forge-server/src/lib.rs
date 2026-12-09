@@ -975,8 +975,12 @@ pub enum Request {
         require_hardened: bool,
     },
     /// Settle an operation from the evidence committed for it, against the criteria bound at decision time.
+    /// An optional `criterion_evidence` carries the qualified observation's evidence chain (#212); when
+    /// present, SEA-Forge evaluates a criterion decision against the criterion admitted at allow.
     AuthoritySettle {
         operation_id: String,
+        #[serde(default)]
+        criterion_evidence: Option<serde_json::Value>,
         #[serde(default)]
         request_id: Option<String>,
         #[serde(default)]
@@ -3395,6 +3399,7 @@ pub async fn handle_request_as(
         }
         Request::AuthoritySettle {
             operation_id,
+            criterion_evidence,
             request_id,
             require_hardened,
         } => {
@@ -3414,7 +3419,13 @@ pub async fn handle_request_as(
                         };
                         let root = state.root.clone();
                         tokio::task::spawn_blocking(move || {
-                            cep_authority::settle(&config, &root, &operation_id, &caller)
+                            cep_authority::settle(
+                                &config,
+                                &root,
+                                &operation_id,
+                                &caller,
+                                criterion_evidence.as_ref(),
+                            )
                         })
                         .await
                         .unwrap_or_else(|_| {
