@@ -25,7 +25,7 @@ Startable today (no blockers): #203, #204, #205, #206, #207, #208.
 | 17 Render Conversation on the shared surface contract (Cognate Workbench) | #219 | #206, #215, #217 | ready-for-agent |
 | 18 Ask "why?" about pinned evidence and open it in the inspector (Cognate Workbench) | #220 | #216, #219 | ready-for-agent |
 | 19 Prove both Workbench journeys on the supported backend (Cognate Workbench) | #221 | #205, #215, #218, #220 | ready-for-human |
-| 20 Cut a Workbench workspace over to the converged path (Cognate Workbench) | #222 | #218, #221 | ready-for-agent |
+| 20 Cut a Workbench workspace over to the converged path (Cognate Workbench) | #222 | #218, #221, #223 | ready-for-agent |
 | 21 Revalidate qualification at reliance (SEA-Forge) | #223 | #212, #216 | ready-for-agent |
 | 22 Open a SEA-Forge managed case from Horizon (Horizon) | #224 | #190 | ready-for-agent |
 | 23 Show the same settlement and pinned evidence in Horizon (Horizon) | #225 | #206, #216, #224 | ready-for-agent |

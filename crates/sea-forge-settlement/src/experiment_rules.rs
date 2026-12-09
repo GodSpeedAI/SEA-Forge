@@ -12,6 +12,7 @@
 //! examples in the vectors, not defaults. Each comparison supplies its own
 //! approved parameters.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ use serde_json::Value;
 pub const MAX_REPEATS: u32 = 100;
 /// The most bootstrap resamples one evaluation may request. A bound, not a default.
 pub const MAX_RESAMPLES: u32 = 1_000_000;
+/// The most comparison tasks a frozen paired rule may require. A bound, not a default.
+pub const MAX_MIN_TASKS: u32 = 1_000_000;
 
 /// A rule parameter set was invalid or out of scope. Evaluation is refused; the
 /// caller must supply a valid frozen parameter set rather than have one guessed.
@@ -135,6 +138,9 @@ pub enum Rule {
         level: f64,
         seed: u64,
         resamples: u32,
+        /// The minimum usable comparison tasks, declared by the rule. The frozen
+        /// protocol value is 30; below it the rule cannot decide a pass rate.
+        min_tasks: u32,
     },
     #[serde(rename = "static_ratio")]
     StaticRatio { max: f64 },
@@ -169,6 +175,7 @@ impl Rule {
                 margin,
                 level,
                 resamples,
+                min_tasks,
                 ..
             } => {
                 require_finite_in("margin", *margin, 0.0, 1.0, false, true)?;
@@ -176,6 +183,11 @@ impl Rule {
                 if *resamples == 0 || *resamples > MAX_RESAMPLES {
                     return Err(invalid(format!(
                         "resamples must be 1..={MAX_RESAMPLES}, got {resamples}"
+                    )));
+                }
+                if *min_tasks == 0 || *min_tasks > MAX_MIN_TASKS {
+                    return Err(invalid(format!(
+                        "min_tasks must be 1..={MAX_MIN_TASKS}, got {min_tasks}"
                     )));
                 }
                 Ok(())
@@ -235,6 +247,7 @@ impl Rule {
                     level,
                     seed,
                     resamples,
+                    min_tasks,
                 },
                 RuleInput::Paired {
                     pairs,
@@ -245,6 +258,7 @@ impl Rule {
                 *level,
                 *seed,
                 *resamples,
+                *min_tasks,
                 pairs,
                 *budget_exhausted,
             )),
@@ -334,6 +348,7 @@ fn evaluate_paired(
     level: f64,
     seed: u64,
     resamples: u32,
+    min_tasks: u32,
     pairs: &[PairedResult],
     budget_exhausted: bool,
 ) -> RuleEvaluation {
@@ -346,10 +361,26 @@ fn evaluate_paired(
         return unresolved(vec!["comparison pairs".into()]);
     }
     let mut missing = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    // One observation per task_id: a repeated row must not get extra weight in
+    // the bootstrap. A repeated task with conflicting results is refused rather
+    // than silently resolved to whichever row was seen first.
     let mut observed = Vec::with_capacity(pairs.len());
+    let mut seen: HashMap<&str, usize> = HashMap::with_capacity(pairs.len());
     for pair in pairs {
         match (pair.baseline_passed, pair.candidate_passed) {
-            (Some(baseline), Some(candidate)) => observed.push((baseline, candidate)),
+            (Some(baseline), Some(candidate)) => {
+                if let Some(&position) = seen.get(pair.task_id.as_str()) {
+                    if observed[position] != (baseline, candidate)
+                        && !conflicts.contains(&pair.task_id)
+                    {
+                        conflicts.push(pair.task_id.clone());
+                    }
+                } else {
+                    seen.insert(pair.task_id.as_str(), observed.len());
+                    observed.push((baseline, candidate));
+                }
+            }
             (baseline, candidate) => {
                 if baseline.is_none() {
                     missing.push(format!("task {} baseline result", pair.task_id));
@@ -362,6 +393,17 @@ fn evaluate_paired(
     }
     if !missing.is_empty() {
         return unresolved(missing);
+    }
+    if !conflicts.is_empty() {
+        return unresolved(
+            conflicts
+                .into_iter()
+                .map(|task| format!("task {task} conflicting results"))
+                .collect(),
+        );
+    }
+    if observed.len() < min_tasks as usize {
+        return unresolved(vec![format!("comparison tasks (min_tasks={min_tasks})")]);
     }
 
     let (estimate, lower, upper) = paired_bootstrap(&observed, seed, resamples, level);

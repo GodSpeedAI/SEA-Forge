@@ -17,8 +17,11 @@
 
 - Hosted CI is the gate: a local just ci cannot go green on this host because lifecycle::post_start_internal_error_is_run_correlated_and_traced fails on the pre-existing cgroup-warning-before-JSON stderr ordering, documented in origin/main.
 - The published report packages are prior sessions' drafts, reproduced byte-for-byte.
+- REL-01 open until 1.0.0 ships under ADR-018
+- The Workbench vertical is implemented but not yet verified: it cannot typecheck or run until the Cognate pin moves to 0.14.0, which requires the publish to finish.
+- SLP settlement: no condition is satisfied and nothing is verified under effective containment.
 
-**Next:** Take #203 (freeze the evidence-chain contracts and golden digest vectors) as the remaining dependency-ready SEA-Forge ticket, then #210 -> #212 -> #228.
+**Next:** Pin the Workbench to 0.14.0 when the publish completes and run the vertical tests (establishment allowed, refused, undefined standing, replay and rebuild); take #203 (freeze the evidence-chain contracts and golden digest vectors) as the remaining dependency-ready SEA-Forge ticket, then #210 -> #212 -> #228.
 
 **Evidence:**
 

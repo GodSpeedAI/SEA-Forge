@@ -40,13 +40,20 @@ fn paired(task: &str, baseline: Option<bool>, candidate: Option<bool>) -> Paired
     }
 }
 
-/// The documented parameters are examples in these vectors, never defaults.
+/// The documented parameters are examples in these vectors, never defaults. The
+/// task floor is declared by the rule: 30 is the protocol value, and a vector
+/// that is deliberately below protocol scale declares its own smaller floor.
 fn paired_rule() -> Rule {
+    paired_rule_with_min_tasks(30)
+}
+
+fn paired_rule_with_min_tasks(min_tasks: u32) -> Rule {
     Rule::PairedNonInferiority {
         margin: 0.05,
         level: 0.90,
         seed: 0x5EED_0001,
         resamples: 10_000,
+        min_tasks,
     }
 }
 
@@ -89,7 +96,7 @@ fn paired_noninferiority_supports_a_candidate_that_does_not_drop_beyond_the_marg
 
 #[test]
 fn paired_noninferiority_supports_an_all_tie_comparison() {
-    let pairs: Vec<PairedResult> = (0..10)
+    let pairs: Vec<PairedResult> = (0..30)
         .map(|index| paired(&format!("t{index}"), Some(true), Some(true)))
         .collect();
     let evaluation = evaluate(
@@ -108,7 +115,7 @@ fn paired_noninferiority_supports_an_all_tie_comparison() {
 
 #[test]
 fn paired_noninferiority_contradicts_a_candidate_that_drifts_past_the_margin() {
-    let pairs: Vec<PairedResult> = (0..10)
+    let pairs: Vec<PairedResult> = (0..30)
         .map(|index| paired(&format!("t{index}"), Some(true), Some(false)))
         .collect();
     let evaluation = evaluate(
@@ -160,7 +167,8 @@ fn paired_noninferiority_is_unresolved_when_the_budget_is_exhausted() {
 
 #[test]
 fn paired_noninferiority_is_unresolved_when_the_interval_cannot_decide() {
-    // Four tasks with one loss: the bound straddles the margin either way.
+    // Four tasks with one loss: the bound straddles the margin either way. This
+    // vector is deliberately below protocol scale, so it declares a floor of 4.
     let pairs = [
         paired("t1", Some(true), Some(true)),
         paired("t2", Some(true), Some(true)),
@@ -168,7 +176,7 @@ fn paired_noninferiority_is_unresolved_when_the_interval_cannot_decide() {
         paired("t4", Some(true), Some(false)),
     ];
     let evaluation = evaluate(
-        paired_rule(),
+        paired_rule_with_min_tasks(4),
         RuleInput::Paired {
             pairs: &pairs,
             budget_exhausted: false,
@@ -182,8 +190,115 @@ fn paired_noninferiority_is_unresolved_when_the_interval_cannot_decide() {
 }
 
 #[test]
+fn paired_noninferiority_is_unresolved_below_the_declared_task_floor() {
+    // Ten complete all-tie tasks would support, but the rule declares a floor of
+    // 30 comparison tasks, so too few usable observations is unresolved.
+    let pairs: Vec<PairedResult> = (0..10)
+        .map(|index| paired(&format!("t{index}"), Some(true), Some(true)))
+        .collect();
+    let evaluation = evaluate(
+        paired_rule(),
+        RuleInput::Paired {
+            pairs: &pairs,
+            budget_exhausted: false,
+        },
+    );
+    let missing = unresolved(&evaluation);
+    assert!(
+        missing
+            .iter()
+            .any(|reason| reason.contains("comparison tasks") && reason.contains("min_tasks=30")),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn paired_noninferiority_counts_each_task_id_once_and_a_repeated_row_cannot_reweight_it() {
+    // Repeating one tie row must not change the reported task count or estimate.
+    let ties: Vec<PairedResult> = (0..30)
+        .map(|index| paired(&format!("t{index}"), Some(true), Some(true)))
+        .collect();
+    let mut ties_with_repeat = ties.clone();
+    ties_with_repeat.push(paired("t0", Some(true), Some(true)));
+    let once = evaluate(
+        paired_rule(),
+        RuleInput::Paired {
+            pairs: &ties,
+            budget_exhausted: false,
+        },
+    );
+    let twice = evaluate(
+        paired_rule(),
+        RuleInput::Paired {
+            pairs: &ties_with_repeat,
+            budget_exhausted: false,
+        },
+    );
+    assert!(
+        once.basis.iter().any(|line| line == "paired_tasks:30"),
+        "{:?}",
+        once.basis
+    );
+    assert_eq!(once.basis, twice.basis);
+    assert_eq!(once.report, twice.report);
+    assert_eq!(once.decision, twice.decision);
+
+    // Repeating a loss row is the case that materially changes the estimate when
+    // the duplicate gets extra weight; it too must count the task once.
+    let single: Vec<PairedResult> = (0..29)
+        .map(|index| paired(&format!("t{index}"), Some(true), Some(true)))
+        .chain(std::iter::once(paired("loss", Some(true), Some(false))))
+        .collect();
+    let mut single_with_repeat = single.clone();
+    single_with_repeat.push(paired("loss", Some(true), Some(false)));
+    let one_loss = evaluate(
+        paired_rule(),
+        RuleInput::Paired {
+            pairs: &single,
+            budget_exhausted: false,
+        },
+    );
+    let two_losses = evaluate(
+        paired_rule(),
+        RuleInput::Paired {
+            pairs: &single_with_repeat,
+            budget_exhausted: false,
+        },
+    );
+    assert!(
+        one_loss.basis.iter().any(|line| line == "paired_tasks:30"),
+        "{:?}",
+        one_loss.basis
+    );
+    assert_eq!(one_loss.basis, two_losses.basis);
+    assert_eq!(one_loss.report, two_losses.report);
+}
+
+#[test]
+fn paired_noninferiority_is_unresolved_when_a_task_id_repeats_with_conflicting_results() {
+    let pairs = [
+        paired("t1", Some(true), Some(true)),
+        paired("t1", Some(true), Some(false)),
+    ];
+    let evaluation = evaluate(
+        paired_rule(),
+        RuleInput::Paired {
+            pairs: &pairs,
+            budget_exhausted: false,
+        },
+    );
+    let missing = unresolved(&evaluation);
+    assert!(
+        missing
+            .iter()
+            .any(|reason| reason.contains("t1") && reason.contains("conflict")),
+        "{missing:?}"
+    );
+}
+
+#[test]
 fn paired_noninferiority_is_reproducible_from_its_recorded_seed() {
-    let pairs: Vec<PairedResult> = (0..12)
+    let pairs: Vec<PairedResult> = (0..30)
         .map(|index| {
             paired(
                 &format!("t{index}"),
@@ -508,24 +623,42 @@ fn invalid_parameters_are_refused_before_evaluation_rather_than_defaulted() {
             level: 0.90,
             seed: 1,
             resamples: 10_000,
+            min_tasks: 30,
         },
         Rule::PairedNonInferiority {
             margin: 0.05,
             level: 1.0,
             seed: 1,
             resamples: 10_000,
+            min_tasks: 30,
         },
         Rule::PairedNonInferiority {
             margin: 0.05,
             level: 0.90,
             seed: 1,
             resamples: 0,
+            min_tasks: 30,
         },
         Rule::PairedNonInferiority {
             margin: 0.05,
             level: 0.90,
             seed: 1,
             resamples: 1_000_001,
+            min_tasks: 30,
+        },
+        Rule::PairedNonInferiority {
+            margin: 0.05,
+            level: 0.90,
+            seed: 1,
+            resamples: 10_000,
+            min_tasks: 0,
+        },
+        Rule::PairedNonInferiority {
+            margin: 0.05,
+            level: 0.90,
+            seed: 1,
+            resamples: 10_000,
+            min_tasks: 1_000_001,
         },
         Rule::StaticRatio { max: 0.0 },
         Rule::StaticRatio { max: 1.5 },
