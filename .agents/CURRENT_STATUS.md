@@ -1,32 +1,27 @@
 # Current status
 
-**Status revision:** 501
+**Status revision:** 505
 
-**Stage:** Convergent governed execution: SEA-Forge pins the review-fixed RealityTrace observation revision (#213)
+**Stage:** Convergent governed execution: schema annotation aligned to Q53; exploration evidence preserved in-repo (#215)
 
-**Summary:** Moved SEA-Forge's RealityTrace pin from 01fd2260 to the review-fixed RealityTrace revision 54df5503e09c603db387a4cb482d64c5f619a906 (PR #26), whose fixes return stored qualification on replay, report absent qualification explicitly, mark present non-string references malformed, and require authenticated references for qualified:true. The SEA-Forge bridge fix in 02874ffc correlates the recorded observation and the presented chain to the admitted invocation and attempt before any criterion decision is written.
+**Summary:** PR #238 review alignment: the vendored `godspeed.interaction_event` schema annotation now reads whole-`emitter` removal (CEP profile reading, Q53) in both SEA (`crates/sea-forge-server/contracts/cep/`, DIGESTS updated to the collated digest) and sxr (separate sxr PR, wp16 digest pin updated) — a producer following the schema now signs the bytes the WP-33 verifier checks. Exploration evidence is preserved durably in-repo: condensed recon copies at `.agents/reports/2026-12-07-convergent-governed-execution/recon/cge-215-exploration.md` and `recon/cge-cutover-inventory.md` (originals were /tmp-only and lost in a server restart; labelled as transcriptions/distillations), and the WP-33 design's canonical copy is sxr's committed `.agents/reports/2026-12-10-wp33-authenticated-observation-references.md`. DECISION-LOG Q53 gains the alignment note. Still-applicable limits from rev501/rev503 are carried forward below.
 
 **Verified:**
 
-- cargo update -p sxr-core changed only the sxr-core git source in Cargo.lock (01fd2260 -> 54df5503); crates/sea-forge-realitytrace/Cargo.toml pin updated to match.
-- Remote ARM64 verification of the pinned tree (job 20261209-231334-6eda4c): cargo test -p sea-forge-server --test convergence_t10_criterion_settlement -p sea-forge-realitytrace --locked succeeded, exit 0, 10 passed / 0 failed.
-- RealityTrace PR #26 review fixes (54df5503) were remotely verified by the fixer: cargo test -p sxr-observed -p realitytrace --locked 134 passed / 0 failed; clippy -D warnings clean.
-- SEA-Forge PR #237 review fix 02874ffc: remote convergence suite 10/10 including an_observation_for_another_operation_refuses_even_when_row_and_chain_agree; realitytrace_source lib tests 6/6; fmt and status-check passed.
+- SEA vendored schema description aligned (whole-emitter) and contracts/cep/DIGESTS updated to the new collated digest b0824472403d4e3b88db59e4983a3d46436db382f580fc00df927f2bfb7c9af3 (identical to sxr copy digest after the same edit).
+- sxr companion change (ticket/wp33-schema-text): same annotation edit + wp16 digest pin; cargo test -p sxr-observed --test wp16 --test wp33: 14+14 passed.
+- Recon copies committed under recon/ (cge-215-exploration.md condensed transcription, cge-cutover-inventory.md distilled summary), both labelled with the /tmp loss; WP-33 canonical evidence cited from sxr's committed report.
+- Cognate 0.19.0 (PR #126+#128) merged via release #127; publication rerun in flight at this writing.
 
 **Limits:**
 
-- No authenticated signature verifier is wired at RealityTrace ingest (the S1 default `UnsignedOnly` never verifies), so an observation produced by the CLI today is recorded unqualified (`unverified_source_identity`); a qualified observation needs the WP-33 verifier (or a recorded `producer_standing: verified`). The qualified path is exercised end to end at the SEA-Forge bridge with a recorded verified row.
-- The bridge verifies the observation only when a RealityTrace source is configured on the cell; a cell with no `cep_authority.realitytrace` keeps the pre-#213 behaviour (the criterion evidence is the caller's contract fixture, as in #212).
-- The correlation checked is the recorded invocation and attempt, the presented chain's invocation and attempt, and the recorded criterion and instrument against the admitted binding; the observation's `run` reference is carried and readable but not matched against SEA-Forge state (the criterion evidence chain carries no run identity).
-- `observed derive` exposes the facts as an additive document-level `qualifications` array, outside the closed `observed-representation.v1` contract object, so no contract digest changed.
-- `integration/convergent-governed-execution` exists but its tree is byte-identical to this ticket's base (`origin/main` @ 297a3133, the squashed #236); nothing was merged, so no content-less merge commit was added.
-- The reliance gate validates the caller-supplied relies_on references of the admission binding; wiring a producer (Workbench/Cognate) to declare its dependencies is outside this ticket.
-- The comparison settlement resolves the linked settled rounds against committed criterion-decision and comparison-settlement records by their decision_id/settlement_id; an input-to-evidence mapping that proves each rule input derives from a specific round's qualified observation is not yet a durable structure.
-- The Workbench vertical is implemented but not verified; pin Cognate to 0.14.0 and run the vertical tests.
-- Nothing is verified under effective containment and no SLP settlement condition is satisfied.
-- REL-01 stays open until 1.0.0 ships under ADR-018.
+- Carried forward: with no RealityTrace source configured on a SEA cell, observation verification is skipped (pre-#213 path) and SEA judges the caller-presented chain (cep_authority.rs) — the #215 RT-configured cell is the qualified path.
+- Carried forward: the observation's `run` reference is carried/readable but not matched against SEA-Forge state (the chain carries no run identity).
+- Carried forward: WP-33 key custody and trust-root provisioning (Q53 residuals O5/O6) must be revisited before any production use; revocation is forward-only in sxr, retroactive unqualification is SEA-side reliance revalidation (#223).
+- Recon copies are condensed transcriptions/distillations made after the /tmp originals were lost in a server restart, not byte-identical originals; load-bearing pointers were preserved and spot-checked against the tree.
+- Live qualified journey (Workbench producer signing + SEA decision) is not yet exercised; it lands with the #215 Workbench slice on Cognate 0.19.0.
 
-**Next:** Merge RealityTrace PR #26 with a merge commit (keeping 54df5503 reachable on main), then land SEA-Forge PR #237; wire RealityTrace qualified measurements into the live Workbench/Cognate path and run the Workbench vertical (#215/#221), pin Cognate 0.14.0, and continue the #201 program.
+**Next:** Workbench #215 slice on Cognate 0.19.0: criterion-selected verifier, contained read-only launch with showing, WP-33-signed measurement ingest, criterion presentation and settled/unsettled surfacing (dual-mode tests).
 
 **Evidence:**
 
