@@ -1,21 +1,21 @@
 # Current status
 
-**Status revision:** 502
+**Status revision:** 503
 
-**Stage:** Convergent governed execution: breaking-cutover, event-standing and verified-delegation rulings (Q50-Q52)
+**Stage:** Convergent governed execution: WP-33 authenticated-references design adopted (Q53)
 
-**Summary:** Owner architectural decision (2026-12-10) recorded as Round 10 (Q50-Q52) in the convergent-governed-execution DECISION-LOG: Godspeed is pre-production with a single active user, so backward compatibility with superseded implementations is not a requirement. Q50: clean cutover to the canonical execution-binding fingerprint behind an explicit execution-contract epoch; reconcile outstanding executions before cutover; preserve historical records under their original contract; reject legacy replay explicitly with no dual fingerprint matching, adapters or shims (supersedes Q41 for the fingerprint path only). Q51: inventory/classify RLM-control, observation and continuation events under strict admission, establish legitimate producer standing at the owning boundary, route telemetry via observational channels, remove obsolete event types, keep enforcement fail-closed. Q52: preserve the WP-23 verified-assignment dependency; no unverified-assignment substitutes; operations requiring verified assignment refuse until the canonical mechanism lands. Inventory and implementation lanes follow in Cognate; no code changed in SEA-Forge by this record.
+**Summary:** WP-33 authenticated-references design adopted under standing engineering-judgment authorization (DECISION-LOG Q53, Round 11; reversible pre-production): fixed ed25519 over canonical bytes (whole-emitter removal), separate sxr-owned references binding signed by the same key, pure verifier in sxr-observed against a trusted-key map degrading to accepted-unverified, CLI --trusted-emitters/env with hard error on malformed configured trust, ed25519-dalek verify-only dependency. No CEP schema/scope change; no SEA change. An sxr implementer lane follows; the Workbench #215 producer signing is its own lane.
 
 **Verified:**
 
-- DECISION-LOG.md Round 10 appended (Q50-Q52) with the eight acceptance properties; Q41 supersession scoped to the fingerprint path.
+- DECISION-LOG Round 11 (Q53) appended; design grounded in /tmp/opencode/cge-wp33-exploration.md evidence at sxr origin/main ff7ac06.
 
 **Limits:**
 
-- Decision record only: fingerprint epoch cutover, standing inventory/classification and WP-23 audit are Cognate lanes that follow; nothing in SEA-Forge code changed.
-- Q41 remains in force for shared-surface contracts outside the fingerprint path.
+- Adopted under standing authorization, not an owner ruling; revisit key custody/trust-root provisioning (Q53 O5/O6 residuals) before any production use.
+- No code changed in SEA-Forge or sxr by this record; WP-33 implementation and Workbench producer signing are follow-up lanes.
 
-**Next:** Cognate lanes: execution-contract epoch cutover (canonical fingerprint, typed legacy rejection) and standing inventory/classification for RLM-control/observation/continuation events; preserve WP-23 deferral in the #214 resolver seam.
+**Next:** sxr WP-33 implementer lane (verifier + CLI trust config + golden vectors); Workbench #215 producer signing after Cognate prereq release.
 
 **Evidence:**
 
