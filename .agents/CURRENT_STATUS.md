@@ -1,21 +1,23 @@
 # Current status
 
-**Status revision:** 503
+**Status revision:** 504
 
-**Stage:** Convergent governed execution: WP-33 authenticated-references design adopted (Q53)
+**Stage:** Convergent governed execution: SEA-Forge pins WP-33 RealityTrace revision (#215)
 
-**Summary:** WP-33 authenticated-references design adopted under standing engineering-judgment authorization (DECISION-LOG Q53, Round 11; reversible pre-production): fixed ed25519 over canonical bytes (whole-emitter removal), separate sxr-owned references binding signed by the same key, pure verifier in sxr-observed against a trusted-key map degrading to accepted-unverified, CLI --trusted-emitters/env with hard error on malformed configured trust, ed25519-dalek verify-only dependency. No CEP schema/scope change; no SEA change. An sxr implementer lane follows; the Workbench #215 producer signing is its own lane.
+**Summary:** SEA-Forge pin bumped to RealityTrace 390630dfedea671e6a1343eb1a76e2e95c5fb9e4 (WP-33 authenticated-references verifier merged via RealityTrace#27, incl. weak-key strict-verification fix). Cargo.toml rev updated; Cargo.lock changes only the sxr-core git source line. This PR also carries the Round 10/11 decision records (Q50-Q53) and status revisions 502-503 committed locally: breaking execution-contract epoch cutover, event-standing classification, WP-23 preservation, and the adopted WP-33 alternating design. Remote ARM64 verification of the pinned tree (job 20261210-152621-4a1ef0): cargo test -p sea-forge-server --test convergence_t10_criterion_settlement -p sea-forge-realitytrace --locked succeeded, exit 0, convergence suite 10 passed.
 
 **Verified:**
 
-- DECISION-LOG Round 11 (Q53) appended; design grounded in /tmp/opencode/cge-wp33-exploration.md evidence at sxr origin/main ff7ac06.
+- cargo update -p sxr-core changed only the sxr-core git source in Cargo.lock (54df5503 -> 390630df); crates/sea-forge-realitytrace/Cargo.toml pin updated to match.
+- Remote ARM64 verification (job 20261210-152621-4a1ef0): cargo test -p sea-forge-server --test convergence_t10_criterion_settlement -p sea-forge-realitytrace --locked succeeded, exit 0; convergence suite 10 passed.
+- RealityTrace PR #27 (WP-33) merged at 390630df incl. weak-key verify_strict fix b0a8027; its CI green (workspace tests, clippy).
 
 **Limits:**
 
-- Adopted under standing authorization, not an owner ruling; revisit key custody/trust-root provisioning (Q53 O5/O6 residuals) before any production use.
-- No code changed in SEA-Forge or sxr by this record; WP-33 implementation and Workbench producer signing are follow-up lanes.
+- No SEA-Forge code changed by the pin: sxr-observed (WP-33) is not compiled into SEA; the bump aligns the pinned baseline so the Workbench #215 producer can mint qualified observations SEA accepts.
+- Cognate 0.19.0 release (epoch cutover + #215 prerequisites) and the Workbench pin/#215 slice follow; live qualified journey verification lands with #215.
 
-**Next:** sxr WP-33 implementer lane (verifier + CLI trust config + golden vectors); Workbench #215 producer signing after Cognate prereq release.
+**Next:** Workbench #215 slice: criterion-selected verifier, contained read-only launch with showing, signed measurement ingest (WP-33 golden vectors), criterion presentation through Cognate 0.19 settle, settled/unsettled surfacing.
 
 **Evidence:**
 

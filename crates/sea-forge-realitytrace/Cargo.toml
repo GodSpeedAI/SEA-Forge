@@ -12,7 +12,7 @@ publish = false
 # Evidence consumer only: no execution crate depends on this one.
 [dependencies]
 sea-forge-ledger = { path = "../sea-forge-ledger", version = "0.7.0" }
-sxr-core = { version = "0.5.0", git = "https://github.com/GodSpeedAI/RealityTrace", rev = "54df5503e09c603db387a4cb482d64c5f619a906" }
+sxr-core = { version = "0.5.0", git = "https://github.com/GodSpeedAI/RealityTrace", rev = "390630dfedea671e6a1343eb1a76e2e95c5fb9e4" }
 serde_json.workspace = true
 hex.workspace = true
 sha2.workspace = true
