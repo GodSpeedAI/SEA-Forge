@@ -2868,7 +2868,14 @@ async fn dispatch_bounded(
 /// reuses `is_protected` — the one exhaustive match — so the set of deduped
 /// verbs cannot drift from the set of governed ones.
 fn dedupe_key(request: &Request, raw_line: &str) -> Option<(String, String, String)> {
-    if matches!(request, Request::RequestGetStatus { .. }) {
+    // Reads that record no outcome are never deduped: the status poll, and
+    // the assignment-binding read (its handler returns the joined binding
+    // without recording one, so a deduped retry would answer `pending`
+    // forever instead of re-running the membership check).
+    if matches!(
+        request,
+        Request::RequestGetStatus { .. } | Request::AssignmentBindingGet { .. }
+    ) {
         return None;
     }
     if !crate::identity::is_protected(request) {

@@ -3,8 +3,10 @@
 //!
 //! Everything is read from the case store under the caller's lock discipline
 //! and re-derived, never taken from a caller. The binding's digest recomputes
-//! over its own members; the row's link and run must exist and name the same
-//! episode and assignment. A legacy row (written before the binding existed,
+//! over its own members; the latest row's link and the run recorded for it
+//! must exist and name the same episode and assignment (on a resume the
+//! binding still cites the first transition's pair — the read joins the
+//! current one, never the binding's). A legacy row (written before the binding existed,
 //! so no `binding` member), a partial append (a binding whose link or run is
 //! missing, or whose join names another episode), and a tampered digest all
 //! fail closed with `ASSIGNMENT_BINDING_INVALID`: the reader never repairs,
@@ -145,41 +147,53 @@ pub fn read(root: &Path, case_id: &str, assignment_id: &str) -> Result<Value, Va
     if binding["binding_digest"] != digest_of(&body).unwrap_or_default().as_str() {
         return Err(refuse("the binding digest does not recompute"));
     }
-    // The exact link and run, naming the same episode and assignment.
+    // The exact link and run of the LATEST transition, naming the same
+    // episode and assignment. The binding is immutable: on a resume it still
+    // cites the first transition's pair, while the latest row carries the new
+    // transition's link (ADR-015). `get` keys membership on that link, so the
+    // join must too — otherwise an entitled caller receives the previous
+    // transition's link and run, and a partial append (resumed row and link
+    // written, run not yet) would still read as complete. Either record
+    // missing refuses; the binding's pair is never substituted.
     let episode_ref = bound["episode_ref"].clone();
+    let current_link_id = row["link_id"]
+        .as_str()
+        .ok_or_else(|| refuse("the latest row carries no link_id for its transition"))?;
     let links = read_store("field-links.jsonl")?;
     let link = links
         .iter()
         .rev()
-        .find(|l| l["link_id"] == binding["link_id"])
+        .find(|l| l["link_id"] == current_link_id)
         .ok_or_else(|| {
-            refuse("the binding cites a link that was never written (partial append)")
+            refuse("the latest row cites a link that was never written (partial append)")
         })?;
     if link["case_id"].as_str() != Some(case_id)
         || link["assignment_id"].as_str() != Some(assignment_id)
         || link["episode_ref"] != episode_ref
     {
         return Err(refuse(
-            "the binding's link names another episode or assignment",
+            "the current link names another episode or assignment",
         ));
     }
     let runs = read_store("field-runs.jsonl")?;
     let run = runs
         .iter()
         .rev()
-        .find(|r| r["run_id"] == binding["run_id"])
-        .ok_or_else(|| refuse("the binding cites a run that was never written (partial append)"))?;
+        .find(|r| r["link_id"] == current_link_id)
+        .ok_or_else(|| {
+            refuse("the current link cites a run that was never written (partial append)")
+        })?;
     if run["case_id"].as_str() != Some(case_id)
-        || run["link_id"] != binding["link_id"]
+        || run["link_id"] != current_link_id
         || run["episode_ref"] != episode_ref
     {
-        return Err(refuse("the binding's run names another episode or link"));
+        return Err(refuse("the current run names another episode or link"));
     }
     Ok(json!({
         "case_id": case_id,
         "episode_key": {"case_id": case_id, "plan_item_id": item, "n": n},
         "assignment": bound,
-        "link_id": binding["link_id"], "run_id": binding["run_id"],
+        "link_id": current_link_id, "run_id": run["run_id"],
         "world_ref": binding["world_ref"], "episode_kind": binding["episode_kind"],
         "binding_digest": binding["binding_digest"],
         "version": binding["version"], "recorded_at": binding["recorded_at"],
@@ -264,6 +278,105 @@ mod tests {
     }
 
     const EPISODE: &str = "episode:case-0001:item-03:1@sha256:1f1e2e28b65a8957374e40e7e85c67309c07a6577ad8f997b12b4ce9ce866879";
+
+    /// A resumed assignment's stores: the issued row (binding B1 on
+    /// link-0001/run-0001), then the resumed row the gate appended — new
+    /// `link_id`, binding copied verbatim — with the new link and run. The
+    /// old link's delegate differs so entitlement via the current link only
+    /// can be told apart from entitlement via the binding's pair.
+    fn resumed_stores() -> (Value, Value, Value, Value, Value, Value) {
+        let (row, mut link, mut run) = joined_stores(EPISODE);
+        link["delegate"] = json!("agent:http://127.0.0.1:9000/agent");
+        run["actor"] = json!("agent:http://127.0.0.1:9000/agent");
+        let resumed = json!({"assignment_id": "assign:case-0001:item-03:1:1",
+                             "state": "resumed",
+                             "episode_key": {"case_id": "case-0001", "plan_item_id": "item-03", "n": 1},
+                             "link_id": "link-0002", "at": "2026-11-20T10:00:01Z",
+                             "binding": row["binding"].clone()});
+        let link2 = json!({"link_id": "link-0002", "case_id": "case-0001",
+                           "episode_ref": EPISODE,
+                           "assignment_id": "assign:case-0001:item-03:1:1",
+                           "delegator": "operator_local", "gateway_actor": null,
+                           "delegate": "agent:http://127.0.0.1:8099/agent",
+                           "issued_at": "2026-11-20T10:00:00Z",
+                           "expires_at": "2026-11-20T18:00:00Z"});
+        let run2 = json!({"run_id": "run-0002", "case_id": "case-0001",
+                          "episode_ref": EPISODE, "verb": "delegate",
+                          "role": "executor", "actor": "agent:http://127.0.0.1:8099/agent",
+                          "on_behalf_of": "operator_local", "delegated": true,
+                          "link_id": "link-0002", "workspace_ref": "ws:agent:y",
+                          "started_at": "2026-11-20T10:00:01Z",
+                          "recorded_at": "2026-11-20T10:00:01Z"});
+        (row, link, run, resumed, link2, run2)
+    }
+
+    #[test]
+    fn a_resume_read_joins_the_current_link_and_run_not_the_bindings_pair() {
+        let root = tempfile::tempdir().unwrap();
+        let (row, link, run, resumed, link2, run2) = resumed_stores();
+        write(
+            root.path(),
+            "field-assignments.jsonl",
+            &[row.clone(), resumed],
+        );
+        write(root.path(), "field-links.jsonl", &[link.clone(), link2]);
+        write(root.path(), "field-runs.jsonl", &[run, run2]);
+        // `get` (unlike `read`) requires the case document to resolve.
+        std::fs::write(root.path().join("cases/case-0001/case.json"), "{}").unwrap();
+        // The binding is immutable (still cites link-0001/run-0001 and its
+        // digest recomputes over that pair); the read joins the CURRENT
+        // transition's pair — the latest row's link and its run (ADR-015).
+        let joined = read(root.path(), "case-0001", "assign:case-0001:item-03:1:1").unwrap();
+        assert_eq!(joined["link_id"], "link-0002", "{joined}");
+        assert_eq!(joined["run_id"], "run-0002", "{joined}");
+        assert_eq!(joined["link"]["link_id"], "link-0002", "{joined}");
+        assert_eq!(joined["run"]["run_id"], "run-0002", "{joined}");
+        assert_eq!(joined["binding_digest"], row["binding"]["binding_digest"]);
+        assert_eq!(joined["assignment"], row["binding"]["assignment"]);
+        // Entitlement follows the current link: its delegate is served the
+        // current pair; the previous link's delegate (not a member of the
+        // current link) gets the hidden answer.
+        let served = get(
+            root.path(),
+            "case-0001",
+            "assign:case-0001:item-03:1:1",
+            "agent:http://127.0.0.1:8099/agent",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(served["binding"]["run_id"], "run-0002", "{served}");
+        let hidden = get(
+            root.path(),
+            "case-0001",
+            "assign:case-0001:item-03:1:1",
+            "agent:http://127.0.0.1:9000/agent",
+        );
+        assert!(matches!(hidden, Err(ForgeError::Input(_))), "{hidden:?}");
+    }
+
+    #[test]
+    fn a_resume_without_the_new_run_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let (row, link, run, resumed, link2, _) = resumed_stores();
+        write(root.path(), "field-assignments.jsonl", &[row, resumed]);
+        write(root.path(), "field-links.jsonl", &[link, link2]);
+        write(root.path(), "field-runs.jsonl", &[run]);
+        // The append stopped after the resumed row and its link: the old run
+        // must not stand in for the current transition's run.
+        let refused = read(root.path(), "case-0001", "assign:case-0001:item-03:1:1").unwrap_err();
+        assert_eq!(refused["code"], "ASSIGNMENT_BINDING_INVALID");
+    }
+
+    #[test]
+    fn a_resume_without_the_new_link_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let (row, link, run, resumed, _, run2) = resumed_stores();
+        write(root.path(), "field-assignments.jsonl", &[row, resumed]);
+        write(root.path(), "field-links.jsonl", &[link]);
+        write(root.path(), "field-runs.jsonl", &[run, run2]);
+        let refused = read(root.path(), "case-0001", "assign:case-0001:item-03:1:1").unwrap_err();
+        assert_eq!(refused["code"], "ASSIGNMENT_BINDING_INVALID");
+    }
 
     #[test]
     fn a_recorded_binding_joins_case_episode_assignment_link_and_run() {

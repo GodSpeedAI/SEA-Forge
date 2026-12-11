@@ -389,6 +389,40 @@ fn write_lines(path: &Path, lines: &[Value]) {
     fs::write(path, text).unwrap();
 }
 
+/// Bytes of every file under the case dir (plus the interaction spool an
+/// execution would append to), keyed by root-relative path: the protected
+/// stores a denied request must leave untouched, observed exactly.
+fn store_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![case_dir(root)];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(bytes) = fs::read(&path) {
+                out.insert(
+                    path.strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned(),
+                    bytes,
+                );
+            }
+        }
+    }
+    let spool = root
+        .join("interaction-events")
+        .join(format!("{CASE}.jsonl"));
+    if let Ok(bytes) = fs::read(&spool) {
+        out.insert(format!("interaction-events/{CASE}.jsonl"), bytes);
+    }
+    out
+}
+
 fn parse_ref(r: &str) -> (String, String, u64, String) {
     let rest = r.strip_prefix("episode:").unwrap();
     let (head, digest) = rest.split_once("@sha256:").unwrap();
@@ -1326,6 +1360,31 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
     if !case.is_null() && request["episode_ref"].is_object() {
         seed_decision(root.path(), s);
     }
+    // WP-23 (resume check): the binding a seeded interrupted assignment
+    // carries, saved before the request so the row a resume appends can be
+    // compared against it exactly — the seed itself must not satisfy the
+    // check. `seeded_rows` is the assignment-row count the seed left.
+    let (seeded_binding, seeded_rows) = if extra["seed_binding"] == true {
+        let rows: Vec<Value> =
+            fs::read_to_string(case_dir(root.path()).join("field-assignments.jsonl"))
+                .map(|t| {
+                    t.lines()
+                        .filter_map(|l| serde_json::from_str(l).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+        (
+            rows.last()
+                .map(|r| r["binding"].clone())
+                .filter(|b| b.is_object()),
+            rows.len(),
+        )
+    } else {
+        (None, 0)
+    };
+    // WP-23 (denied-path check): the protected stores as the request finds
+    // them; an assignment-approval refusal must leave them byte-identical.
+    let before_call = store_snapshot(root.path());
     let mut cell = authenticated::Cell::start(cfg).await;
     let got = if suspend_after_admission {
         let pause = sea_forge_server::pause_after_admission(root.path());
@@ -1351,6 +1410,7 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
         )
         .await
     };
+    let after_call = (!suspend_after_admission).then(|| store_snapshot(root.path()));
     cell.shutdown().await;
     if suspend_after_admission {
         return if got["code"] == "CASE_SUSPENDED" {
@@ -1490,6 +1550,55 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
             "the binding digest does not recompute"
         );
     }
+    if s["expect"]["outcome"] != "refused" {
+        if let Some(seeded) = &seeded_binding {
+            // WP-23 (resume): acceptance alone is not the claim. The gate
+            // must append exactly one new `resumed` row carrying the seeded
+            // binding verbatim (approval is a property of the id) on the NEW
+            // transition's link, joined by that transition's link and run.
+            // Checked against the row appended by this request, so the seed
+            // cannot satisfy it.
+            let read_rows = |name: &str| -> Result<Vec<Value>, String> {
+                let text = fs::read_to_string(case_dir(root.path()).join(name))
+                    .map_err(|e| e.to_string())?;
+                text.lines()
+                    .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+                    .collect()
+            };
+            let assignments = read_rows("field-assignments.jsonl")?;
+            let links = read_rows("field-links.jsonl")?;
+            let runs = read_rows("field-runs.jsonl")?;
+            assert_eq!(
+                assignments.len(),
+                seeded_rows + 1,
+                "a resume appends exactly one assignment row"
+            );
+            let row = assignments.last().ok_or("missing resumed row")?;
+            let link = links.last().ok_or("missing resume link")?;
+            let run = runs.last().ok_or("missing resume run")?;
+            assert_eq!(row["state"], "resumed", "the appended row is the resume");
+            assert_eq!(
+                row["binding"], *seeded,
+                "the resumed row does not carry the recorded binding verbatim"
+            );
+            assert_eq!(
+                row["link_id"], link["link_id"],
+                "the resumed row and its link differ"
+            );
+            assert_ne!(
+                row["link_id"], seeded["link_id"],
+                "a resume mints the new transition's link, not the recorded one"
+            );
+            assert_eq!(
+                run["link_id"], link["link_id"],
+                "the resume run cites another link"
+            );
+            assert_ne!(
+                run["run_id"], seeded["run_id"],
+                "a resume starts a new run, not the recorded one"
+            );
+        }
+    }
     let expect = &s["expect"];
     if expect["outcome"] == "refused" {
         compare(expect, &got)?;
@@ -1497,6 +1606,23 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
             return Err(format!(
                 "a gate refusal must carry no_side_effect: true: {got}"
             ));
+        }
+        // WP-23: an assignment-approval refusal is a denied path: prove
+        // absence of side effects and absence of execution. No run, link,
+        // assignment or decision-use row may appear, and no run event may be
+        // spooled — byte-identical stores mean the request never reached the
+        // execution the gate admits to.
+        if matches!(
+            expect["code"].as_str().unwrap_or(""),
+            "ASSIGNMENT_APPROVAL_REQUIRED"
+                | "ASSIGNMENT_APPROVAL_INVALID"
+                | "ASSIGNMENT_APPROVAL_MISMATCH"
+        ) {
+            assert_eq!(
+                after_call.as_ref(),
+                Some(&before_call),
+                "assignment-approval refusal left side effects or reached execution: {got}"
+            );
         }
         Ok(())
     } else {
@@ -3688,6 +3814,18 @@ async fn assignment_binding_get_serves_the_delegator_and_fails_closed() {
     );
     assert_eq!(binding["run"]["on_behalf_of"], "operator_local");
 
+    // A read carrying a request_id is not a mutation: it must not be deduped
+    // into a pending correlation record (the handler records no outcome), so
+    // an identical retry reads current state instead of answering
+    // `status: "pending"` forever.
+    let deduped = json!({"verb": "assignment_binding_get", "case_id": CASE,
+                         "assignment_id": assignment_id, "request_id": "req-binding-read-1",
+                         "actor": {"actor_id": "operator_local", "role": "operator"}});
+    for _ in 0..2 {
+        let again = cell.call_for(&delegator, deduped.clone()).await;
+        assert_eq!(again["binding"]["run_id"], "run-0001", "{again}");
+    }
+
     // An outsider, and an unknown assignment, get the SAME answer: the
     // binding's existence is not revealed (the section 9 read rule).
     let denied = cell
@@ -3736,14 +3874,81 @@ const BINDING_MEMBERS: &[&str] = &[
     "recorded_at",
 ];
 
-/// The real binary, stopped when the journey ends however it ends.
-struct RealServer(std::process::Child);
+/// The real binary, stopped when the journey ends however it ends. The
+/// guard also owns the socket: a post-start assertion failure never reaches
+/// the journey's explicit removal, and a stale socket file must not satisfy
+/// a later run's readiness check.
+struct RealServer {
+    child: std::process::Child,
+    socket: PathBuf,
+}
 
 impl Drop for RealServer {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.socket);
     }
+}
+
+/// Run a child to completion bounded by `timeout`, draining both pipes
+/// concurrently so a verbose child cannot deadlock on a full pipe buffer. A
+/// child that starts but never exits is killed and reaped, its partial
+/// output reported, instead of blocking the suite — and the real server's
+/// drop — forever.
+fn run_bounded(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> (std::process::ExitStatus, String) {
+    use std::io::Read;
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the bounded subprocess spawned");
+    let drain = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let stdout = child
+        .stdout
+        .take()
+        .map(|s| drain(Box::new(s) as Box<dyn Read + Send>));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|s| drain(Box::new(s) as Box<dyn Read + Send>));
+    let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
+        handle.and_then(|h| h.join().ok()).unwrap_or_default()
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().expect("the bounded subprocess status") {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let partial = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&collect(stdout)),
+                    String::from_utf8_lossy(&collect(stderr))
+                );
+                panic!(
+                    "the subprocess timed out after {timeout:?} and was killed; partial output:\n{partial}"
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&collect(stdout)),
+        String::from_utf8_lossy(&collect(stderr))
+    );
+    (status, text)
 }
 
 /// One NDJSON request over a cell's public socket: connect, send, read one line.
@@ -3875,8 +4080,8 @@ async fn wp23_joined_cognate_journey_against_the_real_server() {
         .to_string(),
     )
     .unwrap();
-    let mut server = RealServer(
-        std::process::Command::new(env!("CARGO_BIN_EXE_sea-forge-server"))
+    let mut server = RealServer {
+        child: std::process::Command::new(env!("CARGO_BIN_EXE_sea-forge-server"))
             .env("SEA_FORGE_ROOT", root.path())
             .env("SEA_FORGE_SOCKET", &socket)
             .env("RUST_LOG", "info")
@@ -3884,10 +4089,11 @@ async fn wp23_joined_cognate_journey_against_the_real_server() {
             .stderr(std::process::Stdio::inherit())
             .spawn()
             .expect("failed to spawn sea-forge-server"),
-    );
+        socket: socket.clone(),
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !socket.exists() && std::time::Instant::now() < deadline {
-        if let Some(status) = server.0.try_wait().unwrap() {
+        if let Some(status) = server.child.try_wait().unwrap() {
             panic!("the real server exited {status:?} before publishing its socket");
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -4018,22 +4224,16 @@ async fn wp23_joined_cognate_journey_against_the_real_server() {
         "field-links.jsonl",
         "field-runs.jsonl",
     ];
-    let before = stores.map(|name| rows(name).len());
-    let out = std::process::Command::new("bun")
-        .args([
-            "test",
-            "packages/protocol-connect-bun/test/sea-admission.live.test.ts",
-        ])
-        .current_dir(&cognate)
-        .env("WP23_JOINED_LIVE", live.to_string())
-        .output()
-        .expect("bun is installed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(out.status.success(), "Cognate's live suite failed:\n{text}");
+    let before = stores.map(|name| fs::read(case_dir(root.path()).join(name)).unwrap_or_default());
+    let mut bun = std::process::Command::new("bun");
+    bun.args([
+        "test",
+        "packages/protocol-connect-bun/test/sea-admission.live.test.ts",
+    ])
+    .current_dir(&cognate)
+    .env("WP23_JOINED_LIVE", live.to_string());
+    let (status, text) = run_bounded(&mut bun, std::time::Duration::from_secs(120));
+    assert!(status.success(), "Cognate's live suite failed:\n{text}");
     assert_eq!(bun_count(&text, "fail"), 0, "{text}");
     assert_eq!(
         bun_count(&text, "skip"),
@@ -4042,11 +4242,12 @@ async fn wp23_joined_cognate_journey_against_the_real_server() {
     );
     assert_eq!(bun_count(&text, "pass"), 5, "{text}");
 
-    // The Cognate half only read: the cell's stores are as the delegate left them.
+    // The Cognate half only read: the cell's stores are byte-identical to as
+    // the delegate left them (a rewritten row is a write even when the row
+    // count is unchanged). The socket goes with the server guard's drop.
     assert_eq!(
-        stores.map(|name| rows(name).len()),
+        stores.map(|name| fs::read(case_dir(root.path()).join(name)).unwrap_or_default()),
         before,
         "a denied Cognate start wrote to the SEA cell"
     );
-    let _ = fs::remove_file(&socket);
 }
