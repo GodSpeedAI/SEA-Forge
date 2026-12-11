@@ -1063,6 +1063,7 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::CaseTerminate { .. }
         | Request::CaseAdvance { .. }
         | Request::ItemExecute { .. }
+        | Request::AssignmentDelegateAdmit { .. }
         | Request::HumanTaskComplete { .. } => true,
 
         // Read-only projections and protocol chatter. An old client that never

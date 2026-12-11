@@ -12,6 +12,14 @@
     {
       "file": "error-approval-required.json",
       "def": "Error"
+    },
+    {
+      "file": "admission-request.json",
+      "def": "AdmissionRequest"
+    },
+    {
+      "file": "admission-result.json",
+      "def": "AdmissionResult"
     }
   ],
   "invalid": [
@@ -49,6 +57,12 @@
       "file": "binding-digest-not-sha256.json",
       "def": "Binding",
       "pointer": "/binding_digest",
+      "contains": "does not match"
+    },
+    {
+      "file": "admission-request-bad-delegate-principal.json",
+      "def": "AdmissionRequest",
+      "pointer": "/delegate_principal",
       "contains": "does not match"
     }
   ],

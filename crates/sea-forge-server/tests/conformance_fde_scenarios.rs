@@ -3858,6 +3858,411 @@ async fn assignment_binding_get_serves_the_delegator_and_fails_closed() {
 }
 
 // ---------------------------------------------------------------------------
+// #226 L1: record-only delegate admission (`assignment_delegate_admit`).
+// Admission validates and freezes exactly like `delegate`, writes the link,
+// the admitted run record and the binding, and executes nothing: the binding
+// read then answers for an admitted binding exactly as for a delegated one.
+// ---------------------------------------------------------------------------
+
+const ADMIT_ASSIGN: &str = "assign:case-0001:item-03:1:1";
+const ADMIT_WORLD: &str =
+    "world:seed@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+fn admission_approval() -> Value {
+    json!({
+        "domain_meaning": "An evidence record names an independent source.",
+        "context_refs": [{"ref": "doc:handoff-note-1", "trust": "untrusted_reference"}],
+        "budget": [
+            {"currency": "time", "limit": 14400, "unit": "seconds"},
+            {"currency": "attention", "limit": "unknown", "unit": "operator_minutes"},
+            {"currency": "money", "limit": 5, "unit": "USD"},
+            {"currency": "risk", "limit": "unknown", "unit": "class"},
+            {"currency": "recovery", "limit": 1, "unit": "revert_steps"}
+        ]
+    })
+}
+
+fn admit_frame(request_id: &str, delegate_principal: &str, assignment: Option<Value>) -> Value {
+    let mut frame = json!({
+        "verb": "assignment_delegate_admit", "case_id": CASE,
+        "episode_ref": {"case_id": CASE, "plan_item_id": "item-03", "n": 1, "kind": "evaluated"},
+        "assignment_id": ADMIT_ASSIGN,
+        "instruction": "Record the verifier's observation for gate G3.",
+        "delegate_principal": delegate_principal,
+        "request_id": request_id,
+        "actor": {"actor_id": "operator_local", "role": "operator"},
+    });
+    if let Some(approval) = assignment {
+        frame["assignment"] = approval;
+    }
+    frame
+}
+
+/// A Field Case cell with one complete freeze and no program-execution
+/// decision: admission executes nothing, so it needs none.
+struct AdmissionCell {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    cell: authenticated::Cell,
+}
+
+async fn admission_cell() -> AdmissionCell {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let mut seed = Seed::new(&root, Some("fde.field_case@1"));
+    seed.field_case_document(1);
+    seed.plan(&[("item-03".into(), true), ("item-99".into(), true)]);
+    let key = json!({"case_id": CASE, "plan_item_id": "item-03", "n": 1});
+    let digest = "cd".repeat(32);
+    seed.freeze(
+        &key,
+        "evaluated",
+        ADMIT_WORLD,
+        "case-keeper/rec-seed",
+        &digest,
+    );
+    let episode_ref = format!("episode:{CASE}:item-03:1@sha256:{digest}");
+    seed.anchor(
+        "freeze",
+        "seed-freeze",
+        &episode_ref,
+        &digest,
+        KEEPER,
+        "2026-11-14T08:00:00Z",
+    );
+    write_fde_config(&root, Some(KEEPER), None);
+    let actors = [
+        Actor {
+            id: "operator_local".into(),
+            role: ActorRole::Operator,
+        },
+        Actor {
+            id: "outsider".into(),
+            role: ActorRole::Operator,
+        },
+        Actor {
+            id: "wb-delegate-1".into(),
+            role: ActorRole::Agent,
+        },
+    ];
+    let cell = authenticated::Cell::start(config(&root, &actors)).await;
+    AdmissionCell {
+        _dir: dir,
+        root,
+        cell,
+    }
+}
+
+fn admit_rows(root: &Path) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let read = |name: &str| -> Vec<Value> {
+        fs::read_to_string(case_dir(root).join(name))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    };
+    (
+        read("field-assignments.jsonl"),
+        read("field-links.jsonl"),
+        read("field-runs.jsonl"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_records_a_binding_the_read_serves() {
+    let mut c = admission_cell().await;
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let episode_ref = format!("episode:{CASE}:item-03:1@sha256:{}", "cd".repeat(32));
+
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-admit-1", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(got["outcome"], "admitted", "{got}");
+    assert_eq!(got["reused"], false, "{got}");
+    assert_valid(
+        "urn:sea-forge:fde:assignment-binding:v1#/$defs/AdmissionResult",
+        &got,
+    );
+    let binding = &got["binding"];
+    assert_eq!(got["binding_digest"], binding["binding_digest"], "{got}");
+    assert_eq!(binding["assignment"]["episode_ref"], episode_ref, "{got}");
+    assert_eq!(
+        binding["assignment"]["brief"]["adoptable_problem"],
+        "Record the verifier's observation before settling the episode.",
+        "{got}"
+    );
+    assert_eq!(
+        binding["assignment"]["brief"]["instruction"],
+        "Record the verifier's observation for gate G3.",
+        "{got}"
+    );
+    // The digest recomputes over exactly the delegate path's composition.
+    let bound = &binding["assignment"];
+    let body = json!({"assignment_id": bound["assignment_id"],
+                      "episode_ref": bound["episode_ref"], "brief": bound["brief"],
+                      "budget": bound["budget"], "link_id": binding["link_id"],
+                      "run_id": binding["run_id"]});
+    assert_eq!(
+        binding["binding_digest"],
+        digest_of(&body).unwrap(),
+        "{got}"
+    );
+
+    // The stores hold exactly the admitted link, run and binding row; nothing
+    // executed (no decision consumed, no interaction event spooled).
+    let (assignments, links, runs) = admit_rows(&c.root);
+    assert_eq!(assignments.len(), 1, "{assignments:?}");
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(assignments[0]["binding"], *binding, "{assignments:?}");
+    assert_eq!(links[0]["delegate"], "wb-delegate-1", "{links:?}");
+    assert_eq!(links[0]["delegator"], "operator_local", "{links:?}");
+    let issued =
+        sea_forge_core::timefmt::parse_rfc3339(links[0]["issued_at"].as_str().unwrap()).unwrap();
+    let expires =
+        sea_forge_core::timefmt::parse_rfc3339(links[0]["expires_at"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (expires - issued).whole_seconds(),
+        8 * 3600,
+        "the admitted link carries the delegate path's 8h TTL: {links:?}"
+    );
+    assert_eq!(runs[0]["verb"], "assignment_delegate_admit", "{runs:?}");
+    assert_eq!(runs[0]["actor"], "wb-delegate-1", "{runs:?}");
+    assert_eq!(runs[0]["on_behalf_of"], "operator_local", "{runs:?}");
+    assert_eq!(runs[0]["delegated"], true, "{runs:?}");
+    assert!(runs[0]["decision_id"].is_null(), "{runs:?}");
+    assert!(
+        !c.root
+            .join("interaction-events")
+            .join(format!("{CASE}.jsonl"))
+            .exists(),
+        "admission spooled an execution interaction event"
+    );
+    assert!(
+        !case_dir(&c.root)
+            .join("field-exec-decisions.jsonl")
+            .exists(),
+        "admission consumed a program-execution decision"
+    );
+
+    // The trusted read serves the admitted binding to its delegate and its
+    // delegator identically to a delegated one; an outsider gets the hidden
+    // answer, identical to an unknown assignment.
+    let ask = |actor_id: &str, role: &str, assignment_id: &str| {
+        json!({"verb": "assignment_binding_get", "case_id": CASE,
+               "assignment_id": assignment_id,
+               "actor": {"actor_id": actor_id, "role": role}})
+    };
+    let delegate = authenticated::principal("wb-delegate-1", ActorRole::Agent);
+    let served = c
+        .cell
+        .call_for(&delegate, ask("wb-delegate-1", "agent", ADMIT_ASSIGN))
+        .await;
+    assert_eq!(
+        served["binding"]["binding_digest"], got["binding_digest"],
+        "{served}"
+    );
+    assert_eq!(
+        served["binding"]["link"]["delegate"], "wb-delegate-1",
+        "{served}"
+    );
+    assert_eq!(
+        served["binding"]["run"]["verb"], "assignment_delegate_admit",
+        "{served}"
+    );
+    let outsider = authenticated::principal("outsider", ActorRole::Operator);
+    let denied = c
+        .cell
+        .call_for(&outsider, ask("outsider", "operator", ADMIT_ASSIGN))
+        .await;
+    let unknown = c
+        .cell
+        .call_for(
+            &operator,
+            ask("operator_local", "operator", "assign:case-0001:item-03:9:9"),
+        )
+        .await;
+    assert_eq!(denied, unknown, "membership leaked: {denied} vs {unknown}");
+    assert!(denied.get("binding").is_none(), "{denied}");
+
+    // Re-admission with the identical approval reuses the recorded binding:
+    // same digest, link and run, and not one store byte changes.
+    let before = store_snapshot(&c.root);
+    let again = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-admit-2", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(again["outcome"], "admitted", "{again}");
+    assert_eq!(again["reused"], true, "{again}");
+    assert_eq!(again["binding_digest"], got["binding_digest"], "{again}");
+    assert_eq!(again["link_id"], got["link_id"], "{again}");
+    assert_eq!(again["run_id"], got["run_id"], "{again}");
+    assert_eq!(store_snapshot(&c.root), before, "re-admission wrote rows");
+
+    // An exact retry under the first request_id returns the recorded outcome
+    // (this mutation is deduped, never pending forever) and writes nothing.
+    let retried = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-admit-1", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(retried["outcome"], "admitted", "{retried}");
+    assert_eq!(
+        retried["binding_digest"], got["binding_digest"],
+        "{retried}"
+    );
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "a deduped retry wrote rows"
+    );
+    c.cell.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_refusals_leave_the_store_untouched() {
+    let mut c = admission_cell().await;
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let before = store_snapshot(&c.root);
+
+    // Missing approval.
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-refuse-1", "wb-delegate-1", None),
+        )
+        .await;
+    assert_eq!(got["code"], "ASSIGNMENT_APPROVAL_REQUIRED", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "missing approval wrote rows"
+    );
+
+    // Invalid approval: a currency repeated.
+    let mut bad = admission_approval();
+    bad["budget"][4]["currency"] = json!("attention");
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-refuse-2", "wb-delegate-1", Some(bad)),
+        )
+        .await;
+    assert_eq!(got["code"], "ASSIGNMENT_APPROVAL_INVALID", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "invalid approval wrote rows"
+    );
+
+    // A delegate principal that is not provisionable actorId form.
+    for (i, principal) in ["agent:http://127.0.0.1:8099/agent", "", "-wb-delegate-1"]
+        .into_iter()
+        .enumerate()
+    {
+        let got = c
+            .cell
+            .call_for(
+                &operator,
+                admit_frame(
+                    &format!("req-refuse-p{i}"),
+                    principal,
+                    Some(admission_approval()),
+                ),
+            )
+            .await;
+        assert_eq!(got["code"], "SCHEMA_INVALID", "{principal}: {got}");
+        assert_eq!(got["no_side_effect"], true, "{got}");
+    }
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "an invalid delegate principal wrote rows"
+    );
+
+    // Admit, then re-admit with a different approval: mismatch, nothing written.
+    let admitted = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-refuse-ok", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(admitted["outcome"], "admitted", "{admitted}");
+    let admitted_snapshot = store_snapshot(&c.root);
+    let mut different = admission_approval();
+    different["domain_meaning"] = json!("A different reading of the record.");
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-refuse-3", "wb-delegate-1", Some(different)),
+        )
+        .await;
+    assert_eq!(got["code"], "ASSIGNMENT_APPROVAL_MISMATCH", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert_eq!(
+        store_snapshot(&c.root),
+        admitted_snapshot,
+        "a mismatched re-admission wrote rows"
+    );
+
+    // Same approval, another delegate principal: also a mismatch — the
+    // returned binding must name the principal the caller asked for.
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-refuse-4", "wb-delegate-2", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(got["code"], "ASSIGNMENT_APPROVAL_MISMATCH", "{got}");
+    assert_eq!(store_snapshot(&c.root), admitted_snapshot);
+    c.cell.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_refuses_a_legacy_assignment_row() {
+    let mut c = admission_cell().await;
+    write_lines(
+        &case_dir(&c.root).join("field-assignments.jsonl"),
+        &[json!({"assignment_id": ADMIT_ASSIGN, "state": "issued",
+                 "episode_key": {"case_id": CASE, "plan_item_id": "item-03", "n": 1},
+                 "link_id": "link-0000", "at": "2026-11-20T09:00:00Z"})],
+    );
+    let before = store_snapshot(&c.root);
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-legacy-1", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(got["code"], "ASSIGNMENT_APPROVAL_MISMATCH", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "a legacy refusal wrote rows"
+    );
+    c.cell.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
 // WP-23: the joined production journey. The REAL server binary produces the
 // binding; Cognate's production admission provider consumes it.
 // ---------------------------------------------------------------------------

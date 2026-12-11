@@ -1,6 +1,8 @@
 //! The execution gate (WP-21 part A, `contracts/fde/README.md` §7): I-1 "freeze
 //! before move" enforced where work starts, on the verbs `item_execute`,
-//! `case_advance`, `delegate` (`agent_run.delegate`) and `human_task_complete`.
+//! `case_advance`, `delegate` (`agent_run.delegate`) and `human_task_complete`,
+//! plus `assignment_delegate_admit` (#226 L1): the record-only delegate
+//! admission, which binds exactly like `delegate` and executes nothing.
 //!
 //! The case is resolved HERE, from `case_id` and the case store, never from a
 //! tag the caller sends: the template comes from `cases/<case_id>/plan.json`
@@ -36,6 +38,12 @@ pub enum Verb {
     ItemExecute,
     CaseAdvance,
     Delegate,
+    /// Record-only delegate admission (#226 L1, Route A R1): validates and
+    /// freezes exactly like `Delegate` and writes the link, the admitted run
+    /// record and the binding — and executes nothing. No program-execution
+    /// decision is consumed (nothing runs), and re-admission with the
+    /// identical approval returns the recorded binding without writing.
+    DelegateAdmit,
     HumanTaskComplete,
 }
 
@@ -56,6 +64,9 @@ pub struct GateInput<'a> {
     /// `delegate`: the request's instruction (the Brief's `instruction`; the
     /// approval does not repeat it).
     pub instruction: Option<&'a str>,
+    /// `assignment_delegate_admit`: the Workbench agent principal the admitted
+    /// link names as its delegate, verbatim (provisionable actorId form).
+    pub delegate_principal: Option<&'a str>,
     /// The `delegate` endpoint (names the delegated agent).
     pub endpoint: Option<&'a str>,
     /// The authenticated principal of the request, when one was resolved.
@@ -86,6 +97,12 @@ pub struct Admission {
     pub episode: Option<Episode>,
     /// A transition-only advance: `(item_id, "skip" | "complete")`, nothing is executed.
     pub transitions: Vec<(String, String)>,
+    /// The binding this admission recorded (or, on a record-only re-admission,
+    /// the binding already recorded under this assignment id).
+    pub assignment_binding: Option<Value>,
+    /// A record-only re-admission returned the recorded binding and wrote
+    /// nothing.
+    pub binding_reused: bool,
 }
 
 /// A gate item completes only on a passing assessment, and a hard gate is not
@@ -161,6 +178,7 @@ pub fn recheck_human_completion(root: &Path, case_id: &str, item: &str) -> Resul
             assignment_id: None,
             assignment: None,
             instruction: None,
+            delegate_principal: None,
             endpoint: None,
             actor: None,
             gateway_actor: None,
@@ -193,6 +211,7 @@ pub fn recheck_transitions(
             assignment_id: None,
             assignment: None,
             instruction: None,
+            delegate_principal: None,
             endpoint: None,
             actor: None,
             gateway_actor: None,
@@ -383,6 +402,18 @@ pub fn parse_assignment_parts(id: &str) -> Option<(String, String, u64, u64)> {
     parse_assignment(id)
 }
 
+/// The provisionable actorId form of `assignment_delegate_admit`'s
+/// `delegate_principal` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`): the Workbench
+/// agent-session principal the admitted link names, verbatim. A form that
+/// cannot be provisioned there (a colon-bearing endpoint identity, say) could
+/// never present as the link's delegate, so it is refused at admission.
+fn delegate_principal_is_valid(principal: &str) -> bool {
+    let mut chars = principal.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+        && principal.len() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// The five SOP 5.1 currencies each appear exactly once (assignment.v1 checks
 /// the count; uniqueness is semantic, `ASSIGNMENT_BUDGET_INVALID`).
 fn currencies_unique(budget: &Value) -> bool {
@@ -446,6 +477,10 @@ impl From<Value> for AdmissionError {
 /// The caller holds the case lock.
 pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError> {
     let delegate = input.verb == Verb::Delegate;
+    let admit_only = input.verb == Verb::DelegateAdmit;
+    // The two verbs that bind an approved assignment (assignment-binding.v1):
+    // `delegate` executes under the binding, `DelegateAdmit` only records it.
+    let binding_verb = delegate || admit_only;
     let unresolved = |why: &str| AdmissionError::refuse("CASE_UNRESOLVED", why, None);
     // R9: the case is resolved from the store. A `delegate` whose case does not
     // resolve fails closed (never assumed plain); the other verbs keep their
@@ -460,7 +495,7 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
         .as_ref()
         .is_some_and(|dir| dir.join("case.json").exists());
     if !known {
-        return if delegate {
+        return if binding_verb {
             Err(unresolved("case_id does not resolve to a case"))
         } else {
             Ok(Admission::default())
@@ -469,10 +504,20 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
     let dir = dir.expect("a known case has a snapshot directory");
     let template = match template_of(&dir) {
         Ok(t) => t,
-        Err(why) if delegate => return Err(unresolved(&why)),
+        Err(why) if binding_verb => return Err(unresolved(&why)),
         Err(_) => return Ok(Admission::default()),
     };
     if template.as_deref() != Some(FIELD_CASE_TEMPLATE) {
+        // Record-only admission exists only to bind a Field Case assignment:
+        // on any other case there is no freeze to bind against, so it fails
+        // closed instead of silently admitting nothing.
+        if admit_only {
+            return Err(AdmissionError::refuse(
+                "SCHEMA_INVALID",
+                "assignment_delegate_admit requires a Field Case",
+                None,
+            ));
+        }
         return Ok(Admission::default());
     }
     let schema = |why: &str| AdmissionError::refuse("SCHEMA_INVALID", why, None);
@@ -694,7 +739,7 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
     if input.verb == Verb::ItemExecute && input.item_id != Some(item.as_str()) {
         return Err(schema("item_id differs from episode_ref.plan_item_id"));
     }
-    if delegate && input.assignment_id.is_none() {
+    if binding_verb && input.assignment_id.is_none() {
         return Err(schema("a Field Case delegate needs an assignment_id"));
     }
     // R7: the program-execution decision (README §10), D39: the CEP decision of
@@ -710,22 +755,30 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
     })?;
     let workspace = workspace_of(input, &item);
     let frozen_ref = facts.episode_ref.clone().unwrap_or_default();
-    let object = execution_object(
-        &dir,
-        input,
-        &item,
-        &frozen_ref,
-        facts.world_ref.as_deref().unwrap_or(""),
-        &workspace,
-    )
-    .map_err(|why| {
-        AdmissionError::refuse(
-            "AUTHORITY_DENIED",
-            &format!("the execution cannot be bound: {why}"),
-            None,
+    // R7 binds a program execution. Record-only admission executes nothing —
+    // no argv, no sandbox command, no broker call — so there is no execution
+    // object to bind and no decision to consume; its authority is the
+    // protected identity, the approved assignment and the freeze.
+    let decision = if admit_only {
+        None
+    } else {
+        let object = execution_object(
+            &dir,
+            input,
+            &item,
+            &frozen_ref,
+            facts.world_ref.as_deref().unwrap_or(""),
+            &workspace,
         )
-    })?;
-    let decision = find_decision(root, &dir, &object, &config)?;
+        .map_err(|why| {
+            AdmissionError::refuse(
+                "AUTHORITY_DENIED",
+                &format!("the execution cannot be bound: {why}"),
+                None,
+            )
+        })?;
+        Some(find_decision(root, &dir, &object, &config)?)
+    };
     // R10: the assignment.
     let mut assignment: Option<(String, &str)> = None;
     // WP-23 (assignment-binding.v1): what the admitted run binds. `New` composes
@@ -734,13 +787,21 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
     // verbatim — the approval is a property of the id (AT-17), so a resume
     // must match it, not replace it.
     let mut bound: Option<BoundAssignment> = None;
-    if let Some(id) = input.assignment_id.filter(|_| delegate) {
+    // A record-only re-admission of an already-bound assignment: the recorded
+    // binding is returned and nothing is written.
+    let mut reuse_existing = false;
+    if let Some(id) = input.assignment_id.filter(|_| binding_verb) {
         let invalid = |why: &str| AdmissionError::refuse("ASSIGNMENT_ID_INVALID", why, None);
         let Some((c, i, an, k)) = parse_assignment(id) else {
             return Err(invalid("assignment_id is not assign:<case>:<item>:<n>:<k>"));
         };
         if (c.as_str(), i.as_str(), an) != (input.case_id, item.as_str(), n) || k == 0 {
             return Err(invalid("assignment_id names another episode"));
+        }
+        if admit_only && !delegate_principal_is_valid(input.delegate_principal.unwrap_or("")) {
+            return Err(schema(
+                "delegate_principal is not a provisionable actor id (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$)",
+            ));
         }
         let path = dir.join(ASSIGNMENTS);
         let lines = case_records::read_lines_strict(&path).map_err(|why| {
@@ -754,6 +815,10 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
         let last_row = mine.last().cloned();
         match mine.last() {
             None => assignment = Some((id.to_string(), "issued")),
+            // Record-only admission of an already-recorded assignment is the
+            // `Reuse` path below: identical approval returns the recorded
+            // binding without writing; anything else fails closed there.
+            Some(_) if admit_only => assignment = Some((id.to_string(), "existing")),
             Some(last) if last["state"] == "interrupted" => {
                 let expired = last["link_expires_at"]
                     .as_str()
@@ -844,6 +909,74 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                     binding: recorded.clone(),
                 });
             }
+            // Record-only re-admission: the recorded binding is the answer,
+            // returned without writing. A legacy row has no binding to reuse:
+            // fail closed, exactly as a delegate resume of one does. An
+            // interrupted assignment keeps the resume rule (its link must not
+            // have expired); an issued (admitted, not interrupted) one is
+            // re-admitted idempotently; the approval and the delegate
+            // principal must both name the recorded binding's link.
+            (Some((_, "existing")), Some(last)) => {
+                let recorded = last["binding"].as_object().ok_or_else(|| {
+                    AdmissionError::refuse(
+                        "ASSIGNMENT_APPROVAL_MISMATCH",
+                        "the existing assignment is a legacy row with no recorded binding; a new k with a fresh approval is needed",
+                        None,
+                    )
+                })?;
+                if last["state"] == "interrupted" {
+                    let expired = last["link_expires_at"]
+                        .as_str()
+                        .and_then(|t| sea_forge_core::timefmt::parse_rfc3339(t).ok())
+                        .is_none_or(|t| t <= sea_forge_core::timefmt::now());
+                    if expired {
+                        return Err(AdmissionError::refuse(
+                            "ASSIGNMENT_LINK_EXPIRED",
+                            "the link of the interrupted assignment expired; a new link and a new k are needed",
+                            None,
+                        ));
+                    }
+                }
+                let bound_assignment = &recorded["assignment"];
+                let differs = bound_assignment["brief"]["domain_meaning"]
+                    != approval["domain_meaning"]
+                    || bound_assignment["brief"]["context_refs"] != approval["context_refs"]
+                    || bound_assignment["budget"] != approval["budget"];
+                if differs {
+                    return Err(AdmissionError::refuse(
+                        "ASSIGNMENT_APPROVAL_MISMATCH",
+                        "the re-admission's approval differs from the recorded binding",
+                        None,
+                    ));
+                }
+                let links = case_records::read_lines_strict(&dir.join(case_records::LINKS))
+                    .map_err(|why| {
+                        AdmissionError::refuse(
+                            "FREEZE_INCOMPLETE",
+                            &format!("store integrity: {why}"),
+                            Some("I-1"),
+                        )
+                    })?;
+                let recorded_delegate = last["link_id"]
+                    .as_str()
+                    .and_then(|link_id| links.iter().rev().find(|l| l["link_id"] == link_id))
+                    .and_then(|link| link["delegate"].as_str())
+                    .and_then(|d| case_records::canonical_actor(d).ok())
+                    .unwrap_or_default();
+                let asked = case_records::canonical_actor(input.delegate_principal.unwrap_or(""))
+                    .unwrap_or_default();
+                if recorded_delegate.is_empty() || recorded_delegate != asked {
+                    return Err(AdmissionError::refuse(
+                        "ASSIGNMENT_APPROVAL_MISMATCH",
+                        "the re-admission's delegate_principal differs from the recorded link's delegate",
+                        None,
+                    ));
+                }
+                bound = Some(BoundAssignment::Reuse {
+                    binding: recorded.clone(),
+                });
+                reuse_existing = true;
+            }
             _ => {}
         }
     }
@@ -852,8 +985,35 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
     // Declare assignment, link, run, and decision usage under the case lock.
     // Legacy publication may stop after any individual write.
     let episode_ref = facts.episode_ref.unwrap_or_default();
+    // Record-only re-admission: approval and principal matched the recorded
+    // binding above, so the binding is the answer and nothing is written —
+    // no new link, run, assignment row or decision use.
+    if reuse_existing {
+        let recorded = match &bound {
+            Some(BoundAssignment::Reuse { binding }) => Value::Object(binding.clone()),
+            _ => Value::Null,
+        };
+        return Ok(Admission {
+            field_case: true,
+            episode: Some(Episode {
+                case_id: input.case_id.to_string(),
+                plan_item_id: item,
+                n,
+                kind,
+                episode_ref,
+            }),
+            assignment_binding: Some(recorded),
+            binding_reused: true,
+            ..Admission::default()
+        });
+    }
+    let mut written_binding: Option<Value> = None;
     if input.verb != Verb::HumanTaskComplete {
-        let agent = input.endpoint.map(|e| format!("agent:{e}"));
+        let agent = match input.verb {
+            Verb::Delegate => input.endpoint.map(|e| format!("agent:{e}")),
+            Verb::DelegateAdmit => input.delegate_principal.map(str::to_string),
+            _ => None,
+        };
         let _ = &workspace;
         let verifier = delegate
             && input.endpoint.is_some_and(|e| {
@@ -861,7 +1021,7 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                     .as_array()
                     .is_some_and(|l| l.iter().any(|v| v == e))
             });
-        let link = match (delegate, input.actor, &agent, input.assignment_id) {
+        let link = match (binding_verb, input.actor, &agent, input.assignment_id) {
             (true, Some(actor), Some(agent), Some(assignment)) => Some(run_records::LinkInput {
                 assignment_id: assignment,
                 delegator: actor,
@@ -871,12 +1031,12 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
             }),
             _ => None,
         };
-        let run_actor = if delegate {
+        let run_actor = if binding_verb {
             agent.as_deref()
         } else {
             input.actor
         };
-        let on_behalf_of = if delegate { input.actor } else { None };
+        let on_behalf_of = if binding_verb { input.actor } else { None };
         let (run_id, run_record) = run_records::add_run_records(
             &dir,
             &run_records::RunInput {
@@ -885,6 +1045,7 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                 verb: match input.verb {
                     Verb::ItemExecute => "item_execute",
                     Verb::CaseAdvance => "case_advance",
+                    Verb::DelegateAdmit => "assignment_delegate_admit",
                     _ => "delegate",
                 },
                 role: if verifier { "verifier" } else { "executor" },
@@ -892,7 +1053,7 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                 on_behalf_of,
                 workspace_ref: &workspace,
                 link,
-                decision_id: Some(decision.decision_id.as_str()),
+                decision_id: decision.as_ref().map(|d| d.decision_id.as_str()),
             },
             &mut batch,
         )
@@ -966,6 +1127,7 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                 }
                 None => None,
             };
+            written_binding = binding.clone();
             // Keep the assignment first: the legacy writer can stop between appends.
             let mut line = json!({
                 "assignment_id": id,
@@ -985,15 +1147,17 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                 },
             );
         }
-        batch.push(Op::Append {
-            file: EXEC_RUNS.into(),
-            line: json!({
-                "decision_key": decision.key,
-                "decision_id": decision.decision_id,
-                "run_id": run_id,
-                "at": case_records::now_rfc3339(),
-            }),
-        });
+        if let Some(decision) = &decision {
+            batch.push(Op::Append {
+                file: EXEC_RUNS.into(),
+                line: json!({
+                    "decision_key": decision.key,
+                    "decision_id": decision.decision_id,
+                    "run_id": run_id,
+                    "at": case_records::now_rfc3339(),
+                }),
+            });
+        }
         let write_dir = root.join("cases").join(input.case_id);
         case_guard::commit_with_outcome(&write_dir, batch).map_err(|error| match error {
             CommitError::Refused(why) => AdmissionError::refuse(
@@ -1006,8 +1170,12 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
             }
         })?;
         // The interaction event carries `authority.decision_id` for RealityTrace.
-        case_records::enqueue_run_event(root, input.case_id, &run_record)
-            .map_err(AdmissionError::Operational)?;
+        // Record-only admission starts no run, so it spools no interaction
+        // event: the admitted run record is a reservation, not an execution.
+        if !admit_only {
+            case_records::enqueue_run_event(root, input.case_id, &run_record)
+                .map_err(AdmissionError::Operational)?;
+        }
     }
     Ok(Admission {
         field_case: true,
@@ -1019,6 +1187,8 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
             episode_ref,
         }),
         transitions: Vec::new(),
+        assignment_binding: written_binding,
+        binding_reused: false,
     })
 }
 
@@ -1027,6 +1197,9 @@ fn scope_item_scope(
     key: Option<&(String, u64, String)>,
 ) -> Vec<(String, &'static str)> {
     match (input.verb, key, input.item_id) {
+        // Record-only admission completes nothing, so it scopes to no item:
+        // the R11 terminal hypothetical does not apply to it.
+        (Verb::DelegateAdmit, _, _) => Vec::new(),
         (Verb::Delegate, Some((i, ..)), _) | (Verb::CaseAdvance, Some((i, ..)), _) => {
             vec![(i.clone(), "complete")]
         }
@@ -1041,6 +1214,10 @@ fn scope_item_scope(
 fn workspace_of(input: &GateInput, item: &str) -> String {
     match (input.verb, input.endpoint) {
         (Verb::Delegate, Some(endpoint)) => format!("ws:agent:{endpoint}"),
+        (Verb::DelegateAdmit, _) => match input.delegate_principal {
+            Some(principal) => format!("ws:agent:{principal}"),
+            None => format!("ws:case:{}:{item}", input.case_id),
+        },
         _ => format!("ws:case:{}:{item}", input.case_id),
     }
 }
