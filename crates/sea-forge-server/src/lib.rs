@@ -1052,6 +1052,11 @@ pub enum Request {
         /// Field Case: `assign:<case_id>:<plan_item_id>:<n>:<k>`.
         #[serde(default)]
         assignment_id: Option<String>,
+        /// Field Case: the approved assignment (`assignment-binding.v1`
+        /// `AssignmentApproval`: explicit domain_meaning and the five SOP 5.1
+        /// currency ceilings; WP-23). Required on a Field Case delegate.
+        #[serde(default)]
+        assignment: Option<serde_json::Value>,
         endpoint: String,
         instruction: String,
         #[serde(default)]
@@ -1314,6 +1319,15 @@ pub enum Request {
     /// `case.continuation`: the SOP 10.1 read model, computed on every read.
     CaseContinuation {
         case_id: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// `assignment_binding_get` (WP-23, `assignment-binding.v1`): the joined
+    /// binding of a recorded assignment, served only to the link's delegate or
+    /// delegator (anyone else gets the unknown-assignment answer).
+    AssignmentBindingGet {
+        case_id: String,
+        assignment_id: String,
         #[serde(default)]
         request_id: Option<String>,
     },
@@ -2854,7 +2868,14 @@ async fn dispatch_bounded(
 /// reuses `is_protected` — the one exhaustive match — so the set of deduped
 /// verbs cannot drift from the set of governed ones.
 fn dedupe_key(request: &Request, raw_line: &str) -> Option<(String, String, String)> {
-    if matches!(request, Request::RequestGetStatus { .. }) {
+    // Reads that record no outcome are never deduped: the status poll, and
+    // the assignment-binding read (its handler returns the joined binding
+    // without recording one, so a deduped retry would answer `pending`
+    // forever instead of re-running the membership check).
+    if matches!(
+        request,
+        Request::RequestGetStatus { .. } | Request::AssignmentBindingGet { .. }
+    ) {
         return None;
     }
     if !crate::identity::is_protected(request) {
@@ -3799,6 +3820,7 @@ pub async fn handle_request_as(
             case_id: field_case_id,
             episode_ref,
             assignment_id,
+            assignment,
             endpoint,
             instruction,
             run_id: requested_run_id,
@@ -3827,6 +3849,8 @@ pub async fn handle_request_as(
                         .map(|d| d.gateway_actor_id()),
                     endpoint: Some(&endpoint),
                     timeout_s: u64::from(max_turns),
+                    assignment: assignment.filter(|_| assignment_id.is_some()),
+                    instruction: Some(instruction.clone()),
                 },
             )
             .await;
@@ -4318,6 +4342,31 @@ pub async fn handle_request_as(
             let viewer = actor_id.unwrap_or("").to_string();
             field_case_read(state, case_id, viewer, true).await
         }
+        Request::AssignmentBindingGet {
+            case_id,
+            assignment_id,
+            ..
+        } => {
+            let viewer = actor_id.unwrap_or("").to_string();
+            let case_lock = state.acquire_case_lock(&case_id).await;
+            let root = state.root.clone();
+            let (case, assignment) = (case_id.clone(), assignment_id.clone());
+            let result = tokio::task::spawn_blocking(move || {
+                sfwp::assignment_binding::get(&root, &case, &assignment, &viewer)
+            })
+            .await;
+            drop(case_lock);
+            state.prune_case_lock(&case_id).await;
+            match result {
+                Ok(Ok(Ok(value))) => value,
+                // The trusted read's integrity refusal, or the §9 hidden shape.
+                Ok(Ok(Err(frame))) => frame,
+                Ok(Err(error)) => forge_error_response(&error),
+                Err(error) => forge_error_response(&ForgeError::Internal(format!(
+                    "assignment binding read task panic: {error}"
+                ))),
+            }
+        }
         Request::CaseReopen {
             case_id,
             policy,
@@ -4387,6 +4436,7 @@ pub async fn handle_request_as(
                         .map(|d| d.gateway_actor_id()),
                     endpoint: None,
                     timeout_s: timeout,
+                    ..GateActor::default()
                 },
             )
             .await
@@ -4444,6 +4494,7 @@ pub async fn handle_request_as(
                         .map(|d| d.gateway_actor_id()),
                     endpoint: None,
                     timeout_s: timeout,
+                    ..GateActor::default()
                 },
             )
             .await
@@ -4489,6 +4540,7 @@ pub async fn handle_request_as(
                         .map(|d| d.gateway_actor_id()),
                     endpoint: None,
                     timeout_s: 0,
+                    ..GateActor::default()
                 },
             )
             .await;
@@ -4559,13 +4611,19 @@ fn forge_error_response(error: &ForgeError) -> serde_json::Value {
     })
 }
 
-/// Who a gated request is from, as the identity gate established it.
-#[derive(Clone, Copy, Default)]
+/// Who a gated request is from, as the identity gate established it, plus what
+/// a delegate carries for its assignment binding (WP-23).
+#[derive(Clone, Default)]
 struct GateActor<'a> {
     actor: Option<&'a str>,
     gateway: Option<&'a str>,
     endpoint: Option<&'a str>,
     timeout_s: u64,
+    /// The approved assignment (`assignment-binding.v1`), as the delegate
+    /// request carried it; `None` on every other verb.
+    assignment: Option<serde_json::Value>,
+    /// The delegate request's instruction (the bound Brief's instruction).
+    instruction: Option<String>,
 }
 
 /// The execution gate (WP-21, README §7) for one request, under the case's
@@ -4595,6 +4653,7 @@ async fn admit_episode(
         who.gateway.map(str::to_string),
     );
     let timeout_s = who.timeout_s;
+    let (approval, instruction) = (who.assignment, who.instruction);
     let (episode_ref, transition_items) = (episode_ref.clone(), transition_items.clone());
     let result = tokio::task::spawn_blocking(move || {
         sfwp::episode_gate::admit(
@@ -4606,6 +4665,8 @@ async fn admit_episode(
                 episode_ref: &episode_ref,
                 transition_items: &transition_items,
                 assignment_id: assignment.as_deref(),
+                assignment: approval.as_ref(),
+                instruction: instruction.as_deref(),
                 endpoint: endpoint.as_deref(),
                 actor: actor.as_deref(),
                 gateway_actor: gateway.as_deref(),

@@ -518,10 +518,51 @@ func NewItemExecuteEpisode(caseID, itemID string, episode EpisodeRef, policy str
 	return r, nil
 }
 
+// AssignmentContextRef is one context reference of an approved assignment
+// (assignment-binding.v1): retrieved context, labelled untrusted (AT-17).
+type AssignmentContextRef struct {
+	Ref   string
+	Trust string // "untrusted_reference"
+}
+
+// BudgetCeiling is one SOP 5.1 currency ceiling of an approved assignment:
+// a number >= 0, or "unknown" for an unmeasured currency (never 0, SOP 5.3).
+type BudgetCeiling struct {
+	Currency string // time, attention, money, risk, recovery
+	Limit    any    // number or "unknown"
+	Unit     string
+}
+
+// AssignmentApproval is the approved assignment a Field Case delegate carries
+// (assignment-binding.v1 AssignmentApproval, WP-23): explicit domain_meaning
+// and the five currency ceilings from the approval path. The server refuses a
+// Field Case delegate (assignmentID set) that does not carry it
+// (ASSIGNMENT_APPROVAL_REQUIRED) and derives nothing from the generic budget.
+type AssignmentApproval struct {
+	DomainMeaning string
+	ContextRefs   []AssignmentContextRef
+	Budget        []BudgetCeiling
+}
+
+func (a *AssignmentApproval) body() map[string]any {
+	refs := make([]map[string]any, 0, len(a.ContextRefs))
+	for _, r := range a.ContextRefs {
+		refs = append(refs, map[string]any{"ref": r.Ref, "trust": r.Trust})
+	}
+	budget := make([]map[string]any, 0, len(a.Budget))
+	for _, b := range a.Budget {
+		budget = append(budget, map[string]any{"currency": b.Currency, "limit": b.Limit, "unit": b.Unit})
+	}
+	return map[string]any{"domain_meaning": a.DomainMeaning, "context_refs": refs, "budget": budget}
+}
+
 // NewDelegate builds an agent_run.delegate request. case_id is required since WP-21: the server
 // resolves the case template from it. episode and assignmentID are set together for a Field Case
 // (assignmentID is assign:<case_id>:<plan_item_id>:<n>:<k>); both may be empty for any other case.
-func NewDelegate(caseID, endpoint, instruction string, maxTurns int, episode *EpisodeRef, assignmentID, policy, requestID string, g Governance) (*Request, error) {
+// Since WP-23 (assignment-binding.v1) a Field Case delegate also carries assignment, the approved
+// assignment; NewDelegate refuses client-side to build a Field Case delegate without it, or a
+// plain delegate with it (the server would refuse or ignore it respectively).
+func NewDelegate(caseID, endpoint, instruction string, maxTurns int, episode *EpisodeRef, assignmentID string, assignment *AssignmentApproval, policy, requestID string, g Governance) (*Request, error) {
 	if caseID == "" {
 		return nil, apperr.New(apperr.KindInvalid, "", "delegate",
 			"a delegation requires a case_id: the server resolves the case from it")
@@ -529,6 +570,14 @@ func NewDelegate(caseID, endpoint, instruction string, maxTurns int, episode *Ep
 	if requestID == "" {
 		return nil, apperr.New(apperr.KindInvalid, "", "delegate",
 			"a durable delegation requires a non-empty request_id before it can be sent")
+	}
+	if assignmentID != "" && assignment == nil {
+		return nil, apperr.New(apperr.KindInvalid, "", "delegate",
+			"a Field Case delegate carries the approved assignment (assignment-binding.v1): domain_meaning and the five currency ceilings")
+	}
+	if assignmentID == "" && assignment != nil {
+		return nil, apperr.New(apperr.KindInvalid, "", "delegate",
+			"an approved assignment is carried only by a Field Case delegate (assignment_id set)")
 	}
 	r := newRequest("delegate")
 	r.body["case_id"] = caseID
@@ -540,6 +589,9 @@ func NewDelegate(caseID, endpoint, instruction string, maxTurns int, episode *Ep
 	}
 	if assignmentID != "" {
 		r.body["assignment_id"] = assignmentID
+	}
+	if assignment != nil {
+		r.body["assignment"] = assignment.body()
 	}
 	if policy != "" {
 		r.body["policy"] = policy

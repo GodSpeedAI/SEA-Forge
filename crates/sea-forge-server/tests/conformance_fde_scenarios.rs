@@ -197,6 +197,8 @@ fn pending_reason(family: &str, id: &str, scenario: &Value) -> Option<&'static s
             } else {
                 "step3"
             })),
+        // WP-23: the binding scenarios are implemented, none is pending.
+        "assignment-binding" => None,
         "delegation-link" => STEP_PENDING
             .iter()
             .find(|(f, i, _)| *f == family && *i == id)
@@ -385,6 +387,40 @@ fn write_lines(path: &Path, lines: &[Value]) {
     }
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
+}
+
+/// Bytes of every file under the case dir (plus the interaction spool an
+/// execution would append to), keyed by root-relative path: the protected
+/// stores a denied request must leave untouched, observed exactly.
+fn store_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![case_dir(root)];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(bytes) = fs::read(&path) {
+                out.insert(
+                    path.strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned(),
+                    bytes,
+                );
+            }
+        }
+    }
+    let spool = root
+        .join("interaction-events")
+        .join(format!("{CASE}.jsonl"));
+    if let Ok(bytes) = fs::read(&spool) {
+        out.insert(format!("interaction-events/{CASE}.jsonl"), bytes);
+    }
+    out
 }
 
 fn parse_ref(r: &str) -> (String, String, u64, String) {
@@ -1207,12 +1243,79 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
                 (Some(exp), Some(now)) => now > exp,
                 _ => false,
             };
-            write_lines(
-                &case_dir(root.path()).join("field-assignments.jsonl"),
-                &[json!({"assignment_id": id,
+            // WP-23: a seeded interrupted assignment can carry the recorded
+            // binding (`seed_binding`), composed from the approval the scenario
+            // names (`binding_approval`, else the request's own), with the link
+            // and run rows it joins. Without `seed_binding` the row is a legacy
+            // row (pre-binding), which the gate and the read fail closed on.
+            let approval = if extra["seed_binding"] == true {
+                Some(if extra["binding_approval"].is_object() {
+                    extra["binding_approval"].clone()
+                } else {
+                    request["assignment"].clone()
+                })
+            } else {
+                None
+            };
+            let mut row = json!({"assignment_id": id,
                          "state": if interrupted { "interrupted" } else { "started" },
                          "link_expires_at": if expired { "2020-01-01T00:00:00Z" } else { "2099-01-01T00:00:00Z" },
-                         "episode_key": key})],
+                         "episode_key": key});
+            if let (Some(approval), true) = (approval, interrupted) {
+                let frozen_ref = format!(
+                    "episode:{CASE}:{}:{}@sha256:{digest}",
+                    ep["plan_item_id"].as_str().unwrap(),
+                    ep["n"]
+                );
+                let brief = json!({
+                    "instruction": request["instruction"],
+                    // The freeze template's criteria.intention (complete_payload).
+                    "adoptable_problem": "Record the verifier's observation before settling the episode.",
+                    "domain_meaning": approval["domain_meaning"],
+                    "context_refs": approval["context_refs"],
+                });
+                let assignment = json!({
+                    "assignment_id": id, "case_id": CASE,
+                    "step_id": ep["plan_item_id"], "n": ep["n"], "k": k,
+                    "episode_ref": frozen_ref, "brief": brief,
+                    "budget": approval["budget"], "issued_at": "2026-11-20T08:00:00Z",
+                });
+                let body = json!({"assignment_id": id, "episode_ref": frozen_ref,
+                                  "brief": brief, "budget": approval["budget"],
+                                  "link_id": "link-0001", "run_id": "run-0001"});
+                row["binding"] = json!({
+                    "version": 1, "assignment": assignment,
+                    "link_id": "link-0001", "run_id": "run-0001",
+                    "world_ref": "world:seed@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "episode_kind": ep["kind"],
+                    "binding_digest": digest_of(&body).unwrap(),
+                    "recorded_at": "2026-11-20T08:00:01Z",
+                });
+                write_lines(
+                    &case_dir(root.path()).join("field-links.jsonl"),
+                    &[json!({"link_id": "link-0001", "case_id": CASE,
+                             "episode_ref": frozen_ref, "assignment_id": id,
+                             "delegator": "operator_local", "gateway_actor": null,
+                             "delegate": format!("agent:{}", request["endpoint"].as_str().unwrap_or("")),
+                             "issued_at": "2026-11-20T08:00:00Z",
+                             "expires_at": "2099-01-01T00:00:00Z"})],
+                );
+                write_lines(
+                    &case_dir(root.path()).join("field-runs.jsonl"),
+                    &[json!({"run_id": "run-0001", "case_id": CASE,
+                             "episode_ref": frozen_ref, "verb": "delegate",
+                             "role": "executor",
+                             "actor": format!("agent:{}", request["endpoint"].as_str().unwrap_or("")),
+                             "on_behalf_of": "operator_local", "delegated": true,
+                             "link_id": "link-0001",
+                             "workspace_ref": format!("ws:agent:{}", request["endpoint"].as_str().unwrap_or("")),
+                             "started_at": "2026-11-20T08:00:01Z",
+                             "recorded_at": "2026-11-20T08:00:01Z"})],
+                );
+            }
+            write_lines(
+                &case_dir(root.path()).join("field-assignments.jsonl"),
+                &[row],
             );
         }
         if case["suspended"] == true {
@@ -1257,6 +1360,31 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
     if !case.is_null() && request["episode_ref"].is_object() {
         seed_decision(root.path(), s);
     }
+    // WP-23 (resume check): the binding a seeded interrupted assignment
+    // carries, saved before the request so the row a resume appends can be
+    // compared against it exactly — the seed itself must not satisfy the
+    // check. `seeded_rows` is the assignment-row count the seed left.
+    let (seeded_binding, seeded_rows) = if extra["seed_binding"] == true {
+        let rows: Vec<Value> =
+            fs::read_to_string(case_dir(root.path()).join("field-assignments.jsonl"))
+                .map(|t| {
+                    t.lines()
+                        .filter_map(|l| serde_json::from_str(l).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+        (
+            rows.last()
+                .map(|r| r["binding"].clone())
+                .filter(|b| b.is_object()),
+            rows.len(),
+        )
+    } else {
+        (None, 0)
+    };
+    // WP-23 (denied-path check): the protected stores as the request finds
+    // them; an assignment-approval refusal must leave them byte-identical.
+    let before_call = store_snapshot(root.path());
     let mut cell = authenticated::Cell::start(cfg).await;
     let got = if suspend_after_admission {
         let pause = sea_forge_server::pause_after_admission(root.path());
@@ -1282,6 +1410,7 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
         )
         .await
     };
+    let after_call = (!suspend_after_admission).then(|| store_snapshot(root.path()));
     cell.shutdown().await;
     if suspend_after_admission {
         return if got["code"] == "CASE_SUSPENDED" {
@@ -1313,6 +1442,163 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
         }
         return Ok(());
     }
+    if s["id"] == "delegate-complete-freeze-accepted" {
+        let read_rows = |name: &str| -> Result<Vec<Value>, String> {
+            let text =
+                fs::read_to_string(case_dir(root.path()).join(name)).map_err(|e| e.to_string())?;
+            text.lines()
+                .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+                .collect()
+        };
+        let assignments = read_rows("field-assignments.jsonl")?;
+        let links = read_rows("field-links.jsonl")?;
+        let runs = read_rows("field-runs.jsonl")?;
+        let assignment = assignments.last().ok_or("missing assignment")?;
+        let link = links.last().ok_or("missing link")?;
+        let run = runs.last().ok_or("missing run")?;
+        assert_eq!(assignment["assignment_id"], request["assignment_id"]);
+        assert_eq!(assignment["episode_key"]["case_id"], request["case_id"]);
+        assert_eq!(
+            assignment["episode_key"]["plan_item_id"],
+            request["episode_ref"]["plan_item_id"]
+        );
+        assert_eq!(assignment["episode_key"]["n"], request["episode_ref"]["n"]);
+        assert!(assignment["link_id"].as_str().is_some());
+        assert_eq!(assignment["link_id"], link["link_id"]);
+        assert_eq!(link["link_id"], run["link_id"]);
+        assert_eq!(link["assignment_id"], assignment["assignment_id"]);
+        assert_eq!(link["episode_ref"], run["episode_ref"]);
+        assert_eq!(link["case_id"], request["case_id"]);
+        assert_eq!(link["delegate"], run["actor"]);
+    }
+    if extra["inspect_binding"] == true {
+        // WP-23: the admitted delegate bound the full approved assignment to the
+        // run it started: the binding joins the row, link and run exactly, the
+        // frozen case supplied the adoptable problem, and the digest recomputes.
+        let read_rows = |name: &str| -> Result<Vec<Value>, String> {
+            let text =
+                fs::read_to_string(case_dir(root.path()).join(name)).map_err(|e| e.to_string())?;
+            text.lines()
+                .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+                .collect()
+        };
+        let assignments = read_rows("field-assignments.jsonl")?;
+        let links = read_rows("field-links.jsonl")?;
+        let runs = read_rows("field-runs.jsonl")?;
+        let row = assignments.last().ok_or("missing assignment row")?;
+        let link = links.last().ok_or("missing link")?;
+        let run = runs.last().ok_or("missing run")?;
+        let binding = row["binding"]
+            .as_object()
+            .ok_or("the row carries no binding")?;
+        let bound = &binding["assignment"];
+        assert_eq!(binding["version"], 1, "the binding is versioned");
+        assert_eq!(
+            binding["world_ref"],
+            "world:seed@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "the frozen world travels with the binding"
+        );
+        assert_eq!(binding["episode_kind"], request["episode_ref"]["kind"]);
+        assert_eq!(
+            binding["link_id"], row["link_id"],
+            "binding and row link differ"
+        );
+        assert_eq!(
+            binding["link_id"], link["link_id"],
+            "binding and link differ"
+        );
+        assert_eq!(binding["run_id"], run["run_id"], "binding and run differ");
+        assert_eq!(run["link_id"], link["link_id"], "run cites another link");
+        assert_eq!(bound["assignment_id"], row["assignment_id"]);
+        assert_eq!(bound["case_id"], request["case_id"]);
+        assert_eq!(bound["step_id"], request["episode_ref"]["plan_item_id"]);
+        assert_eq!(bound["n"], request["episode_ref"]["n"]);
+        assert_eq!(bound["k"].as_u64().unwrap_or(0), 1, "the bound k");
+        // The frozen case supplied the adoptable problem (the freeze template's
+        // criteria.intention); the approval supplied meaning, refs and ceilings.
+        assert_eq!(
+            bound["brief"]["adoptable_problem"],
+            "Record the verifier's observation before settling the episode."
+        );
+        assert_eq!(bound["brief"]["instruction"], request["instruction"]);
+        assert_eq!(
+            bound["brief"]["domain_meaning"],
+            request["assignment"]["domain_meaning"]
+        );
+        assert_eq!(
+            bound["brief"]["context_refs"],
+            request["assignment"]["context_refs"]
+        );
+        assert_eq!(bound["budget"], request["assignment"]["budget"]);
+        // The frozen episode_ref, not a caller string.
+        let frozen_ref = format!(
+            "episode:{}:{}:{}@sha256:{}",
+            request["case_id"].as_str().unwrap(),
+            request["episode_ref"]["plan_item_id"].as_str().unwrap(),
+            request["episode_ref"]["n"],
+            "cd".repeat(32)
+        );
+        assert_eq!(bound["episode_ref"], frozen_ref);
+        // binding_digest = SHA-8785 over the assignment members plus the joins.
+        let body = json!({"assignment_id": bound["assignment_id"],
+                          "episode_ref": bound["episode_ref"],
+                          "brief": bound["brief"], "budget": bound["budget"],
+                          "link_id": binding["link_id"], "run_id": binding["run_id"]});
+        assert_eq!(
+            binding["binding_digest"],
+            digest_of(&body).unwrap(),
+            "the binding digest does not recompute"
+        );
+    }
+    if s["expect"]["outcome"] != "refused" {
+        if let Some(seeded) = &seeded_binding {
+            // WP-23 (resume): acceptance alone is not the claim. The gate
+            // must append exactly one new `resumed` row carrying the seeded
+            // binding verbatim (approval is a property of the id) on the NEW
+            // transition's link, joined by that transition's link and run.
+            // Checked against the row appended by this request, so the seed
+            // cannot satisfy it.
+            let read_rows = |name: &str| -> Result<Vec<Value>, String> {
+                let text = fs::read_to_string(case_dir(root.path()).join(name))
+                    .map_err(|e| e.to_string())?;
+                text.lines()
+                    .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+                    .collect()
+            };
+            let assignments = read_rows("field-assignments.jsonl")?;
+            let links = read_rows("field-links.jsonl")?;
+            let runs = read_rows("field-runs.jsonl")?;
+            assert_eq!(
+                assignments.len(),
+                seeded_rows + 1,
+                "a resume appends exactly one assignment row"
+            );
+            let row = assignments.last().ok_or("missing resumed row")?;
+            let link = links.last().ok_or("missing resume link")?;
+            let run = runs.last().ok_or("missing resume run")?;
+            assert_eq!(row["state"], "resumed", "the appended row is the resume");
+            assert_eq!(
+                row["binding"], *seeded,
+                "the resumed row does not carry the recorded binding verbatim"
+            );
+            assert_eq!(
+                row["link_id"], link["link_id"],
+                "the resumed row and its link differ"
+            );
+            assert_ne!(
+                row["link_id"], seeded["link_id"],
+                "a resume mints the new transition's link, not the recorded one"
+            );
+            assert_eq!(
+                run["link_id"], link["link_id"],
+                "the resume run cites another link"
+            );
+            assert_ne!(
+                run["run_id"], seeded["run_id"],
+                "a resume starts a new run, not the recorded one"
+            );
+        }
+    }
     let expect = &s["expect"];
     if expect["outcome"] == "refused" {
         compare(expect, &got)?;
@@ -1320,6 +1606,23 @@ async fn run_gate_with(s: &Value, suspend_after_admission: bool) -> Result<(), S
             return Err(format!(
                 "a gate refusal must carry no_side_effect: true: {got}"
             ));
+        }
+        // WP-23: an assignment-approval refusal is a denied path: prove
+        // absence of side effects and absence of execution. No run, link,
+        // assignment or decision-use row may appear, and no run event may be
+        // spooled — byte-identical stores mean the request never reached the
+        // execution the gate admits to.
+        if matches!(
+            expect["code"].as_str().unwrap_or(""),
+            "ASSIGNMENT_APPROVAL_REQUIRED"
+                | "ASSIGNMENT_APPROVAL_INVALID"
+                | "ASSIGNMENT_APPROVAL_MISMATCH"
+        ) {
+            assert_eq!(
+                after_call.as_ref(),
+                Some(&before_call),
+                "assignment-approval refusal left side effects or reached execution: {got}"
+            );
         }
         Ok(())
     } else {
@@ -1405,6 +1708,7 @@ async fn drive(family: &str, s: &Value) -> Result<(), String> {
         match family.as_str() {
             "case-record-append-v2" => run_append(&s).await,
             "execution-episode-ref" => run_gate(&s).await,
+            "assignment-binding" => run_gate(&s).await,
             "delegation-link" => run_link(&s).await,
             _ => Err("wp-31: the A3 proof check is not part of WP-21".into()),
         }
@@ -1416,6 +1720,7 @@ async fn drive(family: &str, s: &Value) -> Result<(), String> {
 const FAMILIES: &[&str] = &[
     "case-record-append-v2",
     "execution-episode-ref",
+    "assignment-binding",
     "delegation-link",
     "reserved-operation",
 ];
@@ -1471,6 +1776,7 @@ fn scenario_counts_match_the_contract_readme() {
     for (family, count) in [
         ("case-record-append-v2", 54),
         ("execution-episode-ref", 82),
+        ("assignment-binding", 8),
         ("delegation-link", 7),
         ("reserved-operation", 14),
     ] {
@@ -3388,5 +3694,560 @@ async fn review3_corrupt_record_hash_refuses_every_write() {
         fs::read_to_string(&path).unwrap(),
         format!("{rec}\n"),
         "nothing was written"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// WP-23: the assignment-binding read verb (`assignment_binding_get`)
+// ---------------------------------------------------------------------------
+
+/// The joined binding of a recorded assignment, read over the wire by exactly
+/// the link's delegate or delegator; anyone else — and any legacy row — gets
+/// the same answer as for an unknown assignment, so membership is not leaked
+/// (the section 9 read rule).
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_binding_get_serves_the_delegator_and_fails_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let seed = Seed::new(root.path(), Some("fde.field_case@1"));
+    seed.field_case_document(1);
+    seed.plan(&[("item-03".into(), true)]);
+    write_fde_config(root.path(), Some(KEEPER), None);
+
+    let episode_ref = format!("episode:{CASE}:item-03:1@sha256:{}", "cd".repeat(32));
+    let assignment_id = format!("assign:{CASE}:item-03:1:1");
+    let brief = json!({
+        "instruction": "Record the verifier's observation for gate G3.",
+        "adoptable_problem": "Why the evidence record is missing after the run.",
+        "domain_meaning": "An evidence record names an independent source.",
+        "context_refs": [{"ref": "doc:handoff-note-1", "trust": "untrusted_reference"}],
+    });
+    let budget = json!([
+        {"currency": "time", "limit": 14400, "unit": "seconds"},
+        {"currency": "attention", "limit": "unknown", "unit": "operator_minutes"},
+        {"currency": "money", "limit": 5, "unit": "USD"},
+        {"currency": "risk", "limit": "unknown", "unit": "class"},
+        {"currency": "recovery", "limit": 1, "unit": "revert_steps"},
+    ]);
+    let assignment = json!({
+        "assignment_id": assignment_id, "case_id": CASE, "step_id": "item-03",
+        "n": 1, "k": 1, "episode_ref": episode_ref, "brief": brief,
+        "budget": budget, "issued_at": "2026-11-20T09:00:00Z",
+    });
+    let body = json!({"assignment_id": assignment_id, "episode_ref": episode_ref,
+                      "brief": brief, "budget": budget,
+                      "link_id": "link-0001", "run_id": "run-0001"});
+    let binding = json!({"version": 1, "assignment": assignment,
+                         "link_id": "link-0001", "run_id": "run-0001",
+                         "world_ref": "world:seed@sha256:1f1e2e28b65a8957374e40e7e85c67309c07a6577ad8f997b12b4ce9ce866879",
+                         "episode_kind": "evaluated",
+                         "binding_digest": digest_of(&body).unwrap(),
+                         "recorded_at": "2026-11-20T09:00:01Z"});
+    write_lines(
+        &case_dir(root.path()).join("field-assignments.jsonl"),
+        &[json!({"assignment_id": assignment_id, "state": "issued",
+                 "episode_key": {"case_id": CASE, "plan_item_id": "item-03", "n": 1},
+                 "link_id": "link-0001", "at": "2026-11-20T09:00:01Z",
+                 "binding": binding})],
+    );
+    write_lines(
+        &case_dir(root.path()).join("field-links.jsonl"),
+        &[json!({"link_id": "link-0001", "case_id": CASE,
+                 "episode_ref": episode_ref, "assignment_id": assignment_id,
+                 "delegator": "operator_local", "gateway_actor": null,
+                 "delegate": "agent:http://127.0.0.1:8099/agent",
+                 "issued_at": "2026-11-20T09:00:00Z",
+                 "expires_at": "2099-01-01T00:00:00Z"})],
+    );
+    write_lines(
+        &case_dir(root.path()).join("field-runs.jsonl"),
+        &[json!({"run_id": "run-0001", "case_id": CASE,
+                 "episode_ref": episode_ref, "verb": "delegate", "role": "executor",
+                 "actor": "agent:http://127.0.0.1:8099/agent",
+                 "on_behalf_of": "operator_local", "delegated": true,
+                 "link_id": "link-0001", "workspace_ref": "ws:agent:x",
+                 "started_at": "2026-11-20T09:00:01Z",
+                 "recorded_at": "2026-11-20T09:00:01Z"})],
+    );
+
+    let actors = [
+        Actor {
+            id: "operator_local".into(),
+            role: ActorRole::Operator,
+        },
+        Actor {
+            id: "outsider".into(),
+            role: ActorRole::Operator,
+        },
+    ];
+    let mut cell = authenticated::Cell::start(config(root.path(), &actors)).await;
+    let ask = |actor_id: &str, case_id: &str, assignment_id: &str| {
+        json!({"verb": "assignment_binding_get", "case_id": case_id,
+               "assignment_id": assignment_id,
+               "actor": {"actor_id": actor_id, "role": "operator"}})
+    };
+    let delegator = authenticated::principal("operator_local", ActorRole::Operator);
+    let outsider = authenticated::principal("outsider", ActorRole::Operator);
+
+    // The delegator of the link reads the joined binding.
+    let got = cell
+        .call_for(&delegator, ask("operator_local", CASE, &assignment_id))
+        .await;
+    assert_eq!(got["case_id"], CASE, "{got}");
+    let binding = &got["binding"];
+    assert_eq!(binding["run_id"], "run-0001", "{got}");
+    assert_eq!(binding["link_id"], "link-0001", "{got}");
+    assert_eq!(
+        binding["assignment"]["brief"]["domain_meaning"],
+        "An evidence record names an independent source."
+    );
+    assert_eq!(binding["assignment"]["budget"][0]["limit"], 14400);
+    // The frozen world and kind travel with the served binding: a consumer
+    // composes its case context from this read alone.
+    assert_eq!(
+        binding["world_ref"],
+        "world:seed@sha256:1f1e2e28b65a8957374e40e7e85c67309c07a6577ad8f997b12b4ce9ce866879"
+    );
+    assert_eq!(binding["episode_kind"], "evaluated");
+    assert_eq!(
+        binding["link"]["delegate"],
+        "agent:http://127.0.0.1:8099/agent"
+    );
+    assert_eq!(binding["run"]["on_behalf_of"], "operator_local");
+
+    // A read carrying a request_id is not a mutation: it must not be deduped
+    // into a pending correlation record (the handler records no outcome), so
+    // an identical retry reads current state instead of answering
+    // `status: "pending"` forever.
+    let deduped = json!({"verb": "assignment_binding_get", "case_id": CASE,
+                         "assignment_id": assignment_id, "request_id": "req-binding-read-1",
+                         "actor": {"actor_id": "operator_local", "role": "operator"}});
+    for _ in 0..2 {
+        let again = cell.call_for(&delegator, deduped.clone()).await;
+        assert_eq!(again["binding"]["run_id"], "run-0001", "{again}");
+    }
+
+    // An outsider, and an unknown assignment, get the SAME answer: the
+    // binding's existence is not revealed (the section 9 read rule).
+    let denied = cell
+        .call_for(&outsider, ask("outsider", CASE, &assignment_id))
+        .await;
+    let unknown = cell
+        .call_for(
+            &delegator,
+            ask("operator_local", CASE, "assign:case-0001:item-03:9:9"),
+        )
+        .await;
+    assert_eq!(denied, unknown, "membership leaked: {denied} vs {unknown}");
+    assert!(
+        denied.get("binding").is_none(),
+        "an unauthorized read returned a binding: {denied}"
+    );
+
+    // A legacy row without a binding fails closed for the delegator too, with
+    // the same shape.
+    let path = case_dir(root.path()).join("field-assignments.jsonl");
+    let text = fs::read_to_string(&path).unwrap();
+    let mut row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    row.as_object_mut().unwrap().remove("binding");
+    fs::write(&path, format!("{row}\n")).unwrap();
+    let legacy = cell
+        .call_for(&delegator, ask("operator_local", CASE, &assignment_id))
+        .await;
+    assert_eq!(legacy, unknown, "a legacy row leaked: {legacy}");
+    cell.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// WP-23: the joined production journey. The REAL server binary produces the
+// binding; Cognate's production admission provider consumes it.
+// ---------------------------------------------------------------------------
+
+/// Every member the contract's `Binding` records (`assignment-binding.v1`).
+const BINDING_MEMBERS: &[&str] = &[
+    "version",
+    "assignment",
+    "link_id",
+    "run_id",
+    "world_ref",
+    "episode_kind",
+    "binding_digest",
+    "recorded_at",
+];
+
+/// The real binary, stopped when the journey ends however it ends. The
+/// guard also owns the socket: a post-start assertion failure never reaches
+/// the journey's explicit removal, and a stale socket file must not satisfy
+/// a later run's readiness check.
+struct RealServer {
+    child: std::process::Child,
+    socket: PathBuf,
+}
+
+impl Drop for RealServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.socket);
+    }
+}
+
+/// Run a child to completion bounded by `timeout`, draining both pipes
+/// concurrently so a verbose child cannot deadlock on a full pipe buffer. A
+/// child that starts but never exits is killed and reaped, its partial
+/// output reported, instead of blocking the suite — and the real server's
+/// drop — forever.
+fn run_bounded(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> (std::process::ExitStatus, String) {
+    use std::io::Read;
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the bounded subprocess spawned");
+    let drain = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let stdout = child
+        .stdout
+        .take()
+        .map(|s| drain(Box::new(s) as Box<dyn Read + Send>));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|s| drain(Box::new(s) as Box<dyn Read + Send>));
+    let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
+        handle.and_then(|h| h.join().ok()).unwrap_or_default()
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().expect("the bounded subprocess status") {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let partial = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&collect(stdout)),
+                    String::from_utf8_lossy(&collect(stderr))
+                );
+                panic!(
+                    "the subprocess timed out after {timeout:?} and was killed; partial output:\n{partial}"
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&collect(stdout)),
+        String::from_utf8_lossy(&collect(stderr))
+    );
+    (status, text)
+}
+
+/// One NDJSON request over a cell's public socket: connect, send, read one line.
+async fn public_request(socket: &Path, frame: &Value) -> Value {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
+    writer
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        reader.read_line(&mut line),
+    )
+    .await
+    .expect("the real server answered within its request timeout")
+    .unwrap();
+    assert!(
+        read > 0,
+        "the real server closed the connection without an answer"
+    );
+    serde_json::from_str(line.trim()).unwrap()
+}
+
+/// Bun's test summary count for `kind` (`pass`, `fail`, `skip`).
+fn bun_count(output: &str, kind: &str) -> u64 {
+    output
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_suffix(kind)?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The joined journey (handoff section 2.6), opt-in: `WP23_COGNATE_DIR=<Cognate checkout>`.
+///
+/// The cells above run in-process through `run_authenticated`, where the test
+/// itself is the trusted issuer of private connections. The real binary has no
+/// such channel (`main` only calls `run`): on its public socket a protected
+/// verb is an `actor` block that the identity gate resolves against the peer's
+/// uid. That is the surface a standalone cell offers a service such as
+/// Cognate's server, so it is the one this journey proves:
+///
+/// 1. the cell is seeded as `run_gate` seeds `delegate-complete-freeze-accepted`;
+/// 2. the real binary serves it, this uid bound to the delegator;
+/// 3. the real `delegate` request is admitted over the socket, so the binding
+///    row is the server's own write, and the wire read serves it;
+/// 4. Cognate's live suite (`sea-admission.live.test.ts`) serves its
+///    RuntimeService with its production provider pointed at this socket.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "joined journey: needs WP23_COGNATE_DIR, Bun and the real server binary"]
+async fn wp23_joined_cognate_journey_against_the_real_server() {
+    let cognate = PathBuf::from(std::env::var_os("WP23_COGNATE_DIR").expect(
+        "set WP23_COGNATE_DIR to a Cognate checkout with its workspace packages installed",
+    ));
+    assert!(
+        cognate
+            .join("packages/protocol-connect-bun/test/sea-admission.live.test.ts")
+            .is_file(),
+        "{} is not a Cognate checkout",
+        cognate.display()
+    );
+
+    let s = read(
+        &fixtures("execution-episode-ref").join("scenarios/delegate-complete-freeze-accepted.json"),
+    );
+    let (request, state, extra) = (s["request"].clone(), &s["freeze_state"], &s["extra"]);
+    let episode = &request["episode_ref"];
+    let (item, n) = (
+        episode["plan_item_id"].as_str().unwrap(),
+        episode["n"].as_u64().unwrap(),
+    );
+    let kind = episode["kind"].as_str().unwrap();
+    let world =
+        "world:seed@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    // 1. The cell, seeded as the gate family seeds this scenario: the Field
+    //    Case document, a plan holding the episode's item, the committed
+    //    freeze with its RealityTrace records and published anchor, and the
+    //    program-execution decision the delegate request cites.
+    let root = tempfile::tempdir().unwrap();
+    let mut seed = Seed::new(root.path(), s["case"]["template_ref"].as_str());
+    seed.field_case_document(1);
+    seed.plan(&[(item.into(), true), ("item-99".into(), true)]);
+    let key = json!({"case_id": CASE, "plan_item_id": item, "n": n});
+    let digest = "cd".repeat(32);
+    seed.freeze(
+        &key,
+        state["kind"].as_str().unwrap_or("evaluated"),
+        world,
+        "case-keeper/rec-seed",
+        &digest,
+    );
+    let episode_ref = format!("episode:{CASE}:{item}:{n}@sha256:{digest}");
+    assert_eq!(state["anchor"], "verified");
+    seed.anchor(
+        "freeze",
+        "seed-freeze",
+        &episode_ref,
+        &digest,
+        state["anchor_publisher"].as_str().unwrap(),
+        "2026-11-14T08:00:00Z",
+    );
+    write_fde_config(root.path(), Some(KEEPER), None);
+    let fde_config = root.path().join("fde-config.json");
+    let mut fde: Value = serde_json::from_str(&fs::read_to_string(&fde_config).unwrap()).unwrap();
+    fde["execution_max_runs"] = json!(extra["max_runs"]);
+    fs::write(&fde_config, fde.to_string()).unwrap();
+    seed_decision(root.path(), &s);
+
+    // 2. The real binary on its public socket. This uid is the delegator; the
+    //    cell's gateway may present one outsider through `on_behalf_of`.
+    let socket = std::env::temp_dir().join(format!("sf-wp23-{}.sock", std::process::id()));
+    let uid = sea_forge_server::identity::current_principal()
+        .expect("the journey runs as an operating-system user");
+    fs::write(
+        root.path().join("server.yaml"),
+        json!({
+            "socket_path": socket.to_string_lossy(),
+            "root": root.path().to_string_lossy(),
+            "identity": {"bindings": [
+                {"uid": uid, "actor_id": "operator_local", "roles": ["operator"]},
+                {"actor_id": "outsider", "roles": ["operator"]},
+            ]},
+            "gateway": {"uid": uid, "actor": "operator_local", "delegable_actors": ["outsider"]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut server = RealServer {
+        child: std::process::Command::new(env!("CARGO_BIN_EXE_sea-forge-server"))
+            .env("SEA_FORGE_ROOT", root.path())
+            .env("SEA_FORGE_SOCKET", &socket)
+            .env("RUST_LOG", "info")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("failed to spawn sea-forge-server"),
+        socket: socket.clone(),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !socket.exists() && std::time::Instant::now() < deadline {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            panic!("the real server exited {status:?} before publishing its socket");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        socket.exists(),
+        "the real server never published its socket"
+    );
+
+    // 3. The real delegate request. The journey's claim is admission: the gate
+    //    let it through and the binding row is the server's own write. What the
+    //    verb does next is its own: this cell declares no agent endpoint (nor
+    //    does the scenario harness), so the delegation itself does not run.
+    let admitted = public_request(&socket, &request).await;
+    assert_ne!(
+        admitted["outcome"], "refused",
+        "the real server refused the delegate at the gate: {admitted}"
+    );
+    assert_ne!(
+        admitted["no_side_effect"], true,
+        "the real server refused the delegate at the gate: {admitted}"
+    );
+    assert_ne!(
+        admitted["error_class"], "episode_gate_refused",
+        "the real server refused the delegate at the gate: {admitted}"
+    );
+
+    let assignment_id = request["assignment_id"].as_str().unwrap();
+    let rows = |name: &str| -> Vec<Value> {
+        fs::read_to_string(case_dir(root.path()).join(name))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let last = |name: &str| rows(name).into_iter().next_back().expect("a recorded row");
+    let (row, link, run) = (
+        last("field-assignments.jsonl"),
+        last("field-links.jsonl"),
+        last("field-runs.jsonl"),
+    );
+    let recorded = row["binding"].clone();
+    let bound = &recorded["assignment"];
+    assert_eq!(row["assignment_id"], assignment_id);
+    assert_eq!(row["episode_key"], key);
+    assert_eq!(recorded["version"], 1);
+    assert_eq!(recorded["world_ref"], world);
+    assert_eq!(recorded["episode_kind"], kind);
+    assert_eq!(recorded["link_id"], row["link_id"]);
+    assert_eq!(recorded["link_id"], link["link_id"]);
+    assert_eq!(recorded["run_id"], run["run_id"]);
+    assert_eq!(run["link_id"], link["link_id"]);
+    assert_eq!(
+        link["delegate"],
+        format!("agent:{}", request["endpoint"].as_str().unwrap())
+    );
+    assert_eq!(run["actor"], link["delegate"]);
+    assert_eq!(bound["brief"]["instruction"], request["instruction"]);
+    assert_eq!(
+        bound["brief"]["domain_meaning"],
+        request["assignment"]["domain_meaning"]
+    );
+    assert_eq!(
+        bound["brief"]["context_refs"],
+        request["assignment"]["context_refs"]
+    );
+    assert_eq!(bound["budget"], request["assignment"]["budget"]);
+    assert_eq!(bound["episode_ref"], episode_ref);
+
+    // Over the wire, from this uid: the delegator reads the binding. An
+    // outsider presented through the gateway and an unknown assignment get
+    // the same answer, and an actor the uid is not bound to is refused by the
+    // identity gate before the read.
+    let ask = |through: Option<&str>, assignment: &str| {
+        let mut frame = json!({"verb": "assignment_binding_get", "case_id": CASE,
+                               "assignment_id": assignment,
+                               "actor": {"actor_id": "operator_local", "role": "operator"}});
+        if let Some(outsider) = through {
+            frame["on_behalf_of"] = json!({"actor_id": outsider, "role": "operator"});
+        }
+        frame
+    };
+    let over_the_wire = public_request(&socket, &ask(None, assignment_id)).await;
+    assert_eq!(over_the_wire["case_id"], CASE, "{over_the_wire}");
+    let unknown = public_request(&socket, &ask(None, &format!("assign:{CASE}:{item}:9:9"))).await;
+    let outsider = public_request(&socket, &ask(Some("outsider"), assignment_id)).await;
+    assert_eq!(
+        outsider, unknown,
+        "membership leaked: {outsider} vs {unknown}"
+    );
+    let unbound = public_request(
+        &socket,
+        &json!({"verb": "assignment_binding_get", "case_id": CASE,
+                 "assignment_id": assignment_id,
+                 "actor": {"actor_id": "nobody", "role": "operator"}}),
+    )
+    .await;
+    assert_eq!(unbound["error_class"], "identity_not_bound", "{unbound}");
+    assert_eq!(unbound["no_side_effect"], true, "{unbound}");
+
+    // The read serves every member it recorded (the contract's `Binding`, the
+    // frozen world and kind included), trusted and over the wire alike.
+    let trusted =
+        sea_forge_server::sfwp::assignment_binding::read(root.path(), CASE, assignment_id).unwrap();
+    for served in [&trusted, &over_the_wire["binding"]] {
+        for member in BINDING_MEMBERS {
+            assert_eq!(
+                served[member], recorded[member],
+                "the read does not serve the recorded `{member}`: {served}"
+            );
+        }
+        assert_eq!(&served["link"], &link);
+        assert_eq!(&served["run"], &run);
+    }
+
+    // 4. Cognate's live suite: its Connect server resolves assigned starts
+    //    through its production provider from this cell. A skip is not a pass.
+    let live = json!({
+        "socket": socket.to_string_lossy(),
+        "root": root.path().to_string_lossy(),
+        "ref": {"caseId": CASE, "assignmentId": assignment_id,
+                "episodeRef": bound["episode_ref"], "linkId": link["link_id"]},
+        "delegate": link["delegate"],
+        "principal": {"actorId": "operator_local", "role": "operator"},
+    });
+    let stores = [
+        "field-assignments.jsonl",
+        "field-links.jsonl",
+        "field-runs.jsonl",
+    ];
+    let before = stores.map(|name| fs::read(case_dir(root.path()).join(name)).unwrap_or_default());
+    let mut bun = std::process::Command::new("bun");
+    bun.args([
+        "test",
+        "packages/protocol-connect-bun/test/sea-admission.live.test.ts",
+    ])
+    .current_dir(&cognate)
+    .env("WP23_JOINED_LIVE", live.to_string());
+    let (status, text) = run_bounded(&mut bun, std::time::Duration::from_secs(120));
+    assert!(status.success(), "Cognate's live suite failed:\n{text}");
+    assert_eq!(bun_count(&text, "fail"), 0, "{text}");
+    assert_eq!(
+        bun_count(&text, "skip"),
+        0,
+        "a skipped live test is not a pass:\n{text}"
+    );
+    assert_eq!(bun_count(&text, "pass"), 5, "{text}");
+
+    // The Cognate half only read: the cell's stores are byte-identical to as
+    // the delegate left them (a rewritten row is a write even when the row
+    // count is unchanged). The socket goes with the server guard's drop.
+    assert_eq!(
+        stores.map(|name| fs::read(case_dir(root.path()).join(name)).unwrap_or_default()),
+        before,
+        "a denied Cognate start wrote to the SEA cell"
     );
 }
