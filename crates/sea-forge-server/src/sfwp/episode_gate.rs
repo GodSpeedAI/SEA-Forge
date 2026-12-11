@@ -803,6 +803,19 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                 "delegate_principal is not a provisionable actor id (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$)",
             ));
         }
+        // A link whose delegate is its delegator is refused at settlement
+        // (`DELEGATION_LINK_INVALID`, run_records::analyse): refuse it here,
+        // under the same canonicalisation settlement applies, before any
+        // record is written. The delegate value itself is recorded verbatim.
+        if admit_only {
+            if let (Some(principal), Some(actor)) = (input.delegate_principal, input.actor) {
+                let delegate = case_records::canonical_actor(principal).unwrap_or_default();
+                let delegator = case_records::canonical_actor(actor).unwrap_or_default();
+                if !delegate.is_empty() && delegate == delegator {
+                    return Err(schema("delegate_principal must differ from the delegator"));
+                }
+            }
+        }
         let path = dir.join(ASSIGNMENTS);
         let lines = case_records::read_lines_strict(&path).map_err(|why| {
             AdmissionError::refuse(
@@ -957,20 +970,72 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                             Some("I-1"),
                         )
                     })?;
-                let recorded_delegate = last["link_id"]
-                    .as_str()
-                    .and_then(|link_id| links.iter().rev().find(|l| l["link_id"] == link_id))
-                    .and_then(|link| link["delegate"].as_str())
-                    .and_then(|d| case_records::canonical_actor(d).ok())
-                    .unwrap_or_default();
-                let asked = case_records::canonical_actor(input.delegate_principal.unwrap_or(""))
-                    .unwrap_or_default();
+                // The recorded publication must be whole before it is reused:
+                // the binding read joins assignment, link and run exactly, so
+                // a partial append (link written, run not) is a recovery
+                // refusal here, never a success the read then contradicts.
+                let incomplete = |why: &str| {
+                    AdmissionError::refuse(
+                        "FREEZE_INCOMPLETE",
+                        &format!("store integrity: the recorded admission is incomplete: {why}"),
+                        Some("I-1"),
+                    )
+                };
+                let link_id = last["link_id"].as_str().unwrap_or_default();
+                let Some(link) = links.iter().rev().find(|l| l["link_id"] == link_id) else {
+                    return Err(incomplete("the recorded link was never written"));
+                };
+                if link["case_id"].as_str() != Some(input.case_id)
+                    || link["assignment_id"].as_str() != Some(id)
+                    || link["episode_ref"] != bound_assignment["episode_ref"]
+                {
+                    return Err(incomplete(
+                        "the recorded link names another case, assignment or episode",
+                    ));
+                }
+                // The delegate matches verbatim (R3): a case variant is a
+                // different principal, not a reuse of this binding.
+                let recorded_delegate = link["delegate"].as_str().unwrap_or_default();
+                let asked = input.delegate_principal.unwrap_or("");
                 if recorded_delegate.is_empty() || recorded_delegate != asked {
                     return Err(AdmissionError::refuse(
                         "ASSIGNMENT_APPROVAL_MISMATCH",
                         "the re-admission's delegate_principal differs from the recorded link's delegate",
                         None,
                     ));
+                }
+                // Re-admission hands back the recorded binding, so it is gated
+                // on the recorded delegator: a caller the binding read would
+                // refuse learns nothing here either.
+                let caller =
+                    case_records::canonical_actor(input.actor.unwrap_or("")).unwrap_or_default();
+                let delegator = link["delegator"]
+                    .as_str()
+                    .and_then(|d| case_records::canonical_actor(d).ok())
+                    .unwrap_or_default();
+                if caller.is_empty() || caller != delegator {
+                    return Err(AdmissionError::refuse(
+                        "AUTHORITY_DENIED",
+                        "the caller is not the delegator of the recorded assignment",
+                        None,
+                    ));
+                }
+                let runs = case_records::read_lines_strict(&dir.join(case_records::RUNS)).map_err(
+                    |why| {
+                        AdmissionError::refuse(
+                            "FREEZE_INCOMPLETE",
+                            &format!("store integrity: {why}"),
+                            Some("I-1"),
+                        )
+                    },
+                )?;
+                let Some(run) = runs.iter().rev().find(|r| r["link_id"] == link_id) else {
+                    return Err(incomplete("the admitted run was never written"));
+                };
+                if run["case_id"].as_str() != Some(input.case_id)
+                    || run["episode_ref"] != bound_assignment["episode_ref"]
+                {
+                    return Err(incomplete("the recorded run names another case or episode"));
                 }
                 bound = Some(BoundAssignment::Reuse {
                     binding: recorded.clone(),

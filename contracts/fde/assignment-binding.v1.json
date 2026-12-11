@@ -118,7 +118,8 @@
         "assignment_id",
         "assignment",
         "instruction",
-        "delegate_principal"
+        "delegate_principal",
+        "request_id"
       ],
       "properties": {
         "case_id": {

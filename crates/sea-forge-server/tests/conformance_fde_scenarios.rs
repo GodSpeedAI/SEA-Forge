@@ -4120,6 +4120,12 @@ async fn assignment_delegate_admit_records_a_binding_the_read_serves() {
         retried["binding_digest"], got["binding_digest"],
         "{retried}"
     );
+    // The exact retry returns the ORIGINAL response (reused: false), not a
+    // re-run gate answer that happens to reuse the same binding.
+    assert_eq!(
+        retried, got,
+        "exact retry did not return the recorded outcome"
+    );
     assert_eq!(
         store_snapshot(&c.root),
         before,
@@ -4259,6 +4265,157 @@ async fn assignment_delegate_admit_refuses_a_legacy_assignment_row() {
         before,
         "a legacy refusal wrote rows"
     );
+    c.cell.shutdown().await;
+}
+
+/// PR #241 review: the delegate principal must not be the delegator — an
+/// equal-principal link is refused at settlement (`DELEGATION_LINK_INVALID`),
+/// so admission refuses it before writing anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_refuses_the_delegator_as_delegate() {
+    let mut c = admission_cell().await;
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let before = store_snapshot(&c.root);
+    for (i, principal) in ["operator_local", "OPERATOR_LOCAL"].into_iter().enumerate() {
+        let got = c
+            .cell
+            .call_for(
+                &operator,
+                admit_frame(
+                    &format!("req-same-principal-{i}"),
+                    principal,
+                    Some(admission_approval()),
+                ),
+            )
+            .await;
+        assert_eq!(got["code"], "SCHEMA_INVALID", "{principal}: {got}");
+        assert_eq!(got["no_side_effect"], true, "{got}");
+    }
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "a same-principal admission wrote rows"
+    );
+    c.cell.shutdown().await;
+}
+
+/// PR #241 review: re-admission returns the recorded binding, so it is gated
+/// on the recorded delegator like the read's membership rule — an outsider
+/// who knows the approval still learns nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_reuse_requires_the_recorded_delegator() {
+    let mut c = admission_cell().await;
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let admitted = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-ent-ok", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(admitted["outcome"], "admitted", "{admitted}");
+    let before = store_snapshot(&c.root);
+    let outsider = authenticated::principal("outsider", ActorRole::Operator);
+    let mut frame = admit_frame("req-ent-1", "wb-delegate-1", Some(admission_approval()));
+    frame["actor"] = json!({"actor_id": "outsider", "role": "operator"});
+    let got = c.cell.call_for(&outsider, frame).await;
+    assert_eq!(got["code"], "AUTHORITY_DENIED", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert!(got.get("binding").is_none(), "binding leaked: {got}");
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "an unentitled reuse wrote rows"
+    );
+    c.cell.shutdown().await;
+}
+
+/// PR #241 review: a partial publication (assignment/link written, run not)
+/// must not re-admit as success — the binding read would still refuse.
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_reuse_refuses_incomplete_publication() {
+    let mut c = admission_cell().await;
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let admitted = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-inc-ok", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(admitted["outcome"], "admitted", "{admitted}");
+    // The run append never landed.
+    fs::write(case_dir(&c.root).join("field-runs.jsonl"), "").unwrap();
+    let before = store_snapshot(&c.root);
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-inc-1", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(got["code"], "FREEZE_INCOMPLETE", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert!(got.get("binding").is_none(), "binding leaked: {got}");
+    assert_eq!(
+        store_snapshot(&c.root),
+        before,
+        "an incomplete-publication refusal wrote rows"
+    );
+    // The link append never landed either: same recovery refusal.
+    fs::write(case_dir(&c.root).join("field-links.jsonl"), "").unwrap();
+    let before = store_snapshot(&c.root);
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-inc-2", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(got["code"], "FREEZE_INCOMPLETE", "{got}");
+    assert_eq!(got["no_side_effect"], true, "{got}");
+    assert_eq!(store_snapshot(&c.root), before);
+    c.cell.shutdown().await;
+}
+
+/// PR #241 review: the delegate principal matches verbatim (R3) — a case
+/// variant is a different principal, not a reuse.
+#[tokio::test(flavor = "multi_thread")]
+async fn assignment_delegate_admit_reuse_matches_the_principal_verbatim() {
+    let mut c = admission_cell().await;
+    let operator = authenticated::principal("operator_local", ActorRole::Operator);
+    let admitted = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-case-ok", "WB-Delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(admitted["outcome"], "admitted", "{admitted}");
+    assert_eq!(
+        admitted["binding"]["assignment"]["brief"]["domain_meaning"],
+        admission_approval()["domain_meaning"],
+        "{admitted}"
+    );
+    let before = store_snapshot(&c.root);
+    let got = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-case-1", "wb-delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(got["code"], "ASSIGNMENT_APPROVAL_MISMATCH", "{got}");
+    assert_eq!(store_snapshot(&c.root), before);
+    let again = c
+        .cell
+        .call_for(
+            &operator,
+            admit_frame("req-case-2", "WB-Delegate-1", Some(admission_approval())),
+        )
+        .await;
+    assert_eq!(again["outcome"], "admitted", "{again}");
+    assert_eq!(again["reused"], true, "{again}");
     c.cell.shutdown().await;
 }
 

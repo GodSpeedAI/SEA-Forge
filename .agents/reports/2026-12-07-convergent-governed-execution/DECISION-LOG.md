@@ -113,7 +113,7 @@ Adopted 2026-12-10 under the standing engineering-judgment authorization (pre-pr
 
 ## Round 12 on record-only delegate admission for #226 (Route A)
 
-Owner ruling 2026-12-11; exploration map in `/home/sprime01/projects/_cge-lanes/notes/cge-226-horizon-delegation.md` (owner-ruling section). Route A chosen over expert.converse-carry: **SEA record-only delegate admission + StartAssignedRun**. L1 (this change) lands the SEA half: the protected write verb `assignment_delegate_admit` separates admit from execute, so a desk-added step (`case_advance`) gains a verified Case Assignment binding for Workbench WP-23 admission to check.
+Owner ruling 2026-12-11; **this Round 12 entry is the canonical record** (implemented for SEA-Forge#226 in PR #241; the pre-ruling exploration map is retained by the owner outside the repository and is not referenced by path). Route A chosen over expert.converse-carry: **SEA record-only delegate admission + StartAssignedRun**. L1 (this change) lands the SEA half: the protected write verb `assignment_delegate_admit` separates admit from execute, so a desk-added step (`case_advance`) gains a verified Case Assignment binding for Workbench WP-23 admission to check.
 
 | Id | Date | Question | Ruling | Effect |
 | --- | --- | --- | --- | --- |

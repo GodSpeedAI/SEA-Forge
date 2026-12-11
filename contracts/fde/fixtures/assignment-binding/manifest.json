@@ -64,6 +64,12 @@
       "def": "AdmissionRequest",
       "pointer": "/delegate_principal",
       "contains": "does not match"
+    },
+    {
+      "file": "admission-request-without-request-id.json",
+      "def": "AdmissionRequest",
+      "pointer": "",
+      "contains": "required property"
     }
   ],
   "semantic_invalid": [
