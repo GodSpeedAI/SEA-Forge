@@ -112,8 +112,10 @@
             "item_execute",
             "case_advance",
             "delegate",
+            "assignment_delegate_admit",
             "human_task_complete"
-          ]
+          ],
+          "description": "`assignment_delegate_admit` (#226 L1) is a record-only admission, not an execution: its run record is the admitted reservation the binding cites (actor is the link's delegate principal, decision_id null), written before the delegated work runs elsewhere. It joins the executor set like a delegate run."
         },
         "role": {
           "enum": [

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:sea-forge:fde:assignment-binding:v1",
   "title": "Assignment binding v1",
-  "description": "The versioned binding of the full approved assignment to the admitted run (WP-23, E sections 2 and 10): a Field Case delegate does not carry the assignment identity alone. The request carries the approved assignment (AssignmentApproval: explicit domain_meaning and the five SOP 5.1 currency ceilings; adoptable_problem is NOT caller-suppliable — the frozen case supplies it, and instruction already travels on the delegate request). SEA-Forge composes the full Assignment (assignment.v1), binds it to the existing run and link under the existing case-lock serialization, and records it on the assignment row as `binding`. The trusted read joins case, episode, assignment, link and run; a legacy row without a recorded binding, or a partial append, fails closed.",
+  "description": "The versioned binding of the full approved assignment to the admitted run (WP-23, E sections 2 and 10): a Field Case delegate does not carry the assignment identity alone. The request carries the approved assignment (AssignmentApproval: explicit domain_meaning and the five SOP 5.1 currency ceilings; adoptable_problem is NOT caller-suppliable — the frozen case supplies it, and instruction already travels on the delegate request). SEA-Forge composes the full Assignment (assignment.v1), binds it to the existing run and link under the existing case-lock serialization, and records it on the assignment row as `binding`. The trusted read joins case, episode, assignment, link and run; a legacy row without a recorded binding, or a partial append, fails closed. Since #226 L1 (Route A R1) the same binding is also recorded by `assignment_delegate_admit`, the record-only delegate admission: it validates and freezes exactly like `delegate`, writes the link (its `delegate` is the caller-supplied Workbench agent principal, in provisionable actorId form), the admitted run record and the binding with the same digest composition, and executes nothing — no program-execution decision is consumed. Re-admission with the identical approval returns the recorded binding and writes nothing (AdmissionResult `reused`); a different approval or principal is ASSIGNMENT_APPROVAL_MISMATCH.",
   "$defs": {
     "text": {
       "type": "string",
@@ -103,6 +103,110 @@
         }
       }
     },
+    "delegate_principal": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "maxLength": 64,
+      "description": "The Workbench agent principal the admitted link names as its `delegate`, verbatim: provisionable actorId form, so the delegate agent session can present with exactly this id (Route A R3). Any other form (an `agent:<endpoint>` identity, say) is refused SCHEMA_INVALID before anything is written."
+    },
+    "AdmissionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "episode_ref",
+        "assignment_id",
+        "assignment",
+        "instruction",
+        "delegate_principal",
+        "request_id"
+      ],
+      "properties": {
+        "case_id": {
+          "$ref": "#/$defs/text",
+          "description": "The Field Case the admission binds; the template is resolved from it (README section 7, R9). An admission on a non-Field Case is refused SCHEMA_INVALID."
+        },
+        "episode_ref": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "plan_item_id", "n", "kind"],
+          "properties": {
+            "case_id": { "$ref": "#/$defs/text" },
+            "plan_item_id": { "$ref": "#/$defs/text" },
+            "n": { "type": "integer", "minimum": 1 },
+            "kind": { "enum": ["evaluated", "exploratory"] }
+          },
+          "description": "The episode key and kind, as a `delegate` request carries it; the freeze supplies the world, kind and adoptable problem (R1-R5, R12)."
+        },
+        "assignment_id": {
+          "$ref": "#/$defs/text",
+          "description": "`assign:<case_id>:<plan_item_id>:<n>:<k>` of this episode (assignment.v1 semantics, gate rule R10)."
+        },
+        "assignment": {
+          "$ref": "#/$defs/AssignmentApproval"
+        },
+        "instruction": {
+          "$ref": "#/$defs/text",
+          "description": "The bound Brief's instruction, as on the `delegate` request; empty is ASSIGNMENT_APPROVAL_INVALID on a new admission."
+        },
+        "delegate_principal": {
+          "$ref": "#/$defs/delegate_principal"
+        },
+        "request_id": {
+          "$ref": "#/$defs/text",
+          "description": "Required by the server's durable-locator rule (this request is a mutation): an identical retry returns the recorded AdmissionResult or refusal."
+        }
+      },
+      "description": "What an `assignment_delegate_admit` request carries (the SFWP actor block aside). Admission executes nothing: there is no endpoint, model, criteria binding or program-execution decision to name."
+    },
+    "AdmissionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "case_id",
+        "assignment_id",
+        "episode_ref",
+        "binding",
+        "link_id",
+        "run_id",
+        "binding_digest",
+        "reused"
+      ],
+      "properties": {
+        "outcome": {
+          "const": "admitted"
+        },
+        "case_id": {
+          "$ref": "#/$defs/text"
+        },
+        "assignment_id": {
+          "$ref": "#/$defs/text"
+        },
+        "episode_ref": {
+          "$ref": "#/$defs/text",
+          "description": "The frozen episode_ref the server resolved, never a caller string."
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding",
+          "description": "The recorded binding: the same object `delegate` records, with the same digest composition, so `assignment_binding_get` answers identically for an admitted and a delegated binding."
+        },
+        "link_id": {
+          "$ref": "#/$defs/text"
+        },
+        "run_id": {
+          "$ref": "#/$defs/text"
+        },
+        "binding_digest": {
+          "$ref": "#/$defs/hex64"
+        },
+        "reused": {
+          "type": "boolean",
+          "description": "True when this admission matched the recorded binding (identical approval and delegate principal) and wrote nothing; false when it recorded the binding."
+        }
+      },
+      "description": "The answer of a successful `assignment_delegate_admit`. Refusals are the execution gate's Error (README section 7) and this file's approval codes, with `no_side_effect: true`."
+    },
     "Error": {
       "type": "object",
       "additionalProperties": false,
@@ -131,6 +235,12 @@
     },
     {
       "$ref": "#/$defs/Binding"
+    },
+    {
+      "$ref": "#/$defs/AdmissionRequest"
+    },
+    {
+      "$ref": "#/$defs/AdmissionResult"
     },
     {
       "$ref": "#/$defs/Error"

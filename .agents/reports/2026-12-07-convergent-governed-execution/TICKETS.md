@@ -29,7 +29,7 @@ Startable today (no blockers): #203, #204, #205, #206, #207, #208.
 | 21 Revalidate qualification at reliance (SEA-Forge) | #223 | #212, #216 | ready-for-agent |
 | 22 Open a SEA-Forge managed case from Horizon (Horizon) | #224 | #190 | ready-for-agent |
 | 23 Show the same settlement and pinned evidence in Horizon (Horizon) | #225 | #206, #216, #224 | ready-for-agent |
-| 24 Hand delegated work to Workbench under the managed case identity (Horizon) | #226 | #224, #120 | ready-for-agent |
+| 24 Hand delegated work to Workbench under the managed case identity (Horizon) | #226 | #224 (#120 closed) | ready-for-agent |
 | 25 Retire the local governed-case writer with the keeper replacement (Horizon) | #227 | #225, #226 | ready-for-agent |
 | 26 Settle an experiment comparison and account per eligible comparison (SEA-Forge) | #228 | #208, #212 | ready-for-agent |
 | 27 Schedule an experiment Task's rounds (Cognate Workbench) | #229 | #221, #228 | ready-for-agent |
@@ -42,6 +42,7 @@ Startable today (no blockers): #203, #204, #205, #206, #207, #208.
 - Wired #166 (Loop 1): native blocked-by edges to #228, #229 and #230, plus one comment recording that Loop 1 now runs as the first experiment Task on the converged path. Its body and its `ready-for-human` label are unchanged.
 - #190 and #120 are native blockers of #224 and #226. Neither was modified.
 - No ticket was merged, closed or deferred.
+- Update 2026-12-11: #120 is closed (WP-23 verified-assignment substrate landed in #240), so #226's blocked-by no longer waits on it; #226 proceeds under the Round 12 Route A ruling (DECISION-LOG) with its built-in blocker now only #224. The 2026-12-07 line above is the historical record and stands.
 
 ## Dependencies that are not tickets here
 

@@ -1331,6 +1331,35 @@ pub enum Request {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// `assignment_delegate_admit` (#226 L1, Route A R1): record-only delegate
+    /// admission. Validates and freezes exactly like a Field Case `delegate`
+    /// (the approved `assignment`, the frozen episode, the adoptable problem)
+    /// and writes the link, the admitted run record and the binding — naming
+    /// `delegate_principal` (a provisionable Workbench agent actor id) as the
+    /// link's delegate — but executes nothing: no broker call, no sandbox
+    /// command. Re-admission with the identical approval returns the recorded
+    /// binding and writes nothing. A durable mutation: `request_id` is
+    /// required and an identical retry returns the recorded outcome.
+    AssignmentDelegateAdmit {
+        case_id: String,
+        /// Field Case: the episode this admission binds (README §7).
+        #[serde(default)]
+        episode_ref: serde_json::Value,
+        /// Field Case: `assign:<case_id>:<plan_item_id>:<n>:<k>`.
+        #[serde(default)]
+        assignment_id: Option<String>,
+        /// The approved assignment (`assignment-binding.v1`
+        /// `AssignmentApproval`). Required on a Field Case admission.
+        #[serde(default)]
+        assignment: Option<serde_json::Value>,
+        /// The Brief's instruction (the bound brief's `instruction`).
+        instruction: String,
+        /// The Workbench agent principal the admitted link names as its
+        /// delegate, verbatim (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`).
+        delegate_principal: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     CaseReopen {
         case_id: String,
         #[serde(default = "default_policy")]
@@ -2213,6 +2242,7 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::CaseTerminate { request_id, .. }
         | Request::CaseAdvance { request_id, .. }
         | Request::ItemExecute { request_id, .. }
+        | Request::AssignmentDelegateAdmit { request_id, .. }
         | Request::HumanTaskComplete { request_id, .. } => {
             request_id.as_deref().filter(|id| !id.is_empty())
         }
@@ -2257,6 +2287,7 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::CaseTerminate { .. }
             | Request::CaseAdvance { .. }
             | Request::ItemExecute { .. }
+            | Request::AssignmentDelegateAdmit { .. }
             | Request::HumanTaskComplete { .. }
     )
 }
@@ -3851,6 +3882,7 @@ pub async fn handle_request_as(
                     timeout_s: u64::from(max_turns),
                     assignment: assignment.filter(|_| assignment_id.is_some()),
                     instruction: Some(instruction.clone()),
+                    delegate_principal: None,
                 },
             )
             .await;
@@ -4367,6 +4399,69 @@ pub async fn handle_request_as(
                 ))),
             }
         }
+        Request::AssignmentDelegateAdmit {
+            case_id,
+            episode_ref,
+            assignment_id,
+            assignment,
+            instruction,
+            delegate_principal,
+            request_id,
+        } => {
+            record_pending(state, request_id.as_deref(), "assignment.delegate_admit");
+            // The delegator is the canonical admission caller (the effective
+            // actor, `on_behalf_of` already resolved by the identity gate) —
+            // the same attribution a `delegate` link records.
+            let gate = admit_episode(
+                state,
+                sfwp::episode_gate::Verb::DelegateAdmit,
+                &case_id,
+                None,
+                &episode_ref,
+                &serde_json::Value::Null,
+                assignment_id.as_deref(),
+                GateActor {
+                    actor: actor_id,
+                    gateway: verified
+                        .and_then(|a| a.delegation())
+                        .map(|d| d.gateway_actor_id()),
+                    endpoint: None,
+                    timeout_s: 0,
+                    assignment: assignment.filter(|_| assignment_id.is_some()),
+                    instruction: Some(instruction.clone()),
+                    delegate_principal: Some(&delegate_principal),
+                },
+            )
+            .await;
+            let response = match gate {
+                Err(refusal) => refusal,
+                Ok(admission) => match (admission.assignment_binding, admission.episode) {
+                    (Some(binding), Some(episode)) => serde_json::json!({
+                        "outcome": "admitted",
+                        "case_id": case_id,
+                        "assignment_id": assignment_id,
+                        "episode_ref": episode.episode_ref,
+                        "binding": binding,
+                        "link_id": binding["link_id"],
+                        "run_id": binding["run_id"],
+                        "binding_digest": binding["binding_digest"],
+                        "reused": admission.binding_reused,
+                    }),
+                    _ => serde_json::json!({
+                        "outcome": "refused", "code": "SCHEMA_INVALID",
+                        "message": "assignment_delegate_admit requires a Field Case",
+                        "no_side_effect": true,
+                    }),
+                },
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "assignment.delegate_admit",
+                &response,
+            );
+            response
+        }
         Request::CaseReopen {
             case_id,
             policy,
@@ -4624,6 +4719,9 @@ struct GateActor<'a> {
     assignment: Option<serde_json::Value>,
     /// The delegate request's instruction (the bound Brief's instruction).
     instruction: Option<String>,
+    /// `assignment_delegate_admit`: the Workbench agent principal the admitted
+    /// link names as its delegate; `None` on every other verb.
+    delegate_principal: Option<&'a str>,
 }
 
 /// The execution gate (WP-21, README §7) for one request, under the case's
@@ -4652,6 +4750,7 @@ async fn admit_episode(
         who.actor.map(str::to_string),
         who.gateway.map(str::to_string),
     );
+    let delegate_principal = who.delegate_principal.map(str::to_string);
     let timeout_s = who.timeout_s;
     let (approval, instruction) = (who.assignment, who.instruction);
     let (episode_ref, transition_items) = (episode_ref.clone(), transition_items.clone());
@@ -4667,6 +4766,7 @@ async fn admit_episode(
                 assignment_id: assignment.as_deref(),
                 assignment: approval.as_ref(),
                 instruction: instruction.as_deref(),
+                delegate_principal: delegate_principal.as_deref(),
                 endpoint: endpoint.as_deref(),
                 actor: actor.as_deref(),
                 gateway_actor: gateway.as_deref(),
