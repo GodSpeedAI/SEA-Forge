@@ -1,15 +1,21 @@
 # Current status
 
-**Status revision:** 511
+**Status revision:** 512
 
-**Stage:** Record-only delegate admission (#226 L1): PR #241 review fixes
+**Stage:** CEP export projection (#231): qualifying settlements through existing CEP profiles
 
-**Summary:** PR #241 review fixes for L1 of #226 Route A (record-only delegate admission): admission refuses a delegate_principal equal (canonicalised) to the delegator before writing, since settlement would refuse that link; re-admission now matches the delegate principal verbatim (a case variant is ASSIGNMENT_APPROVAL_MISMATCH, R3), is gated on the recorded delegator (AUTHORITY_DENIED otherwise, no binding disclosed), and verifies the complete assignment/link/run join before reporting reused — a partial publication is FREEZE_INCOMPLETE, never a success the binding read contradicts. A matching re-admission with a new request_id writes no new link, run or assignment row (its correlation outcome is still persisted), except that an interrupted assignment whose link expired is refused ASSIGNMENT_LINK_EXPIRED and needs a new k. AdmissionRequest now requires request_id in assignment-binding.v1 (DIGESTS regenerated; assignment.v1 and frozen-reference.v1 digests unchanged). The exact-retry conformance proof now compares the retried response to the original byte-for-byte value.
+**Summary:** Internal read-only projector sfwp::cep_projection (#231, R1-R8): final settlement packets (settled and rejected) re-emitted as-is after packet_receipt_fields revalidation (visibility widened to pub in sea-forge-authority, plus AllowedOperation.relies_on populated from the admission binding); Accepted criterion decisions and eligible Supported comparisons synthesized as godspeed.settlement_packet@1.0.0 envelopes only (R2: benchmark-result/reality-gap-answer never synthesized), scope/world joined from the committed ALLOW (comparisons via lineage rounds), deterministic envelope_id from the source entry payload_hash, created_at from committed_at (never now()). Q48 re-resolved at export over the union of run_views decision_dependencies, admission relies_on, lineage deps (comparisons) and Accepted-criterion deps (settled packets): disqualified items are excluded and named in the summary, never dropped silently; contradicted outcomes excluded (ledger-resident via run views); every examined record yields one envelope or one exclusion. External refs carried as recorded with the R4 limitation in every synthesized envelope (no RealityTrace bridge resolution this slice). No new SFWP verb/CLI/public schema (Q42 deferral), no CEP-core or FDE contract changes; gated CEP_REPO python conformance test added following cep_settlement.rs. Standards note at .agents/reports/2026-12-07-convergent-governed-execution/cep-standards-note.md records R6 section 8 leakage, branch-only RFC-0002, and parity limits.
 
 **Verified:**
 
-- TDD red first (remote): job 20261211-130825-e1c96e cargo test -p sea-forge-server --test conformance_fde_scenarios assignment_delegate_admit --locked: 3 passed / 4 failed (new same-principal, delegator-gated reuse, incomplete-publication and verbatim-principal tests failed; the strengthened exact-retry equality already passed).
-- Remote green on fixed code: job 20261211-131210-be4417 admission tests 7 passed / 0 failed; job 20261211-131321-343b11 full conformance_fde_scenarios 57 passed / 0 failed / 1 ignored (joined journey opt-in); job 20261211-131401-88cf6e assignment_binding lib 9 passed / 0 failed; job 20261211-131439-f9d317 conformance_case_authoring+cep_authority+m13 81 passed / 0 failed; job 20261211-131554-e50914 fde_contracts 34 passed / 0 failed. scripts/check-fde-contract-digests.sh ok (13 digests; only assignment-binding.v1.json changed this round, frozen assignment.v1/frozen-reference.v1 digests unchanged). cargo fmt clean; just status-check green.
+- TDD red first (remote): job 20261211-232907-db9bed cargo test -p sea-forge-server --test convergence_cep_export --locked: exit 101, 2 compiler errors (cep_projection module absent), 0 tests.
+- Remote green unit: job 20261211-233659-08f9c0 cargo test -p sea-forge-server --lib cep_projection --locked: 6 passed / 0 failed (re-emit-as-is + nonfinal/contradicted exclusions, synthesized determinism, missing-scope exclusion, Q48 criterion+packet exclusion naming the loss, comparison synthesis + ineligible exclusion, validator rejections).
+- Remote green integration: job 20261211-233809-2cafb5 cargo test -p sea-forge-server --test convergence_cep_export --locked: 2 passed / 0 failed on the t10 Cell harness (qualifying picked, contradicted/disqualified excluded with reasons, re-projection byte-identical, ledger byte-unchanged snapshot; gated CEP test present but skipped internally, CEP_REPO absent on worker).
+- Remote green affected batch: job 20261211-233944-c2d4dd convergence_t10_criterion_settlement + convergence_experiment_comparisons + conformance_cep_authority + conformance_run_views --locked: 67 passed / 0 failed.
+- Remote green authority: job 20261211-234109-14371c cargo test -p sea-forge-authority --test cep_settlement --test cep_authority --locked: 118 passed / 0 failed (visibility widening + relies_on population compile and behave identically).
+- Remote green FDE scenarios: job 20261211-234246-9dfd9e conformance_fde_scenarios --locked: 57 passed / 0 failed (sfwp/mod.rs registration and run_views visibility-only change; no FDE contracts touched).
+- CEP python validator shape check (local, no cargo): hand-built mirror of the synthesized criterion envelope validated clean (errors: []) via uv run --project ~/projects/cep validate_profile+verify_semantics for settlement_packet. This is a shape check on a mirror, NOT the gated projector-output run.
+- cargo fmt --all applied locally; graft build completed (graph git-ignored); just status-check green (see Next).
 
 **Limits:**
 
@@ -22,21 +28,23 @@
 - conformance_m16 SWE-seed tests (5) remain NOT_RUN under the remote-build snapshot harness (git rev-parse HEAD precondition at conformance_m16.rs:434; prebuilt CLI at :393), classified environmental in revision 508; slice-untouched.
 - Not run: full-workspace just ci / just proof gates, clippy, other-platform tests. PR CI will run them.
 - Restored from rev 509: the execution-episode-ref golden frame agent_run.delegate.fde.with_episode_ref (accepted, no assignment) remains schema-validated only and byte-identical, classified as a stale pre-WP-23 expectation — its frame test checks schema validity, not acceptance, and the Field Case gate requires an assignment approval; do not mistake it for current behavior.
+- CEP export is internal-only (R5/Q42): no SFWP verb, CLI, or public schema; the public invocation interface waits for a named consumer. No FDE schema or DIGESTS changes.
+- External references are carried as recorded (R4): no RealityTrace bridge resolution this slice; every synthesized envelope states the limitation, and AC2 resolvability holds fully only for SEA-Forge ledger references (entry ulid + payload_hash).
+- benchmark-result and reality-gap-answer are never synthesized (R2); the profile gap and CEP-core leakage are recorded in cep-standards-note.md instead of being filled by invention.
+- Contradicted criterion decisions are excluded from qualifying export (R1) and remain ledger-resident, readable via the existing run views; unsettled/incomplete records are never exported as settlements.
+- The CEP_REPO-gated python conformance test is NOT_RUN on the remote-build worker (no CEP checkout there) and skips honestly when CEP_REPO is absent; full schema parity is not claimed until it runs where a CEP checkout exists.
+- Not run: full-workspace just ci / just proof gates and clippy locally (PR CI), other-platform tests; pg0 n/a for this slice.
 
-**Next:** Push the fix commit to ticket/226-sea-admission and resolve the PR #241 threads with evidence replies. Then L2 WB delegate-first establishment, then L3 Horizon (pin 0.20.0, admission call, verify gate, StartAssignedRun, evidence keys).
+**Next:** Local commit only on ticket/231-cep-export (no push/PR/merge in this lane). Coordinator review, then open the PR when authorized. Run the CEP_REPO-gated python conformance test where a CEP checkout is available before claiming full schema parity; add a public verb only when a named consumer establishes its workflow (Q42).
 
 **Evidence:**
 
-- crates/sea-forge-server/src/sfwp/episode_gate.rs
-- crates/sea-forge-server/src/sfwp/assignment_binding.rs
-- crates/sea-forge-server/src/lib.rs
-- crates/sea-forge-server/src/identity.rs
-- crates/sea-forge-server/tests/conformance_fde_scenarios.rs
-- contracts/fde/assignment-binding.v1.json
-- contracts/fde/delegation-link.v1.json
-- contracts/fde/DIGESTS
-- contracts/fde/README.md
-- .agents/reports/2026-12-07-convergent-governed-execution/DECISION-LOG.md
-- .agents/reports/2026-12-07-convergent-governed-execution/TICKETS.md
+- crates/sea-forge-server/src/sfwp/cep_projection.rs
+- crates/sea-forge-server/src/sfwp/cep_projection/tests.rs
+- crates/sea-forge-server/src/sfwp/mod.rs
+- crates/sea-forge-server/src/sfwp/run_views.rs
+- crates/sea-forge-server/tests/convergence_cep_export.rs
+- crates/sea-forge-authority/src/cep.rs
+- .agents/reports/2026-12-07-convergent-governed-execution/cep-standards-note.md
 - .agents/CURRENT_STATUS.yaml
 - .agents/CURRENT_STATUS.md

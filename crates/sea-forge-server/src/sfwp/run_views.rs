@@ -720,7 +720,7 @@ fn project_digest(digest: &ClaimedDigest) -> DigestProjection {
 /// containment showing that qualified it, the measured material's pinned revision and the instrument
 /// the measurement was taken with. Each is a dependency a later loss of qualification can disqualify
 /// (#223, Q44/Q48).
-fn decision_dependencies(decision: &CriterionDecision) -> Vec<RecordRef> {
+pub(super) fn decision_dependencies(decision: &CriterionDecision) -> Vec<RecordRef> {
     let mut deps = vec![decision.observation.clone()];
     if let Some(showing) = &decision.matching_showing {
         deps.push(showing.clone());
