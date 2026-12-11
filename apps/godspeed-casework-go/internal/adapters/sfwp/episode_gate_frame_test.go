@@ -51,18 +51,49 @@ func TestEpisodeGateFrames(t *testing.T) {
 		t.Fatalf("item_execute frame: %v", f)
 	}
 
-	r, err = NewDelegate("case-0001", "http://127.0.0.1:8099/agent", "do it", 8, &ep, "assign:case-0001:item-03:1:1", "p", "req-4", Governance{})
+	approval := &AssignmentApproval{
+		DomainMeaning: "An evidence record names an independent source.",
+		ContextRefs:   []AssignmentContextRef{{Ref: "doc:handoff-note-1", Trust: "untrusted_reference"}},
+		Budget: []BudgetCeiling{
+			{Currency: "time", Limit: 14400, Unit: "seconds"},
+			{Currency: "attention", Limit: "unknown", Unit: "operator_minutes"},
+			{Currency: "money", Limit: 5, Unit: "USD"},
+			{Currency: "risk", Limit: "unknown", Unit: "class"},
+			{Currency: "recovery", Limit: 1, Unit: "revert_steps"},
+		},
+	}
+	r, err = NewDelegate("case-0001", "http://127.0.0.1:8099/agent", "do it", 8, &ep, "assign:case-0001:item-03:1:1", approval, "p", "req-4", Governance{})
 	f = frameOf(t, r, err)
 	if r.Verb() != "delegate" || f["case_id"] != "case-0001" || f["assignment_id"] != "assign:case-0001:item-03:1:1" || f["episode_ref"] == nil {
 		t.Fatalf("delegate frame: %v", f)
 	}
+	// WP-23: a Field Case delegate carries the approved assignment.
+	asn, ok := f["assignment"].(map[string]any)
+	if !ok || asn["domain_meaning"] != approval.DomainMeaning {
+		t.Fatalf("delegate assignment: %v", f["assignment"])
+	}
+	if got := asn["budget"].([]any); len(got) != 5 || got[0].(map[string]any)["currency"] != "time" {
+		t.Fatalf("delegate assignment budget: %v", got)
+	}
+	// Fail closed client-side: a Field Case delegate without the approved
+	// assignment is refused before it can be sent (the server would refuse
+	// it ASSIGNMENT_APPROVAL_REQUIRED).
+	if _, err := NewDelegate("case-0001", "http://127.0.0.1:8099/agent", "do it", 8, &ep, "assign:case-0001:item-03:1:1", nil, "p", "req-4b", Governance{}); err == nil || !strings.Contains(err.Error(), "approved assignment") {
+		t.Fatalf("a Field Case delegate without assignment must be refused client-side: %v", err)
+	}
 	// A plain case: case_id only, no episode fields (byte-identical to the legacy frame plus case_id).
-	r, err = NewDelegate("case-0001", "http://127.0.0.1:8099/agent", "do it", 8, nil, "", "p", "req-5", Governance{})
+	r, err = NewDelegate("case-0001", "http://127.0.0.1:8099/agent", "do it", 8, nil, "", nil, "p", "req-5", Governance{})
 	f = frameOf(t, r, err)
 	if _, ok := f["episode_ref"]; ok {
 		t.Fatal("a plain delegate carries no episode_ref")
 	}
-	if _, err := NewDelegate("", "e", "i", 1, nil, "", "p", "req-6", Governance{}); err == nil || !strings.Contains(err.Error(), "case_id") {
+	if _, ok := f["assignment"]; ok {
+		t.Fatal("a plain delegate carries no assignment")
+	}
+	if _, err := NewDelegate("case-0001", "e", "i", 1, nil, "", approval, "p", "req-5b", Governance{}); err == nil || !strings.Contains(err.Error(), "assignment_id") {
+		t.Fatalf("an assignment without assignment_id must be refused client-side: %v", err)
+	}
+	if _, err := NewDelegate("", "e", "i", 1, nil, "", nil, "p", "req-6", Governance{}); err == nil || !strings.Contains(err.Error(), "case_id") {
 		t.Fatalf("a delegate without case_id must be refused client-side: %v", err)
 	}
 }
