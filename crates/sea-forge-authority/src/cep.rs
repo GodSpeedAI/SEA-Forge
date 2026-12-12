@@ -314,6 +314,11 @@ pub struct ParsedRequest {
     pub cause: Option<String>,
     /// For `decision_class_hold_clear`: the operation type whose hold is cleared.
     pub clears_hold: Option<String>,
+    /// The W3C trace-id part (32 hex, lowercase) the requester carried in the
+    /// `godspeed.authority_request` extension (#142 S6, R2: SEA fields carry the trace-id part
+    /// only). Correlation metadata only: never an input to the verdict. A malformed value is
+    /// ignored as absent (the same posture as the traceparent header parse upstream).
+    pub trace_id: Option<String>,
 }
 
 impl ParsedRequest {
@@ -364,6 +369,63 @@ fn parse_claims(
         }
     }
     Ok(Some(map.clone()))
+}
+
+/// A valid trace correlation id (#142 S6): exactly 32 hex characters, stored lowercase (the
+/// W3C trace-id part only, R2). Anything else — wrong length, non-hex, non-string — is `None`:
+/// ignored as absent, never a request failure.
+pub fn parse_trace_id(value: Option<&Value>) -> Option<String> {
+    let text = value.and_then(Value::as_str)?;
+    if text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(text.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// The `trace_id` an authority-request envelope carries in its
+/// `godspeed.authority_request` extension, validated by [`parse_trace_id`].
+pub fn envelope_trace_id(envelope: &Value) -> Option<String> {
+    parse_trace_id(envelope.pointer("/extensions/godspeed.authority_request/trace_id"))
+}
+
+/// The case an admission binding names, for the evaluation record (#142 S6, R3 scoped): the
+/// case segment of the verified assignment (`assign:<case>:<plan_item>:<n>:<k>`), else the
+/// case of `case_or_plan_item` (`<case>/<item>`). Only a binding that passes
+/// `validate_admission_binding` yields a case — an unverified claim never reaches a record —
+/// and `None` keeps the legacy `"cognate"` evaluation case byte-identical.
+pub fn binding_case_id(binding: &Value) -> Option<String> {
+    let binding: crate::evidence_chain::AdmissionBinding =
+        serde_json::from_value(binding.clone()).ok()?;
+    crate::evidence_chain::validate_admission_binding(&binding).ok()?;
+    if let Some(assignment) = &binding.verified_assignment {
+        if let Some(case) = assignment
+            .identity
+            .strip_prefix("assign:")
+            .and_then(|rest| rest.split_once(':'))
+            .map(|(case, _)| case)
+            .filter(|case| !case.is_empty() && !case.contains('/'))
+        {
+            return Some(case.to_string());
+        }
+    }
+    binding
+        .case_or_plan_item
+        .as_deref()
+        .and_then(|text| text.split_once('/'))
+        .map(|(case, _)| case)
+        .filter(|case| !case.is_empty())
+        .map(str::to_string)
+}
+
+/// The verified-assignment identity an admission binding carries, verbatim, when present.
+/// Log correlation only (#142 S6): copied from the request as sent, never an authority input.
+pub fn admission_binding_assignment_id(binding: &Value) -> Option<String> {
+    binding
+        .pointer("/verified_assignment/identity")
+        .and_then(Value::as_str)
+        .filter(|identity| !identity.is_empty())
+        .map(str::to_string)
 }
 
 pub const TRANSITION_KINDS: [&str; 4] = [
@@ -777,6 +839,8 @@ pub fn parse_request(
             "clears_hold is required by, and only valid for, decision_class_hold_clear",
         ));
     }
+    // Correlation only, never a verdict input: a malformed trace_id is ignored as absent.
+    let trace_id = envelope_trace_id(envelope);
     Ok(ParsedRequest {
         reverts,
         cause,
@@ -832,6 +896,7 @@ pub fn parse_request(
         claims: parse_claims(envelope, ns)?,
         contract_ref,
         admission_binding,
+        trace_id,
     })
 }
 
@@ -1073,6 +1138,10 @@ fn request_action(request: &ParsedRequest) -> AuthorityAction {
     if let Some(binding) = &request.admission_binding {
         // Recorded with the allow so the envelope exposes the binding and settlement re-reads its digest.
         parameters["admission_binding"] = binding.clone();
+    }
+    if let Some(trace_id) = &request.trace_id {
+        // Beside world_ref/scope (#142 S6): the ledger alone joins the decision to the caller's trace.
+        parameters["trace_id"] = json!(trace_id);
     }
     if request.is_improvement() {
         // The triage inputs, so the ledger alone shows which class table row and scope applied.
@@ -1759,11 +1828,15 @@ impl CepAuthorityService<'_> {
         let binding = self
             .bundle
             .resolve_identity(&caller.actor_id, caller.role.clone());
+        // R3 scoped (#142 S6): a present, validated admission binding names the case; anything
+        // else keeps the legacy "cognate" evaluation case byte-identical.
+        let derived_case = request.admission_binding.as_ref().and_then(binding_case_id);
+        let case_id = derived_case.as_deref().unwrap_or("cognate");
         Ok(self.engine.evaluate(AuthorityEvaluation {
             actor: caller,
             binding,
             run_id: &request.correlation_id,
-            case_id: "cognate",
+            case_id,
             plan_item_id: &request.operation_id,
             sequence: 1,
             action: &action,
@@ -5390,6 +5463,10 @@ fn decision_envelope(
     ext.insert("decision".into(), json!(disposition));
     ext.insert("operation_id".into(), json!(request.operation_id));
     ext.insert("request_ref".into(), json!(request.envelope_id));
+    // Additive echo (#142 S6): only when the request carried a valid trace_id.
+    if let Some(trace_id) = &request.trace_id {
+        ext.insert("trace_id".into(), json!(trace_id));
+    }
     ext.insert("decision_id".into(), json!(decision.decision_id));
     ext.insert("ledger_entry".into(), json!(ledger_entry));
     ext.insert(

@@ -2214,6 +2214,61 @@ enum AdmissionReservation {
     Queued(tokio::sync::OwnedSemaphorePermit),
 }
 
+/// The trace-correlation fields a dispatch log line carries when the request itself carries
+/// them (#142 S6, AC2): `trace_id`, `case_id`, `assignment_id`, `world_ref`. Absent values stay
+/// `None` and are omitted from the event (an `Option<&str>` field records nothing) — never
+/// fabricated, never an authority input.
+#[derive(Clone, Default)]
+struct RequestCorrelation {
+    trace_id: Option<String>,
+    case_id: Option<String>,
+    assignment_id: Option<String>,
+    world_ref: Option<String>,
+}
+
+/// Read [`RequestCorrelation`] off the raw request line: top-level `case_id`/`assignment_id`
+/// where the verb carries them, and for authority verbs the envelope's validated `trace_id`
+/// and `scope.world_ref`, plus the admission binding's derived case / verified-assignment
+/// identity. Malformed or absent JSON yields no fields; a malformed `trace_id` is ignored as
+/// absent (the same posture as the authority parse in `sea-forge-authority`).
+fn request_correlation(raw_line: &str) -> RequestCorrelation {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw_line) else {
+        return RequestCorrelation::default();
+    };
+    let text = |field: &str| {
+        value
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let mut correlation = RequestCorrelation {
+        case_id: text("case_id"),
+        assignment_id: text("assignment_id"),
+        ..RequestCorrelation::default()
+    };
+    if let Some(envelope) = value.get("envelope") {
+        correlation.trace_id = sea_forge_authority::cep::envelope_trace_id(envelope);
+        correlation.world_ref = envelope
+            .pointer("/scope/world_ref")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string);
+        if let Some(binding) =
+            envelope.pointer("/extensions/godspeed.authority_request/admission_binding")
+        {
+            if correlation.case_id.is_none() {
+                correlation.case_id = sea_forge_authority::cep::binding_case_id(binding);
+            }
+            if correlation.assignment_id.is_none() {
+                correlation.assignment_id =
+                    sea_forge_authority::cep::admission_binding_assignment_id(binding);
+            }
+        }
+    }
+    correlation
+}
+
 /// Return the caller-supplied correlation id for request variants that support
 /// one. Keeping this exhaustive beside [`Request`] prevents a new mutating
 /// variant from silently escaping the durable-locator rule.
@@ -2446,6 +2501,9 @@ async fn dispatch_admitted(
         }
         .response();
     }
+    // #142 S6: correlation fields for this request's dispatch logs, read once. Absent fields
+    // are omitted from each event, never fabricated.
+    let correlation = request_correlation(&raw_line);
     if let Some((request_id, verb, hash)) = dedupe_key(&request, &raw_line) {
         // Check and bind are one admission claim. A second same-id request
         // waits here until the first has durably bound its payload, then sees
@@ -2538,12 +2596,23 @@ async fn dispatch_admitted(
                 }
                 tracing::info!(
                     request_id,
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
                     "duplicate request replayed from correlation store"
                 );
                 return outcome;
             }
             Ok(crate::sfwp::correlation::DedupeVerdict::Pending) => {
-                tracing::info!(request_id, "duplicate request remains pending");
+                tracing::info!(
+                    request_id,
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
+                    "duplicate request remains pending"
+                );
                 return serde_json::json!({
                     "request_id": request_id,
                     "status": "pending",
@@ -2553,6 +2622,10 @@ async fn dispatch_admitted(
             Ok(crate::sfwp::correlation::DedupeVerdict::Reused) => {
                 tracing::warn!(
                     request_id,
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
                     "request refused: id already bound to another payload"
                 );
                 return serde_json::json!({
@@ -2574,6 +2647,10 @@ async fn dispatch_admitted(
                 {
                     tracing::warn!(
                         request_id,
+                        trace_id = correlation.trace_id.as_deref(),
+                        case_id = correlation.case_id.as_deref(),
+                        assignment_id = correlation.assignment_id.as_deref(),
+                        world_ref = correlation.world_ref.as_deref(),
                         "request refused: correlation unwritable: {error}"
                     );
                     // The claim row is durable but no handler ran: no effect of the
@@ -2595,6 +2672,10 @@ async fn dispatch_admitted(
             Err(error) => {
                 tracing::warn!(
                     request_id,
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
                     "request refused: correlation unreadable: {error}"
                 );
                 return serde_json::json!({
@@ -2631,7 +2712,13 @@ async fn dispatch_admitted(
         if let Err(message) =
             crate::delegation_audit::record_delegated_request(&state.root, record).await
         {
-            tracing::warn!("delegated request refused: delegation audit unwritable: {message}");
+            tracing::warn!(
+                trace_id = correlation.trace_id.as_deref(),
+                case_id = correlation.case_id.as_deref(),
+                assignment_id = correlation.assignment_id.as_deref(),
+                world_ref = correlation.world_ref.as_deref(),
+                "delegated request refused: delegation audit unwritable: {message}"
+            );
             return serde_json::json!({
                 "error": format!(
                     "the delegation audit record for this request could not be written, so the \
@@ -2677,6 +2764,8 @@ async fn dispatch_bounded(
             .unwrap_or_else(|_| serde_json::json!({"error": "identity serialization failed"}));
     }
 
+    // #142 S6: this request's dispatch-log correlation fields (absent => omitted, never made up).
+    let correlation = request_correlation(raw_line);
     let mut verified_actor: Option<crate::identity::ResolvedActor> = None;
     let authentication_expiry = workload_identity
         .as_ref()
@@ -2808,6 +2897,10 @@ async fn dispatch_bounded(
                 Err(_) => {
                     tracing::warn!(
                         request_id = request_id(&request).unwrap_or("<none>"),
+                        trace_id = correlation.trace_id.as_deref(),
+                        case_id = correlation.case_id.as_deref(),
+                        assignment_id = correlation.assignment_id.as_deref(),
+                        world_ref = correlation.world_ref.as_deref(),
                         "protected request refused: admission queue full"
                     );
                     return serde_json::json!({
@@ -2828,6 +2921,7 @@ async fn dispatch_bounded(
         ));
         let request_id = request_id(&request).map(str::to_owned);
         let request_id_for_work = request_id.clone();
+        let correlation_for_work = correlation.clone();
         let state = Arc::clone(state);
         let raw_line = raw_line.to_owned();
         let admission_for_work = Arc::clone(&admission);
@@ -2865,6 +2959,10 @@ async fn dispatch_bounded(
             };
             tracing::debug!(
                 request_id = request_id_for_work.as_deref().unwrap_or("<none>"),
+                trace_id = correlation_for_work.trace_id.as_deref(),
+                case_id = correlation_for_work.case_id.as_deref(),
+                assignment_id = correlation_for_work.assignment_id.as_deref(),
+                world_ref = correlation_for_work.world_ref.as_deref(),
                 "request admitted"
             );
             let response = dispatch_admitted(
@@ -2878,7 +2976,7 @@ async fn dispatch_bounded(
             drop(permit);
             response
         });
-        return bounded_admitted(handle, REQUEST_TIMEOUT, request_id, admission).await;
+        return bounded_admitted(handle, REQUEST_TIMEOUT, request_id, admission, correlation).await;
     }
 
     let state = Arc::clone(state);
@@ -2990,6 +3088,7 @@ async fn bounded_admitted(
     limit: std::time::Duration,
     request_id: Option<String>,
     admission: Arc<AtomicU8>,
+    correlation: RequestCorrelation,
 ) -> serde_json::Value {
     match tokio::time::timeout(limit, &mut handle).await {
         Ok(Ok(response)) => response,
@@ -3012,6 +3111,10 @@ async fn bounded_admitted(
                 let _ = handle.await;
                 tracing::warn!(
                     request_id = request_id.as_deref().unwrap_or("<none>"),
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
                     "request deadline reached before admission; work cancelled"
                 );
                 serde_json::json!({
@@ -3028,6 +3131,10 @@ async fn bounded_admitted(
             Err(ADMISSION_GRANTED) => {
                 tracing::warn!(
                     request_id = request_id.as_deref().unwrap_or("<none>"),
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
                     "request deadline reached after admission; durable work continues"
                 );
                 serde_json::json!({
@@ -3081,8 +3188,13 @@ where
                         .and_then(|id| id.as_str())
                         .map(str::to_owned)
                 });
+            let correlation = request_correlation(raw_line);
             tracing::warn!(
                 request_id = request_id.as_deref().unwrap_or("<none>"),
+                trace_id = correlation.trace_id.as_deref(),
+                case_id = correlation.case_id.as_deref(),
+                assignment_id = correlation.assignment_id.as_deref(),
+                world_ref = correlation.world_ref.as_deref(),
                 "request exceeded {}s; work continues",
                 limit.as_secs()
             );
@@ -6389,5 +6501,182 @@ mod field_recover_tests {
 
     fn sea_forge_server_recovered_default() -> sfwp::case_records::Recovered {
         sfwp::case_records::Recovered::default()
+    }
+}
+
+#[cfg(test)]
+mod request_correlation_tests {
+    use super::{request_correlation, RequestCorrelation};
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    const TRACE_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn authority_line(trace_id: serde_json::Value) -> String {
+        // A complete, valid admission binding (the case derivation validates before it reads).
+        let digest = |sha256: &str, kind: &str, identity: &str| {
+            serde_json::json!({"algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": sha256,
+                "source": {"owner": "cognate-workbench", "kind": kind,
+                           "identity": identity, "revision": "rev-1"}})
+        };
+        serde_json::json!({
+            "verb": "authority_request",
+            "request_id": "req-1",
+            "envelope": {
+                "scope": {"world_ref": "world:demo@sha256:"},
+                "extensions": {"godspeed.authority_request": {
+                    "trace_id": trace_id,
+                    "admission_binding": {
+                        "version": "cge.admission-binding.v1",
+                        "workspace": {"owner": "sea-forge", "kind": "workspace", "identity": "workspace:demo", "revision": "rev-1"},
+                        "task": {"owner": "cognate-workbench", "kind": "task", "identity": "task:config-migrate", "revision": "rev-1"},
+                        "criterion": {"owner": "cognate-workbench", "kind": "criterion", "identity": "crit:config-parses", "revision": "rev-1"},
+                        "approval_ref": "apr-x",
+                        "criterion_digest": digest(&"a".repeat(64), "approved_criterion_snapshot", "crit:config-parses"),
+                        "instrument_digest": digest(&"c".repeat(64), "instrument", "instrument:json-check"),
+                        "invocation_id": "op-1",
+                        "attempt_id": "attempt-op-1",
+                        "principal": "cognate-service",
+                        "governing_context": "ctx:mode-governed",
+                        "verified_assignment": {"owner": "sea-forge", "kind": "case_assignment",
+                            "identity": "assign:case-7:step-1:2:1", "revision": "rev-1"},
+                        "case_or_plan_item": "case-9/step-9"
+                    }
+                }}
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_authority_line_carries_all_four_correlation_fields() {
+        let correlation = request_correlation(&authority_line(serde_json::json!(TRACE_ID)));
+        assert_eq!(correlation.trace_id.as_deref(), Some(TRACE_ID));
+        assert_eq!(correlation.world_ref.as_deref(), Some("world:demo@sha256:"));
+        // The binding names no top-level case: the validated verified-assignment case wins.
+        assert_eq!(correlation.case_id.as_deref(), Some("case-7"));
+        assert_eq!(
+            correlation.assignment_id.as_deref(),
+            Some("assign:case-7:step-1:2:1")
+        );
+    }
+
+    #[test]
+    fn a_malformed_trace_id_is_omitted_but_the_other_fields_remain() {
+        let correlation = request_correlation(&authority_line(serde_json::json!("not-hex")));
+        assert_eq!(correlation.trace_id, None);
+        assert_eq!(correlation.world_ref.as_deref(), Some("world:demo@sha256:"));
+        assert_eq!(correlation.case_id.as_deref(), Some("case-7"));
+    }
+
+    #[test]
+    fn plain_verbs_carry_only_the_fields_they_name() {
+        let line = serde_json::json!({
+            "verb": "assignment_delegate_admit",
+            "case_id": "case-3",
+            "assignment_id": "assign:case-3:step-1:1:1"
+        })
+        .to_string();
+        let correlation = request_correlation(&line);
+        assert_eq!(correlation.case_id.as_deref(), Some("case-3"));
+        assert_eq!(
+            correlation.assignment_id.as_deref(),
+            Some("assign:case-3:step-1:1:1")
+        );
+        assert_eq!(correlation.trace_id, None);
+        assert_eq!(correlation.world_ref, None);
+    }
+
+    #[test]
+    fn a_line_without_correlation_fields_yields_none_everywhere() {
+        for line in [
+            r#"{"verb":"status","case_id":""}"#,
+            r#"{"verb":"authority_approvals"}"#,
+            "not json at all",
+        ] {
+            let correlation = request_correlation(line);
+            assert_eq!(correlation.trace_id, None, "{line}");
+            assert_eq!(correlation.case_id, None, "{line}");
+            assert_eq!(correlation.assignment_id, None, "{line}");
+            assert_eq!(correlation.world_ref, None, "{line}");
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("buffer lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+        type Writer = Buffer;
+
+        fn make_writer(&'a self) -> Buffer {
+            self.clone()
+        }
+    }
+
+    /// The dispatch-log idiom (#142 S6): an `Option<&str>` field records NOTHING when absent,
+    /// so a log line carries exactly the correlation fields the request carried — and always
+    /// keeps `request_id`.
+    #[test]
+    fn dispatch_log_fields_are_present_when_carried_and_omitted_when_absent() {
+        let buffer = Buffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_writer(buffer.clone())
+            .with_target(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let present = RequestCorrelation {
+            trace_id: Some(TRACE_ID.to_string()),
+            case_id: Some("case-7".to_string()),
+            assignment_id: Some("assign:case-7:step-1:2:1".to_string()),
+            world_ref: Some("world:demo@sha256:".to_string()),
+        };
+        let absent = RequestCorrelation::default();
+        tracing::subscriber::with_default(subscriber, || {
+            for correlation in [&present, &absent] {
+                tracing::info!(
+                    request_id = "req-1",
+                    trace_id = correlation.trace_id.as_deref(),
+                    case_id = correlation.case_id.as_deref(),
+                    assignment_id = correlation.assignment_id.as_deref(),
+                    world_ref = correlation.world_ref.as_deref(),
+                    "dispatch probe"
+                );
+            }
+        });
+        let captured = String::from_utf8(buffer.0.lock().expect("buffer lock").clone())
+            .expect("log output is utf-8");
+        let events: Vec<serde_json::Value> = captured
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+            .collect();
+        assert_eq!(events.len(), 2, "{captured}");
+        let with_fields = &events[0];
+        assert_eq!(with_fields["request_id"], "req-1");
+        assert_eq!(with_fields["trace_id"], TRACE_ID);
+        assert_eq!(with_fields["case_id"], "case-7");
+        assert_eq!(with_fields["assignment_id"], "assign:case-7:step-1:2:1");
+        assert_eq!(with_fields["world_ref"], "world:demo@sha256:");
+        let bare = &events[1];
+        assert_eq!(bare["request_id"], "req-1");
+        for field in ["trace_id", "case_id", "assignment_id", "world_ref"] {
+            assert!(
+                bare.get(field).is_none(),
+                "{field} must be omitted, not fabricated: {bare}"
+            );
+        }
     }
 }

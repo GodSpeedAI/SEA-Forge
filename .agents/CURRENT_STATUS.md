@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 513
+**Status revision:** 514
 
-**Stage:** CEP export projection (#231): PR #242 CodeRabbit thread fixes
+**Stage:** Trace correlation (#142 S6, SEA half): spans on, trace_id through the authority decision, R3 scoped case derivation, dispatch log fields
 
-**Summary:** All six PR #242 CodeRabbit threads addressed on ticket/231-cep-export with TDD. (1) MAJOR profile: validate_export_envelope now applies the pinned settlement_packet profile's item-level required fields (evidence_id/evidence_type/question_ref+target[+direction enum], question_id/question_form, settlement id/status/transform/question+threshold, provenance_id; sections present must be non-empty) before emitting any packet; a final packet missing evidence_type is excluded profile_validation_failed instead of emitted. (2) MAJOR lineage: comparison_join resolves lineage refs by exact declared kind (record_kind) and identity, checks declared revision against the stored comparison revision where the record establishes one (criterion records establish no self-revision; none fabricated), dedupes by the full tuple, and excludes with missing_governing_scope instead of attaching a wrong-kind record's scope. (3) MAJOR nested Q48: traversal collects each visited comparison's lineage refs and declaration/criterion digest sources (not just the root's), so a loss on a nested round's frozen declaration source disqualifies parent and child alike. (4) Minor standards note: rejected-packet Q48 exemption now stated explicitly as skipping qualification regardless of nonempty relies_on. (5) Minor ledger open: new LedgerStream::open_existing (id validated, nothing created) used by the exporter; an empty root fails without creating ledger/quarantine dirs, strengthening the byte-unchanged guarantee. (6) Minor perf: Accepted criterion dependencies indexed once per snapshot by operation (ledger order preserved) instead of rescanning per settled packet. R1-R8 preserved; no verb/CLI/schema/CEP-core/FDE changes.
+**Summary:** SEA-Forge#142 S6 (trace correlation, SEA half) on ticket/142-sea-spans, base 01bdf733, TDD. (1) AC2 verbatim: sea-forge-server main.rs no longer disables current-span or span-list reporting (subscriber extracted to init_tracing; no server path opens a span today, so at default info level enabling spans adds no lines — proven by the bin subscriber test). (2) Optional trace_id (32-hex trace-id part, R2) parsed from the godspeed.authority_request extension beside operation_type: stored in decision parameters beside world_ref/scope and echoed additively in the decision envelope extension when present; malformed values are ignored as absent and never fail the request; uppercase normalized to lowercase; replay with the same trace_id returns the recorded decision. (3) R3 scoped: the equality-evaluation case_id derives from a validated admission binding when present (verified-assignment case segment first, then case_or_plan_item); without a usable binding case the legacy "cognate" record is byte-identical (other cognate evaluation sites and [cognate, operation] subject refs untouched). (4) Dispatch logs in lib.rs (dedup replay/pending/reused, correlation unwritable/unreadable, delegated-audit refusal, admission queue full, request admitted, admission timeouts) carry trace_id/case_id/assignment_id/world_ref via Option<&str> fields — present only when the request carries them, never fabricated; existing request_id fields kept. Round 13 entry added to the convergent-execution DECISION-LOG summarising coordinator rulings 142-R1..R8. No SFWP verb/CLI/schema changes; correlation grammars unchanged (R8).
 
 **Verified:**
 
-- TDD red (remote): job 20261212-000828-0a4a13 cargo test -p sea-forge-server --lib cep_projection --locked: 6 passed / 6 failed (all six new behaviour tests failed on the PR-head code).
-- Remote green unit: job 20261212-001141-623d90 same command: 12 passed / 0 failed (profile item rejection, validator item checks, wrong-kind lineage exclusion, nested qualified export + revision-mismatch exclusion, nested declaration-loss disqualifying parent+child, empty-root no-directory creation).
-- Remote green integration + affected batch: job 20261212-001310-391012 convergence_cep_export + convergence_t10_criterion_settlement + convergence_experiment_comparisons + conformance_cep_authority + conformance_run_views --locked: 69 passed / 0 failed.
-- Remote green ledger crate: job 20261212-001529-206555 cargo test -p sea-forge-ledger --locked: 82 passed / 0 failed (open_existing additive; open unchanged).
-- cargo fmt --all applied; graft build completed; just status-check green; contracts/fde and DIGESTS untouched (git diff limited to cep_projection, ledger types, standards note, status).
+- TDD red (remote): job 20261212-145438-90007f cargo test -p sea-forge-authority --test cep_trace_correlation --locked on base 01bdf733: 4 passed / 6 failed (exactly the six new-behaviour tests).
+- Remote green authority: job 20261212-145806-617128 cep_trace_correlation + cep_authority + cep_criterion_binding: 56 passed / 0 failed (decision-parameter trace_id + envelope echo, uppercase normalization, malformed ignored incl. number/object/null, replay identity, verified-assignment precedence, case_or_plan_item derivation, no-case-links legacy, stale-assignment legacy+deny). Narrow rerun job 20261212-145823-cb950c: 10 passed / 0 failed.
+- Remote green server conformance: job 20261212-145837-f09b07 conformance_cep_authority + conformance_run_views + conformance_fde_scenarios: 111 passed / 0 failed / 1 ignored (the #[ignore]d WP23 joined journey, unchanged).
+- Remote green server unit: job 20261212-145913-16fab0 --lib request_correlation: 5 passed (extractor all-four-fields, malformed-trace omission, plain-verb fields, empty/absent lines, Option-field omission idiom with request_id kept). Job 20261212-150554-8b6fc4 --bin subscriber_keeps: 1 passed (span propagation enabled; one event stays one JSON line). First bin attempt 20261212-145935-257f1b failed on the test's own include_str literals; fixed with split needles + comment rewording, no product change.
+- cargo fmt --all applied; graft build completed (14828 nodes, 31655 edges); just status-check green; remote compiler warnings unchanged at 48 (the base count in every job) with 0 compiler errors in all green jobs.
 
 **Limits:**
 
@@ -33,14 +33,21 @@
 - Not run: full-workspace just ci / just proof gates and clippy locally (PR CI), other-platform tests; pg0 n/a for this slice.
 - PR #242 review-fix: profile enforcement in the export path is equivalent item-level validation of the pinned settlement_packet profile, not a vendored full-schema run; sections absent from a committed packet (obligation packets' evidence/questions) remain absent and re-emitted as committed (R1 precedence).
 - Lineage resolution checks declared revision only where the stored record establishes one (comparison payload); criterion decision records establish no self-revision, so none is fabricated for them (kind+identity exact).
+- S6 is the SEA half only: Cognate S2/S3 (traceparent header + authority trace_id producer), Horizon S1, WB S5 and sxr S4 are separate lanes; end-to-end trace correlation is not claimed until they land together and the live leg runs.
+- Live gateway leg NOT_RUN: owner sudo install of the restaged gateway pending; m16 env class and the #[ignore]d joined Cognate journey (WP23_COGNATE_DIR, Bun, real binary) remain NOT_RUN in this lane, as in rev 513.
+- Not run: full-workspace just ci / just proof gates and clippy locally (PR CI), other-platform tests; pg0 n/a for this slice.
+- R3 derivation is scoped to the equality-evaluation record (cep.rs evaluate()) only; the other case_id:"cognate" sites (evaluate_gate, approval resolution) and the ["cognate", operation] subject-refs are unchanged by design.
+- Span enablement is config-only at the server today (no server path opens a span; 14828-node graft/native grep shows no tracing span macros in server dispatch), so span_list adds no lines at info level — correlation rides explicit event fields instead.
+- The cep_authority.rs proof-failure log site carries no correlation fields (it has no request context); all lib.rs dispatch sites above carry them.
 
-**Next:** Push the fix commit to ticket/231-cep-export, reply to and resolve the six PR #242 CodeRabbit threads with this evidence. Coordinator review/merge decision after that; public verb still deferred until a named consumer (Q42).
+**Next:** Coordinator review of the local ticket/142-sea-spans commit (no push/PR/merge per lane brief). Parallel lanes: sxr S4, Cognate S2+S3, then Horizon S1 and WB S5+S7; live joined leg after the owner sudo gateway install (NOT_RUN until then).
 
 **Evidence:**
 
-- crates/sea-forge-server/src/sfwp/cep_projection.rs
-- crates/sea-forge-server/src/sfwp/cep_projection/tests.rs
-- crates/sea-forge-ledger/src/types.rs
-- .agents/reports/2026-12-07-convergent-governed-execution/cep-standards-note.md
+- crates/sea-forge-authority/src/cep.rs
+- crates/sea-forge-authority/tests/cep_trace_correlation.rs
+- crates/sea-forge-server/src/main.rs
+- crates/sea-forge-server/src/lib.rs
+- .agents/reports/2026-12-07-convergent-governed-execution/DECISION-LOG.md
 - .agents/CURRENT_STATUS.yaml
 - .agents/CURRENT_STATUS.md
