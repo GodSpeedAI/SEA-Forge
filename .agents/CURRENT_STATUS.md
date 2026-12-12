@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 519
+**Status revision:** 520
 
-**Stage:** godspeed pair review fixes (#141 PR #244): port range, record size, trimmed origin, field validation, 0600-from-create, serialized mint
+**Stage:** godspeed pair clippy fix (#141 PR #244): port-range check simplified for -D warnings
 
-**Summary:** CodeRabbit minors on PR #244 fixed: parse_https_origin rejects ports >65535 before minting (doctor+pair share the parser); generated bootstrap record size-checked against the 64 KiB ceiling before writing; resolve_validated_origin returns the trimmed origin validation accepted (no stray newline in the redeem URL); existing-record replacement now validates verifier hex + identity fields before permitting expired replacement; tmp files created with mode 0600 from open (both attempts); expiry-check-to-commit serialized under a per-file directory lock (stale-lock steal after 30s) so concurrent mints yield exactly one winner. Tests: +5 pair_cli cases (port range, oversized identity, whitespace origin one-line URL, malformed-field expired refusal, concurrent single winner).
+**Summary:** CI lint (ubuntu) + macos verify failed on clippy unnecessary_map_or in the new port-range check (doctor.rs). Simplified to is_ok_and(<=65535) with identical semantics (unparseable or >65535 rejects). Remote clippy -D warnings + port-range test green (job 20261212-182710-f14f52). No behaviour change beyond the lint fix.
 
 **Verified:**
 
-- Remote rb.sh job 20261212-175309-b92583 exit 0: cargo test -p sea-forge-godspeed --locked (doctor_cli 18 + pair_cli 16 incl. 5 new) green; --check-current to be re-run on final tree by coordinator report.
+- Remote rb.sh job 20261212-182710-f14f52 exit 0: cargo clippy -p sea-forge-godspeed --all-targets -D warnings clean; origin_with_out_of_range_port test green.
 
 **Limits:**
 
@@ -46,6 +46,4 @@
 
 **Evidence:**
 
-- crates/sea-forge-godspeed/src/doctor.rs (port range)
-- crates/sea-forge-godspeed/src/pair.rs (size check, trimmed origin, field validation, 0600 create, BootstrapLock)
-- crates/sea-forge-godspeed/tests/pair_cli.rs (+5 cases)
+- crates/sea-forge-godspeed/src/doctor.rs (is_ok_and port check)

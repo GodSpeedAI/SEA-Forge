@@ -881,7 +881,7 @@ fn parse_https_origin(origin: &str) -> Result<String, &'static str> {
             Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
                 // Complete authority validation: a digits-only port above 65535 is not a
                 // usable origin (URL parsers reject it) — minting must fail closed here.
-                if port.parse::<u32>().map_or(true, |value| value > 65_535) {
+                if !port.parse::<u32>().is_ok_and(|value| value <= 65_535) {
                     return Err("port out of range");
                 }
                 host
