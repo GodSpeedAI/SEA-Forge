@@ -178,6 +178,43 @@ fn vendored_extension_schema_matches_the_cep_digest() {
     }
 }
 
+/// #142 R4 (sxr parity): `correlation.trace_id` is an optional `^[0-9a-f]{32}$` field in the
+/// vendored schema — historical events without it stay valid, a valid trace-id validates, and
+/// malformed values are rejected.
+#[test]
+fn the_extension_schema_accepts_an_optional_correlation_trace_id() {
+    let root = freeze_and_settle();
+    let envs = pending_envelopes(root.path());
+    let valid = ext(&envs[0]).clone();
+    let v = validator();
+    assert_eq!(
+        v.iter_errors(&valid).count(),
+        0,
+        "a historical event without trace_id stays valid"
+    );
+    let mut traced = valid.clone();
+    traced["correlation"]["trace_id"] = json!("0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        v.iter_errors(&traced).count(),
+        0,
+        "a 32-lowercase-hex trace_id validates"
+    );
+    for bad in [
+        json!("0123456789ABCDEF0123456789ABCDEF"), // uppercase hex: pattern is lowercase-only
+        json!("0123456789abcdef0123456789abcde"),  // 31 chars
+        json!("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), // 32 non-hex
+        json!(42),                                 // not a string
+        json!(Value::Null),
+    ] {
+        let mut malformed = valid.clone();
+        malformed["correlation"]["trace_id"] = bad.clone();
+        assert!(
+            v.iter_errors(&malformed).count() > 0,
+            "malformed trace_id {bad} must be rejected"
+        );
+    }
+}
+
 #[test]
 fn at_05_every_record_and_decision_yields_exactly_one_schema_valid_event() {
     let root = freeze_and_settle();

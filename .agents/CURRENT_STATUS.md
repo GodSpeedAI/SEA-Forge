@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 514
+**Status revision:** 515
 
-**Stage:** Trace correlation (#142 S6, SEA half): spans on, trace_id through the authority decision, R3 scoped case derivation, dispatch log fields
+**Stage:** Trace correlation (#142 S6 amendment): vendored interaction-event schema accepts optional correlation.trace_id (sxr PR #31 parity)
 
-**Summary:** SEA-Forge#142 S6 (trace correlation, SEA half) on ticket/142-sea-spans, base 01bdf733, TDD. (1) AC2 verbatim: sea-forge-server main.rs no longer disables current-span or span-list reporting (subscriber extracted to init_tracing; no server path opens a span today, so at default info level enabling spans adds no lines — proven by the bin subscriber test). (2) Optional trace_id (32-hex trace-id part, R2) parsed from the godspeed.authority_request extension beside operation_type: stored in decision parameters beside world_ref/scope and echoed additively in the decision envelope extension when present; malformed values are ignored as absent and never fail the request; uppercase normalized to lowercase; replay with the same trace_id returns the recorded decision. (3) R3 scoped: the equality-evaluation case_id derives from a validated admission binding when present (verified-assignment case segment first, then case_or_plan_item); without a usable binding case the legacy "cognate" record is byte-identical (other cognate evaluation sites and [cognate, operation] subject refs untouched). (4) Dispatch logs in lib.rs (dedup replay/pending/reused, correlation unwritable/unreadable, delegated-audit refusal, admission queue full, request admitted, admission timeouts) carry trace_id/case_id/assignment_id/world_ref via Option<&str> fields — present only when the request carries them, never fabricated; existing request_id fields kept. Round 13 entry added to the convergent-execution DECISION-LOG summarising coordinator rulings 142-R1..R8. No SFWP verb/CLI/schema changes; correlation grammars unchanged (R8).
+**Summary:** SEA-Forge#142 S6 amendment (vendored schema parity with sxr PR #31) on ticket/142-sea-spans: crates/sea-forge-server/contracts/cep/godspeed.interaction_event.v1.json copied byte-identically from the sxr-142 lane source (single optional correlation.trace_id property, pattern ^[0-9a-f]{32}$, R4); contracts/cep/DIGESTS repinned b0824472403d4e3b88db59e4983a3d46436db382f580fc00df927f2bfb7c9af3 -> 3a5893f89c0b7f55a5a74a77aa738cb7c7b53a2d546d5672d59c0323a6949a35, the only digest change vs origin/main; conformance_interaction_events gains the_extension_schema_accepts_an_optional_correlation_trace_id (historical events without trace_id stay valid; valid 32-lowercase-hex accepts; uppercase/short/non-hex/non-string/null reject). No emitter changes: SEA validates against the amended schema, emission remains the Cognate/WB lanes' work. Behaviour change is schema acceptance only.
 
 **Verified:**
 
-- TDD red (remote): job 20261212-145438-90007f cargo test -p sea-forge-authority --test cep_trace_correlation --locked on base 01bdf733: 4 passed / 6 failed (exactly the six new-behaviour tests).
-- Remote green authority: job 20261212-145806-617128 cep_trace_correlation + cep_authority + cep_criterion_binding: 56 passed / 0 failed (decision-parameter trace_id + envelope echo, uppercase normalization, malformed ignored incl. number/object/null, replay identity, verified-assignment precedence, case_or_plan_item derivation, no-case-links legacy, stale-assignment legacy+deny). Narrow rerun job 20261212-145823-cb950c: 10 passed / 0 failed.
-- Remote green server conformance: job 20261212-145837-f09b07 conformance_cep_authority + conformance_run_views + conformance_fde_scenarios: 111 passed / 0 failed / 1 ignored (the #[ignore]d WP23 joined journey, unchanged).
-- Remote green server unit: job 20261212-145913-16fab0 --lib request_correlation: 5 passed (extractor all-four-fields, malformed-trace omission, plain-verb fields, empty/absent lines, Option-field omission idiom with request_id kept). Job 20261212-150554-8b6fc4 --bin subscriber_keeps: 1 passed (span propagation enabled; one event stays one JSON line). First bin attempt 20261212-145935-257f1b failed on the test's own include_str literals; fixed with split needles + comment rewording, no product change.
-- cargo fmt --all applied; graft build completed (14828 nodes, 31655 edges); just status-check green; remote compiler warnings unchanged at 48 (the base count in every job) with 0 compiler errors in all green jobs.
+- TDD red (remote): job 20261212-151221-c0fc92 cargo test -p sea-forge-server --test conformance_interaction_events --locked the_extension_schema_accepts: 1 failed on the old schema (a valid 32-hex trace_id rejected by additionalProperties).
+- Schema parity: cmp byte-identical vs ~/projects/_cge-lanes/sxr-142/sxr-observed/schemas/godspeed.interaction_event.v1.json (sha256 3a5893f89c0b7f55a5a74a77aa738cb7c7b53a2d546d5672d59c0323a6949a35); git diff vs origin/main in contracts/cep/DIGESTS is the single godspeed.interaction_event.v1 line only; contracts/fde (13 digests) untouched.
+- Local digest gate: scripts/check-fde-contract-digests.sh reports ok for the cep dir (FDE_CONTRACTS_DIR=crates/sea-forge-server/contracts/cep: 1 digest matches) and for the default contracts/fde dir (13 digests match). Script-structure note: --update on the cep dir writes the correct manifest but exits 1 because oracle-codes.json does not exist there (the update path assumes the contracts/fde layout); check mode is green on both dirs.
+- Remote green: job 20261212-151313-35fc16 conformance_interaction_events full suite: 11 passed / 0 failed (new trace acceptance/rejection test + vendored_extension_schema_matches_the_cep_digest parity). Job 20261212-151326-b4e9da conformance_field_case contract_gate_vendored_schemas_match_contract_digests: 1 passed / 0 failed. Compiler warnings unchanged at 48, 0 errors.
+- grep: the old pin b0824472 no longer appears anywhere under crates/sea-forge-server/contracts, tests or src; no root contracts/fde copy of this schema exists (single vendored copy, included via EXTENSION_SCHEMA in sfwp/interaction_events.rs).
 
 **Limits:**
 
@@ -39,15 +39,15 @@
 - R3 derivation is scoped to the equality-evaluation record (cep.rs evaluate()) only; the other case_id:"cognate" sites (evaluate_gate, approval resolution) and the ["cognate", operation] subject-refs are unchanged by design.
 - Span enablement is config-only at the server today (no server path opens a span; 14828-node graft/native grep shows no tracing span macros in server dispatch), so span_list adds no lines at info level — correlation rides explicit event fields instead.
 - The cep_authority.rs proof-failure log site carries no correlation fields (it has no request context); all lib.rs dispatch sites above carry them.
+- Vendored-schema amendment only: SEA emitters do not yet emit correlation.trace_id (emission is the Cognate/WB lanes' S3/S5 work); this revision claims schema-acceptance parity with sxr, not end-to-end emission.
+- scripts/check-fde-contract-digests.sh --update assumes the contracts/fde layout (oracle-codes.json present); regenerating contracts/cep/DIGESTS through it writes the correct manifest but exits 1 on the missing oracle file. Check mode (ok on both dirs) and the vendored_extension_schema_matches_the_cep_digest parity test are the gates.
 
-**Next:** Coordinator review of the local ticket/142-sea-spans commit (no push/PR/merge per lane brief). Parallel lanes: sxr S4, Cognate S2+S3, then Horizon S1 and WB S5+S7; live joined leg after the owner sudo gateway install (NOT_RUN until then).
+**Next:** Push the amendment to ticket/142-sea-spans (PR #243) for coordinator review/merge; do not merge from the lane. Live joined leg remains NOT_RUN pending the owner sudo gateway install.
 
 **Evidence:**
 
-- crates/sea-forge-authority/src/cep.rs
-- crates/sea-forge-authority/tests/cep_trace_correlation.rs
-- crates/sea-forge-server/src/main.rs
-- crates/sea-forge-server/src/lib.rs
-- .agents/reports/2026-12-07-convergent-governed-execution/DECISION-LOG.md
+- crates/sea-forge-server/contracts/cep/godspeed.interaction_event.v1.json
+- crates/sea-forge-server/contracts/cep/DIGESTS
+- crates/sea-forge-server/tests/conformance_interaction_events.rs
 - .agents/CURRENT_STATUS.yaml
 - .agents/CURRENT_STATUS.md
