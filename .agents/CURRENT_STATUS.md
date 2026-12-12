@@ -1,15 +1,14 @@
 # Current status
 
-**Status revision:** 516
+**Status revision:** 517
 
-**Stage:** Trace correlation (#142 S6 PR #243 review minors): subscriber test evidence corrected; explicit test filter
+**Stage:** Trace correlation (#142 S6 PR #243): rev516 verified-attribution correction
 
-**Summary:** CodeRabbit minors on PR #243 fixed. (1) Subscriber test evidence corrected: rev514/515 wording claimed the subscriber test proved server paths emit one line / enabling spans adds no lines; the test establishes only that the source contains neither span-disable needle and that, under an explicit info filter, one event emitted outside a span renders as one compact JSON line. No server path opens a span today (grep evidence in rev514 stands), but the test does not exercise server paths. (2) init_tracing split: production keeps EnvFilter from RUST_LOG (default info); tests call init_tracing_with_filter with an explicit info filter, so RUST_LOG=warn no longer breaks the subscriber test. Test doc comment corrected to match what is asserted. No behaviour change in production logging.
+**Summary:** Correction to rev516 verified[0]: the subscriber test (explicit info filter, incl. RUST_LOG=warn rerun) was executed REMOTELY (rb.sh job 20261212-153533-83a96f, exit 0, --check-current fresh on 8c70b42c), not locally. No other rev516 statement changes; production behaviour unchanged.
 
 **Verified:**
 
-- Local: cargo test -p sea-forge-server --bin sea-forge-server subscriber_keeps_span_propagation_enabled_without_flooding_events (explicit-filter test); RUST_LOG=warn same test green (regression for thread 2).
-- Remote rb.sh --locked bin tests on final tree + check-current (job id in PR report).
+- Remote rb.sh job 20261212-153533-83a96f exit 0 (both normal and RUST_LOG=warn subscriber test runs), --check-current fresh=true.
 
 **Limits:**
 
@@ -43,4 +42,4 @@
 
 **Evidence:**
 
-- crates/sea-forge-server/src/main.rs (init_tracing_with_filter; corrected test doc)
+- crates/sea-forge-server/src/main.rs (init_tracing_with_filter)
