@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.7.0...v0.8.0) (2026-12-12)
+
+
+### Features
+
+* **authority:** trace correlation through CEP decisions and dispatch logs ([#142](https://github.com/GodSpeedAI/SEA-Forge/issues/142)) ([#243](https://github.com/GodSpeedAI/SEA-Forge/issues/243)) ([360f465](https://github.com/GodSpeedAI/SEA-Forge/commit/360f465c30cf7f154d613ba250f27a66e2d0976c))
+* converge governed execution on the evidence-chain path ([#201](https://github.com/GodSpeedAI/SEA-Forge/issues/201)) ([#236](https://github.com/GodSpeedAI/SEA-Forge/issues/236)) ([297a313](https://github.com/GodSpeedAI/SEA-Forge/commit/297a31333039f8374f3100533d61ea035a1a82b5)), closes [#203](https://github.com/GodSpeedAI/SEA-Forge/issues/203) [#210](https://github.com/GodSpeedAI/SEA-Forge/issues/210) [#212](https://github.com/GodSpeedAI/SEA-Forge/issues/212) [#216](https://github.com/GodSpeedAI/SEA-Forge/issues/216) [#223](https://github.com/GodSpeedAI/SEA-Forge/issues/223) [#228](https://github.com/GodSpeedAI/SEA-Forge/issues/228) [#230](https://github.com/GodSpeedAI/SEA-Forge/issues/230)
+* experiment rules ([#208](https://github.com/GodSpeedAI/SEA-Forge/issues/208)), evidence-path driver ([#204](https://github.com/GodSpeedAI/SEA-Forge/issues/204)) and EGM packages ([#235](https://github.com/GodSpeedAI/SEA-Forge/issues/235)) ([05762ed](https://github.com/GodSpeedAI/SEA-Forge/commit/05762ed64773faf8dad82fd2ad2ec891577835d8))
+* **godspeed:** implement godspeed pair --bootstrap ([#141](https://github.com/GodSpeedAI/SEA-Forge/issues/141)) ([#244](https://github.com/GodSpeedAI/SEA-Forge/issues/244)) ([56ba360](https://github.com/GodSpeedAI/SEA-Forge/commit/56ba360dbfd27e251bc0c293833cdb129b867671))
+* **realitytrace:** pin evidence-anchor revision ([#215](https://github.com/GodSpeedAI/SEA-Forge/issues/215)) ([#239](https://github.com/GodSpeedAI/SEA-Forge/issues/239)) ([07af27e](https://github.com/GodSpeedAI/SEA-Forge/commit/07af27e996c2f6d2f298ecf4b5d181872d5c84ec))
+* **realitytrace:** pin the new observation revision and verify the recorded row ([#201](https://github.com/GodSpeedAI/SEA-Forge/issues/201)) ([#237](https://github.com/GodSpeedAI/SEA-Forge/issues/237)) ([217be98](https://github.com/GodSpeedAI/SEA-Forge/commit/217be98bb9a2552d80223601d5c7b8efec7fad06))
+* **realitytrace:** pin WP-33 revision; record Q50-Q53 cutover rulings ([#215](https://github.com/GodSpeedAI/SEA-Forge/issues/215)) ([#238](https://github.com/GodSpeedAI/SEA-Forge/issues/238)) ([39c9ae6](https://github.com/GodSpeedAI/SEA-Forge/commit/39c9ae6e3c8f1821239f03f48fd67686b0174536))
+* **sfwp:** export qualifying settlements through CEP profiles ([#231](https://github.com/GodSpeedAI/SEA-Forge/issues/231)) ([#242](https://github.com/GodSpeedAI/SEA-Forge/issues/242)) ([01bdf73](https://github.com/GodSpeedAI/SEA-Forge/commit/01bdf733b570dddfa61d72bc024fa27d50e332ae))
+* **sfwp:** land wp-23 verified-assignment slice ([#120](https://github.com/GodSpeedAI/SEA-Forge/issues/120)) ([#240](https://github.com/GodSpeedAI/SEA-Forge/issues/240)) ([7c48962](https://github.com/GodSpeedAI/SEA-Forge/commit/7c48962346c234767137c913084d7e8113acdc99))
+* **sfwp:** record-only delegate admission for verified assignments ([#226](https://github.com/GodSpeedAI/SEA-Forge/issues/226)) ([#241](https://github.com/GodSpeedAI/SEA-Forge/issues/241)) ([7e9f9e6](https://github.com/GodSpeedAI/SEA-Forge/commit/7e9f9e6a19d5cc650f52172a8a92713c324fd5ee))
+
+
+### Bug Fixes
+
+* **deps:** bump serde_json to 1.0.157 past RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#194](https://github.com/GodSpeedAI/SEA-Forge/issues/194)) ([26fd568](https://github.com/GodSpeedAI/SEA-Forge/commit/26fd568a7479acaebc24344a3387e92cd9cab63e))
+
 ## [0.7.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.6.0...v0.7.0) (2026-12-06)
 
 
