@@ -398,3 +398,130 @@ fn malformed_existing_bootstrap_file_is_refused_without_clobbering() {
         "malformed file is left untouched for manual inspection"
     );
 }
+
+#[test]
+fn origin_with_out_of_range_port_is_refused_before_minting() {
+    let dir = TempDir::new().expect("temp cell");
+    let output = pair_bootstrap(
+        dir.path(),
+        &[
+            (
+                "GODSPEED_PUBLIC_ORIGIN",
+                "https://cell.tailnet.ts.net:99999",
+            ),
+            ("GODSPEED_RP_ID", RP_ID),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr_of(&output).contains("port out of range"),
+        "{}",
+        stderr_of(&output)
+    );
+    assert!(
+        !bootstrap_path(dir.path()).exists(),
+        "no bootstrap file is minted"
+    );
+}
+
+#[test]
+fn oversized_identity_is_refused_before_writing() {
+    let dir = TempDir::new().expect("temp cell");
+    write_horizon_yaml(dir.path(), ORIGIN, RP_ID);
+    let huge = "a".repeat(70_000);
+    let output = pair(
+        dir.path(),
+        &["--bootstrap", "--operator", &huge, "--tenant", "tenant-1"],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        !bootstrap_path(dir.path()).exists(),
+        "oversized record is never written"
+    );
+}
+
+#[test]
+fn surrounding_whitespace_in_origin_is_trimmed_from_the_redeem_url() {
+    let dir = TempDir::new().expect("temp cell");
+    let output = pair_bootstrap(
+        dir.path(),
+        &[
+            ("GODSPEED_PUBLIC_ORIGIN", "  https://cell.tailnet.ts.net\n"),
+            ("GODSPEED_RP_ID", RP_ID),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let stdout = stdout_of(&output);
+    assert_eq!(
+        stdout.lines().count(),
+        1,
+        "exactly one stdout line: {stdout:?}"
+    );
+    assert!(
+        stdout.starts_with(&format!("{ORIGIN}/m/pair-bootstrap#t=")),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn expired_record_with_invalid_fields_is_refused_without_replacement() {
+    let dir = TempDir::new().expect("temp cell");
+    write_horizon_yaml(dir.path(), ORIGIN, RP_ID);
+    let path = bootstrap_path(dir.path());
+    let malformed = "{\"verifier_sha256\":\"not-a-hash\",\"expires_at\":\"2000-01-01T00:00:00Z\",\"operator\":\"\",\"tenant\":\"\"}\n";
+    fs::write(&path, malformed).expect("write malformed expired bootstrap file");
+
+    let output = pair_bootstrap(dir.path(), &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        fs::read_to_string(&path).expect("re-read malformed file"),
+        malformed,
+        "malformed expired file is left untouched for manual inspection"
+    );
+}
+
+#[test]
+fn concurrent_mints_produce_exactly_one_winner() {
+    let dir = TempDir::new().expect("temp cell");
+    write_horizon_yaml(dir.path(), ORIGIN, RP_ID);
+    let root = dir.path().to_path_buf();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let spawn = |barrier: std::sync::Arc<std::sync::Barrier>| {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            pair_bootstrap(&root, &[])
+        })
+    };
+    let first = spawn(barrier.clone());
+    let second = spawn(barrier);
+    let outputs = [
+        first.join().expect("first pair thread"),
+        second.join().expect("second pair thread"),
+    ];
+    let winners: Vec<&std::process::Output> = outputs
+        .iter()
+        .filter(|o| o.status.code() == Some(0))
+        .collect();
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one mint wins: {:?}",
+        outputs.iter().map(|o| o.status.code()).collect::<Vec<_>>()
+    );
+    // The surviving file's verifier matches the winner's printed token.
+    let winner_stdout = stdout_of(winners[0]);
+    let token = winner_stdout
+        .trim()
+        .split("#t=")
+        .nth(1)
+        .expect("redeem token");
+    let raw = hex::decode(token).expect("token decodes as hex");
+    let value: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(bootstrap_path(dir.path())).expect("read bootstrap file"),
+    )
+    .expect("bootstrap file is JSON");
+    assert_eq!(value["verifier_sha256"], hex::encode(Sha256::digest(&raw)));
+}

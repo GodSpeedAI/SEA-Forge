@@ -151,6 +151,9 @@ pub fn run_pair_bootstrap(options: PairOptions) -> Result<PairOutcome, PairError
     let expires_at = now
         .checked_add(time::Duration::seconds(BOOTSTRAP_TTL_SECONDS))
         .ok_or_else(|| PairError::Internal("bootstrap expiry overflowed".to_owned()))?;
+    // Serialize expiry-check + commit per file: a second process waits, then re-reads
+    // under the lock and sees the first mint's live record instead of replacing it.
+    let _lock = BootstrapLock::acquire(&path)?;
     let replace_expired = check_existing_bootstrap(&path, now)?;
 
     let mut token = [0_u8; BOOTSTRAP_TOKEN_BYTES];
@@ -167,6 +170,15 @@ pub fn run_pair_bootstrap(options: PairOptions) -> Result<PairOutcome, PairError
     };
     let json = serde_json::to_string_pretty(&record)
         .map_err(|error| PairError::Internal(format!("cannot encode bootstrap file: {error}")))?;
+    // Enforce the same 64 KiB ceiling on generated records (+ trailing newline) that
+    // later calls apply to existing files: an oversized record would be rejected by
+    // every later call (even after expiry) and strand the workflow. Reject pre-write.
+    if json.len() as u64 + 1 > MAX_EXISTING_BOOTSTRAP_BYTES {
+        return Err(PairError::Internal(format!(
+            "generated bootstrap record exceeds {} bytes",
+            MAX_EXISTING_BOOTSTRAP_BYTES
+        )));
+    }
 
     write_bootstrap_file(&path, &json, replace_expired)?;
 
@@ -206,8 +218,11 @@ fn resolve_validated_origin(root: &Path) -> Result<String, PairError> {
              rp_id in horizon.yaml)"
         )));
     };
-    validate_ingress_binding(&origin, &rp_id)
-        .map(|_| origin)
+    // Return the same trimmed value validation accepted (the raw value may carry
+    // surrounding whitespace that must never reach the printed redeem URL).
+    let trimmed = origin.trim().to_owned();
+    validate_ingress_binding(&trimmed, &rp_id)
+        .map(|_| trimmed)
         .map_err(|error| PairError::Ingress(error.to_string()))
 }
 
@@ -268,6 +283,22 @@ fn check_existing_bootstrap(path: &Path, now: OffsetDateTime) -> Result<bool, Pa
     })?;
     let record: HorizonBootstrapFile = serde_json::from_str(&text)
         .map_err(|_| malformed("not valid JSON for the bootstrap file schema"))?;
+    // Field contract (config.rs): verifier is lowercase hex SHA-256; identities are the
+    // trimmed non-empty values required_identity accepts. A record failing these is
+    // malformed — left untouched for inspection, never silently replaced.
+    let verifier_ok = record.verifier_sha256.len() == 64
+        && record
+            .verifier_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let identity_ok = |value: &str| {
+        !value.trim().is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    if !verifier_ok || !identity_ok(&record.operator) || !identity_ok(&record.tenant) {
+        return Err(malformed(
+            "record fields do not match the bootstrap file schema",
+        ));
+    }
     let expires_at = OffsetDateTime::parse(&record.expires_at, &Rfc3339)
         .map_err(|_| malformed("expires_at is not an RFC3339 timestamp"))?;
     if expires_at > now {
@@ -322,25 +353,101 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{file_name}.tmp-{}", std::process::id()))
 }
 
+fn open_create_new(tmp: &Path) -> io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Create owner-only from the first byte (default mode is 0666 & ~umask):
+    // the tmp holds verifier + identity values during the write window.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(tmp)
+}
+
 fn create_tmp(tmp: &Path) -> Result<fs::File, PairError> {
     let io_error = |error: io::Error| PairError::Io {
         path: tmp.to_path_buf(),
         error,
     };
-    match OpenOptions::new().write(true).create_new(true).open(tmp) {
+    match open_create_new(tmp) {
         Ok(file) => Ok(file),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             // A same-pid tmp can only be stale (crashed prior run). The tmp
             // holds no credential (the token is never written to disk), so
             // removing it is safe; retry exactly once.
             fs::remove_file(tmp).map_err(io_error)?;
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(tmp)
-                .map_err(io_error)
+            open_create_new(tmp).map_err(io_error)
         }
         Err(error) => Err(io_error(error)),
+    }
+}
+
+/// Per-file lock serializing the expiry check and the commit (#142 review): without it,
+/// two processes can both observe an expired record and the second rename would replace
+/// the first's live record, stranding its printed token. Directory-create is the atomic
+/// primitive (no new dependency); a lock dir older than 30s is stolen as crashed-holder
+/// residue. The guard removes the directory on drop.
+struct BootstrapLock {
+    dir: PathBuf,
+}
+
+impl BootstrapLock {
+    fn acquire(path: &Path) -> Result<BootstrapLock, PairError> {
+        let io_error = |error: io::Error| PairError::Io {
+            path: path.to_path_buf(),
+            error,
+        };
+        let parent = path.parent().ok_or_else(|| {
+            PairError::Internal(format!(
+                "bootstrap file path {} has no parent directory",
+                path.display()
+            ))
+        })?;
+        fs::create_dir_all(parent).map_err(|error| PairError::Io {
+            path: parent.to_path_buf(),
+            error,
+        })?;
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| HorizonBootstrapFile::FILE_NAME.to_owned());
+        let dir = path.with_file_name(format!("{file_name}.lock"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(BootstrapLock { dir }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    // Steal a stale lock (holder crashed mid-mint), else wait bounded.
+                    let stale = fs::metadata(&dir)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .is_some_and(|modified| {
+                            modified
+                                .elapsed()
+                                .map_or(false, |age| age > std::time::Duration::from_secs(30))
+                        });
+                    if stale {
+                        let _ = fs::remove_dir_all(&dir);
+                        continue;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(PairError::BootstrapFileRace {
+                            path: path.to_path_buf(),
+                        });
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+    }
+}
+
+impl Drop for BootstrapLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
