@@ -1,14 +1,18 @@
 # Current status
 
-**Status revision:** 517
+**Status revision:** 518
 
-**Stage:** Trace correlation (#142 S6 PR #243): rev516 verified-attribution correction
+**Stage:** Headless bootstrap (#141 S7): godspeed pair --bootstrap
 
-**Summary:** Correction to rev516 verified[0]: the subscriber test (explicit info filter, incl. RUST_LOG=warn rerun) was executed REMOTELY (rb.sh job 20261212-153533-83a96f, exit 0, --check-current fresh on 8c70b42c), not locally. No other rev516 statement changes; production behaviour unchanged.
+**Summary:** Implemented SEA-Forge#141 S7 (sea-rs half, R5 file seam): godspeed pair --bootstrap resolves the Horizon ingress binding via doctor's shared validation (env GODSPEED_PUBLIC_ORIGIN/GODSPEED_RP_ID over <root>/horizon.yaml, fail closed on non-HTTPS or rpId/host mismatch), mints a 32-byte OS-RNG token, writes {verifier_sha256, expires_at (now+300s, RFC3339 UTC), operator, tenant} 0600 atomically to <root>/horizon-bootstrap.json (overridable via --file / HORIZON_BOOTSTRAP_FILE; raw token never at rest), refuses overwrite of an unconsumed unexpired file (expired may be replaced; malformed refused untouched), and prints {origin}/m/pair-bootstrap#t=<hex token> as the sole stdout line. Horizon redeem consumer is a later lane (NOT_RUN).
 
 **Verified:**
 
-- Remote rb.sh job 20261212-153533-83a96f exit 0 (both normal and RUST_LOG=warn subscriber test runs), --check-current fresh=true.
+- TDD red first: remote-build job 20261212-171429-66b7cb (cargo test --locked -p sea-forge-godspeed --test pair_cli) failed 9 of 11 with unrecognized subcommand 'pair' before implementation (2 vacuous refusal passes).
+- Remote green: job 20261212-171938-7501ef exit 0 - cargo test --locked -p sea-forge-godspeed (29 passed: doctor_cli 18, pair_cli 11, 0 failed) and cargo clippy --locked -p sea-forge-godspeed --all-targets -- -D warnings clean; --check-current fresh=true on the submitted code tree (this status append is the pre-commit-hook-required companion change in the same commit).
+- cargo fmt --check -p sea-forge-godspeed clean (local rustfmt only; no local compilation). graft build completed (14881 nodes); graft/ is git-ignored local cache.
+- Deps: getrandom 0.4 / sha2 0.11 / hex already workspace-pinned and in Cargo.lock (moved onto sea-forge-godspeed only; lock diff is 3 dependency-edge lines, no version changes).
+- Contract for the Horizon lane (config.rs HorizonBootstrapFile + pair.rs module doc): default path <cell-root>/horizon-bootstrap.json (0600, atomic tmp+link/rename; --file > HORIZON_BOOTSTRAP_FILE > default); JSON string fields verifier_sha256 = lowercase hex SHA-256 of the 32 raw token bytes (URL token is lowercase hex of those bytes; redeemer hex-decodes, hashes bytes, compares), expires_at = RFC3339 UTC string at mint+300s (valid only while now < expires_at), operator, tenant; Horizon deletes the file on redeem (single-use).
 
 **Limits:**
 
@@ -37,9 +41,18 @@
 - The cep_authority.rs proof-failure log site carries no correlation fields (it has no request context); all lib.rs dispatch sites above carry them.
 - Vendored-schema amendment only: SEA emitters do not yet emit correlation.trace_id (emission is the Cognate/WB lanes' S3/S5 work); this revision claims schema-acceptance parity with sxr, not end-to-end emission.
 - scripts/check-fde-contract-digests.sh --update assumes the contracts/fde layout (oracle-codes.json present); regenerating contracts/cep/DIGESTS through it writes the correct manifest but exits 1 on the missing oracle file. Check mode (ok on both dirs) and the vendored_extension_schema_matches_the_cep_digest parity test are the gates.
+- S7 is the sea-rs producer half only: Horizon's bootstrap redeem consumer, desk passkey enrolment and the rest of #141 (S1-S6, S8) are separate later lanes; end-to-end headless enrolment is not claimed until they land together and the live leg runs.
+- Live tailnet leg NOT_RUN: no real tailscale serve origin or real passkey was exercised; pair_cli tests use tempdir Cells with env/horizon.yaml fixtures on the remote-build worker only.
+- Operator/tenant provenance: godspeed pair records --operator/--tenant (or GODSPEED_BOOTSTRAP_OPERATOR/GODSPEED_BOOTSTRAP_TENANT env) verbatim; Horizon must verify them against its configured desktopOperator/tenant mapping and refuse mismatches (R5) - that verification is Horizon-lane work, not done here.
+- Not run: full-workspace just ci / just proof gates; only the sea-forge-godspeed suite plus clippy ran remotely (job below). The 0600 bootstrap-file mode is Unix-only (pair_cli is cfg(unix)); non-Unix writes use default permissions.
 
-**Next:** Coordinator: merge PR #243 when CI clear.
+**Next:** Coordinator: review ticket/141-godspeed-pair (local commit, unpushed, no PR). Horizon lane implements the /m/api/bootstrap/redeem consumer against the config.rs/pair.rs contract verbatim.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/main.rs (init_tracing_with_filter)
+- crates/sea-forge-godspeed/src/pair.rs
+- crates/sea-forge-godspeed/src/doctor.rs (raw_ingress_binding, validate_ingress_binding, IngressValidationError)
+- crates/sea-forge-godspeed/src/config.rs (HorizonBootstrapFile)
+- crates/sea-forge-godspeed/src/main.rs (Command::Pair)
+- crates/sea-forge-godspeed/tests/pair_cli.rs
+- remote-build jobs 20261212-171429-66b7cb (red), 20261212-171826-4636fb (green), 20261212-171938-7501ef (green, fresh=true)

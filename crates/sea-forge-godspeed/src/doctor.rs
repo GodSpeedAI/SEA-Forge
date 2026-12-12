@@ -6,11 +6,12 @@
 //! check, so the exit status distinguishes healthy (`0`), degraded (`1`) and
 //! broken (`2`).
 
-use crate::config::{self, Loaded, ServerFile};
+use crate::config::{self, ConfigError, Loaded, ServerFile};
 use crate::platform::{self, SocketState};
 use crate::report::{Check, Report, Status};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -43,14 +44,14 @@ pub fn run_doctor(options: DoctorOptions) -> Report {
     Report::new(root.display().to_string(), checks)
 }
 
-fn resolve_root(explicit: Option<PathBuf>) -> PathBuf {
+pub(crate) fn resolve_root(explicit: Option<PathBuf>) -> PathBuf {
     let root = explicit
         .or_else(|| std::env::var_os("SEA_FORGE_ROOT").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(".sea-forge"));
     absolutize(root)
 }
 
-fn absolutize(path: PathBuf) -> PathBuf {
+pub(crate) fn absolutize(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         path
     } else {
@@ -690,9 +691,97 @@ fn is_exact_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn tailscale_check(root: &Path) -> Check {
+/// The raw ingress binding as configured, before validation: environment
+/// overrides (`GODSPEED_PUBLIC_ORIGIN` / `GODSPEED_RP_ID`) win over
+/// `<root>/horizon.yaml` (`public_origin` / `rp_id`), per field. Shared by
+/// doctor's `tailscale-origin` check and `godspeed pair --bootstrap` so the
+/// two never disagree about precedence.
+pub(crate) struct RawIngressBinding {
+    pub origin: Option<String>,
+    pub rp_id: Option<String>,
+    /// True when either value came from the environment (doctor's `source`).
+    pub from_env: bool,
+    pub load_error: Option<ConfigError>,
+}
+
+pub(crate) fn raw_ingress_binding(root: &Path) -> RawIngressBinding {
     let loaded = config::load_horizon(&root.join("horizon.yaml"));
-    if let Some(error) = &loaded.error {
+    let env_origin = non_empty_env("GODSPEED_PUBLIC_ORIGIN");
+    let env_rp_id = non_empty_env("GODSPEED_RP_ID");
+    let from_env = env_origin.is_some() || env_rp_id.is_some();
+    let origin = env_origin.or_else(|| loaded.value.public_origin.clone());
+    let rp_id = env_rp_id.or_else(|| loaded.value.rp_id.clone());
+    RawIngressBinding {
+        origin,
+        rp_id,
+        from_env,
+        load_error: loaded.error,
+    }
+}
+
+/// Why an origin/rpId pair is not a bound ingress. Messages name only the
+/// (public) origin and rpId, never secret material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IngressValidationError {
+    InvalidOrigin {
+        origin: String,
+        problem: &'static str,
+    },
+    InvalidRpId {
+        rp_id: String,
+    },
+    RpIdMismatch {
+        rp_id: String,
+        host: String,
+    },
+}
+
+impl fmt::Display for IngressValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidOrigin { origin, problem } => {
+                write!(f, "Tailscale HTTPS origin {origin:?} is invalid: {problem}")
+            }
+            Self::InvalidRpId { rp_id } => {
+                write!(f, "rpId {rp_id:?} is not a bare host name")
+            }
+            Self::RpIdMismatch { rp_id, host } => {
+                write!(f, "rpId {rp_id:?} does not match the origin host {host:?}")
+            }
+        }
+    }
+}
+
+/// Validate a present origin/rpId pair: bare `https://host[:port]` origin, a
+/// bare-host rpId, and rpId equal to the origin host (case-insensitive).
+/// Returns the origin host on success. This is doctor's validation, shared
+/// with `godspeed pair --bootstrap` (fail closed on any error).
+pub(crate) fn validate_ingress_binding(
+    origin: &str,
+    rp_id: &str,
+) -> Result<String, IngressValidationError> {
+    let host =
+        parse_https_origin(origin).map_err(|problem| IngressValidationError::InvalidOrigin {
+            origin: origin.to_owned(),
+            problem,
+        })?;
+    if !valid_rp_id(rp_id) {
+        return Err(IngressValidationError::InvalidRpId {
+            rp_id: rp_id.to_owned(),
+        });
+    }
+    if !rp_id.eq_ignore_ascii_case(&host) {
+        return Err(IngressValidationError::RpIdMismatch {
+            rp_id: rp_id.to_owned(),
+            host,
+        });
+    }
+    Ok(host)
+}
+
+fn tailscale_check(root: &Path) -> Check {
+    let raw = raw_ingress_binding(root);
+    if let Some(error) = &raw.load_error {
         return Check::new(
             "tailscale-origin",
             Status::Broken,
@@ -701,24 +790,19 @@ fn tailscale_check(root: &Path) -> Check {
         );
     }
 
-    let env_origin = non_empty_env("GODSPEED_PUBLIC_ORIGIN");
-    let env_rp_id = non_empty_env("GODSPEED_RP_ID");
-    let from_env = env_origin.is_some() || env_rp_id.is_some();
-    let origin = env_origin.or_else(|| loaded.value.public_origin.clone());
-    let rp_id = env_rp_id.or_else(|| loaded.value.rp_id.clone());
     let details_base = json!({
-        "source": if from_env { "environment" } else { "horizon.yaml" },
-        "origin": origin,
-        "rp_id": rp_id,
+        "source": if raw.from_env { "environment" } else { "horizon.yaml" },
+        "origin": raw.origin,
+        "rp_id": raw.rp_id,
     });
 
-    let Some(origin) = origin else {
-        let status = if rp_id.is_some() {
+    let Some(origin) = &raw.origin else {
+        let status = if raw.rp_id.is_some() {
             Status::Broken
         } else {
             Status::Degraded
         };
-        let summary = if rp_id.is_some() {
+        let summary = if raw.rp_id.is_some() {
             "rpId is configured without a Tailscale HTTPS origin"
         } else {
             "no Tailscale HTTPS origin configured (local-only Cell)"
@@ -726,19 +810,16 @@ fn tailscale_check(root: &Path) -> Check {
         return Check::new("tailscale-origin", status, summary, details_base);
     };
 
-    let host = match parse_https_origin(&origin) {
-        Ok(host) => host,
-        Err(problem) => {
-            return Check::new(
-                "tailscale-origin",
-                Status::Broken,
-                format!("Tailscale HTTPS origin {origin:?} is invalid: {problem}"),
-                details_base,
-            );
-        }
-    };
+    if let Err(problem) = parse_https_origin(origin) {
+        return Check::new(
+            "tailscale-origin",
+            Status::Broken,
+            format!("Tailscale HTTPS origin {origin:?} is invalid: {problem}"),
+            details_base,
+        );
+    }
 
-    let Some(rp_id) = rp_id else {
+    let Some(rp_id) = &raw.rp_id else {
         return Check::new(
             "tailscale-origin",
             Status::Broken,
@@ -746,32 +827,24 @@ fn tailscale_check(root: &Path) -> Check {
             details_base,
         );
     };
-    if !valid_rp_id(&rp_id) {
-        return Check::new(
-            "tailscale-origin",
-            Status::Broken,
-            format!("rpId {rp_id:?} is not a bare host name"),
-            details_base,
-        );
-    }
-    if !rp_id.eq_ignore_ascii_case(&host) {
-        return Check::new(
-            "tailscale-origin",
-            Status::Broken,
-            format!("rpId {rp_id:?} does not match the origin host {host:?}"),
-            details_base,
-        );
-    }
 
-    Check::new(
-        "tailscale-origin",
-        Status::Ok,
-        format!("origin {origin} bound to rpId {rp_id}"),
-        details_base,
-    )
+    match validate_ingress_binding(origin, rp_id) {
+        Ok(_) => Check::new(
+            "tailscale-origin",
+            Status::Ok,
+            format!("origin {origin} bound to rpId {rp_id}"),
+            details_base,
+        ),
+        Err(error) => Check::new(
+            "tailscale-origin",
+            Status::Broken,
+            error.to_string(),
+            details_base,
+        ),
+    }
 }
 
-fn non_empty_env(name: &str) -> Option<String> {
+pub(crate) fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())

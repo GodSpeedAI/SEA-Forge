@@ -9,8 +9,10 @@
 
 pub mod config;
 pub mod doctor;
+pub mod pair;
 pub mod platform;
 pub mod report;
 
 pub use doctor::{run_doctor, DoctorOptions};
+pub use pair::{run_pair_bootstrap, PairError, PairOptions, PairOutcome};
 pub use report::{render_human, Check, Report, Status};

@@ -6,7 +6,7 @@
 //! Parse failures are reported with a location only — never by echoing the
 //! document, which could reproduce an operator's secret.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -68,6 +68,41 @@ pub struct HorizonFile {
     pub public_origin: Option<String>,
     #[serde(default)]
     pub rp_id: Option<String>,
+}
+
+/// `<root>/horizon-bootstrap.json`: the #141 (S7/R5) bootstrap file seam
+/// written by `godspeed pair --bootstrap` and consumed by Horizon.
+///
+/// File contract (the Horizon redeem consumer must match this verbatim):
+///
+/// - Path: `<cell-root>/horizon-bootstrap.json` by default; both sides may be
+///   pointed at the same file via `HORIZON_BOOTSTRAP_FILE` (or `--file` on the
+///   godspeed side). Written `0600`, atomically (same-directory tmp file,
+///   then link/rename). Horizon deletes the file on successful redeem
+///   (single-use).
+/// - `verifier_sha256`: string, lowercase hex SHA-256 of the 32 raw token
+///   bytes. The token presented in the redeem URL fragment (`#t=...`) is the
+///   lowercase hex encoding of those bytes, so the redeemer hex-decodes the
+///   presented token, hashes the bytes, and compares lowercase hex.
+/// - `expires_at`: string, RFC3339 UTC timestamp, mint time + 300 seconds.
+///   The token is valid only while `now < expires_at`; at or after that
+///   instant it is expired and must be refused.
+/// - `operator`: string, the non-empty operator id the redeem enrols.
+/// - `tenant`: string, the non-empty tenant id the redeem enrols under.
+///
+/// The raw token is never stored in this file; it exists only in the redeem
+/// URL printed by `godspeed pair --bootstrap` (the SSH credential handoff).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HorizonBootstrapFile {
+    pub verifier_sha256: String,
+    pub expires_at: String,
+    pub operator: String,
+    pub tenant: String,
+}
+
+impl HorizonBootstrapFile {
+    /// Default bootstrap file name under the Cell root.
+    pub const FILE_NAME: &'static str = "horizon-bootstrap.json";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
