@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 520
+**Status revision:** 521
 
-**Stage:** godspeed pair clippy fix (#141 PR #244): port-range check simplified for -D warnings
+**Stage:** godspeed pair lock hardening (#141 PR #244): non-recursive stale-lock removal, fail-closed; clippy map_or
 
-**Summary:** CI lint (ubuntu) + macos verify failed on clippy unnecessary_map_or in the new port-range check (doctor.rs). Simplified to is_ok_and(<=65535) with identical semantics (unparseable or >65535 rejects). Remote clippy -D warnings + port-range test green (job 20261212-182710-f14f52). No behaviour change beyond the lint fix.
+**Summary:** Review fixes: stale-lock steal now uses non-recursive remove_dir only (lock dirs this code creates are empty) and propagates removal failure as a typed Io error — a non-empty or non-directory .lock entry older than 30s is refused fail-closed with its contents preserved, never recursively deleted; Drop cleanup likewise non-recursive. Deadline checked on every retry path (no unbounded loop). Clippy unnecessary_map_or in the stale check simplified (is_ok_and). Regression test: backdated non-empty lock dir with sentinel survives refused mint, no bootstrap file written.
 
 **Verified:**
 
-- Remote rb.sh job 20261212-182710-f14f52 exit 0: cargo clippy -p sea-forge-godspeed --all-targets -D warnings clean; origin_with_out_of_range_port test green.
+- Remote rb.sh job 20261212-184524-13e230 exit 0: clippy -D warnings clean + cargo test -p sea-forge-godspeed green (incl. nonempty_stale_lock_directory_is_refused_and_preserved).
 
 **Limits:**
 
@@ -46,4 +46,5 @@
 
 **Evidence:**
 
-- crates/sea-forge-godspeed/src/doctor.rs (is_ok_and port check)
+- crates/sea-forge-godspeed/src/pair.rs (BootstrapLock non-recursive steal, error propagation)
+- crates/sea-forge-godspeed/tests/pair_cli.rs (stale-lock sentinel test)

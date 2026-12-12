@@ -420,16 +420,22 @@ impl BootstrapLock {
                 Ok(()) => return Ok(BootstrapLock { dir }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     // Steal a stale lock (holder crashed mid-mint), else wait bounded.
-                    let stale = fs::metadata(&dir)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .is_some_and(|modified| {
-                            modified
-                                .elapsed()
-                                .map_or(false, |age| age > std::time::Duration::from_secs(30))
-                        });
+                    // Removal is NON-recursive and errors propagate: lock dirs this code
+                    // creates are empty, so a non-empty/non-directory entry is foreign
+                    // data we must never delete — fail closed instead.
+                    let stale = fs::metadata(&dir).ok().is_some_and(|m| {
+                        m.is_dir()
+                            && m.modified().ok().is_some_and(|modified| {
+                                modified
+                                    .elapsed()
+                                    .is_ok_and(|age| age > std::time::Duration::from_secs(30))
+                            })
+                    });
                     if stale {
-                        let _ = fs::remove_dir_all(&dir);
+                        fs::remove_dir(&dir).map_err(|error| PairError::Io {
+                            path: dir.clone(),
+                            error,
+                        })?;
                         continue;
                     }
                     if std::time::Instant::now() >= deadline {
@@ -447,7 +453,8 @@ impl BootstrapLock {
 
 impl Drop for BootstrapLock {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        // Non-recursive: our lock dirs are empty; never delete foreign contents.
+        let _ = fs::remove_dir(&self.dir);
     }
 }
 
