@@ -32,6 +32,13 @@ where
 {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    init_tracing_with_filter(writer, filter);
+}
+
+fn init_tracing_with_filter<W>(writer: W, filter: tracing_subscriber::EnvFilter)
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     tracing_subscriber::fmt()
         .json()
         .flatten_event(true)
@@ -91,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{init_tracing, reject_command_line_arguments, NO_ARGUMENTS_MESSAGE};
+    use super::{init_tracing_with_filter, reject_command_line_arguments, NO_ARGUMENTS_MESSAGE};
     use std::ffi::OsString;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
@@ -118,9 +125,10 @@ mod tests {
         }
     }
 
-    /// AC2 (#142): the subscriber must not disable span propagation, and at the default level
-    /// an event outside any span stays one compact line — enabling spans adds no extra line
-    /// when nothing opens a span (the volume check for S6 deliverable 1).
+    /// AC2 (#142): the subscriber source keeps span propagation enabled (neither
+    /// current-span nor span-list reporting is switched off), and with an explicit
+    /// `info` filter (independent of the developer's `RUST_LOG`) one event emitted
+    /// outside any span renders as one compact JSON line.
     #[test]
     fn subscriber_keeps_span_propagation_enabled_without_flooding_events() {
         let source = include_str!("main.rs");
@@ -132,7 +140,7 @@ mod tests {
             "span propagation must stay enabled (AC2)"
         );
         let buffer = Buffer::default();
-        init_tracing(buffer.clone());
+        init_tracing_with_filter(buffer.clone(), tracing_subscriber::EnvFilter::new("info"));
         tracing::info!(request_id = "probe", "span config probe");
         let captured = String::from_utf8(buffer.0.lock().expect("buffer lock").clone())
             .expect("log output is utf-8");

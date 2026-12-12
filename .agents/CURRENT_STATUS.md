@@ -1,18 +1,15 @@
 # Current status
 
-**Status revision:** 515
+**Status revision:** 516
 
-**Stage:** Trace correlation (#142 S6 amendment): vendored interaction-event schema accepts optional correlation.trace_id (sxr PR #31 parity)
+**Stage:** Trace correlation (#142 S6 PR #243 review minors): subscriber test evidence corrected; explicit test filter
 
-**Summary:** SEA-Forge#142 S6 amendment (vendored schema parity with sxr PR #31) on ticket/142-sea-spans: crates/sea-forge-server/contracts/cep/godspeed.interaction_event.v1.json copied byte-identically from the sxr-142 lane source (single optional correlation.trace_id property, pattern ^[0-9a-f]{32}$, R4); contracts/cep/DIGESTS repinned b0824472403d4e3b88db59e4983a3d46436db382f580fc00df927f2bfb7c9af3 -> 3a5893f89c0b7f55a5a74a77aa738cb7c7b53a2d546d5672d59c0323a6949a35, the only digest change vs origin/main; conformance_interaction_events gains the_extension_schema_accepts_an_optional_correlation_trace_id (historical events without trace_id stay valid; valid 32-lowercase-hex accepts; uppercase/short/non-hex/non-string/null reject). No emitter changes: SEA validates against the amended schema, emission remains the Cognate/WB lanes' work. Behaviour change is schema acceptance only.
+**Summary:** CodeRabbit minors on PR #243 fixed. (1) Subscriber test evidence corrected: rev514/515 wording claimed the subscriber test proved server paths emit one line / enabling spans adds no lines; the test establishes only that the source contains neither span-disable needle and that, under an explicit info filter, one event emitted outside a span renders as one compact JSON line. No server path opens a span today (grep evidence in rev514 stands), but the test does not exercise server paths. (2) init_tracing split: production keeps EnvFilter from RUST_LOG (default info); tests call init_tracing_with_filter with an explicit info filter, so RUST_LOG=warn no longer breaks the subscriber test. Test doc comment corrected to match what is asserted. No behaviour change in production logging.
 
 **Verified:**
 
-- TDD red (remote): job 20261212-151221-c0fc92 cargo test -p sea-forge-server --test conformance_interaction_events --locked the_extension_schema_accepts: 1 failed on the old schema (a valid 32-hex trace_id rejected by additionalProperties).
-- Schema parity: cmp byte-identical vs ~/projects/_cge-lanes/sxr-142/sxr-observed/schemas/godspeed.interaction_event.v1.json (sha256 3a5893f89c0b7f55a5a74a77aa738cb7c7b53a2d546d5672d59c0323a6949a35); git diff vs origin/main in contracts/cep/DIGESTS is the single godspeed.interaction_event.v1 line only; contracts/fde (13 digests) untouched.
-- Local digest gate: scripts/check-fde-contract-digests.sh reports ok for the cep dir (FDE_CONTRACTS_DIR=crates/sea-forge-server/contracts/cep: 1 digest matches) and for the default contracts/fde dir (13 digests match). Script-structure note: --update on the cep dir writes the correct manifest but exits 1 because oracle-codes.json does not exist there (the update path assumes the contracts/fde layout); check mode is green on both dirs.
-- Remote green: job 20261212-151313-35fc16 conformance_interaction_events full suite: 11 passed / 0 failed (new trace acceptance/rejection test + vendored_extension_schema_matches_the_cep_digest parity). Job 20261212-151326-b4e9da conformance_field_case contract_gate_vendored_schemas_match_contract_digests: 1 passed / 0 failed. Compiler warnings unchanged at 48, 0 errors.
-- grep: the old pin b0824472 no longer appears anywhere under crates/sea-forge-server/contracts, tests or src; no root contracts/fde copy of this schema exists (single vendored copy, included via EXTENSION_SCHEMA in sfwp/interaction_events.rs).
+- Local: cargo test -p sea-forge-server --bin sea-forge-server subscriber_keeps_span_propagation_enabled_without_flooding_events (explicit-filter test); RUST_LOG=warn same test green (regression for thread 2).
+- Remote rb.sh --locked bin tests on final tree + check-current (job id in PR report).
 
 **Limits:**
 
@@ -42,12 +39,8 @@
 - Vendored-schema amendment only: SEA emitters do not yet emit correlation.trace_id (emission is the Cognate/WB lanes' S3/S5 work); this revision claims schema-acceptance parity with sxr, not end-to-end emission.
 - scripts/check-fde-contract-digests.sh --update assumes the contracts/fde layout (oracle-codes.json present); regenerating contracts/cep/DIGESTS through it writes the correct manifest but exits 1 on the missing oracle file. Check mode (ok on both dirs) and the vendored_extension_schema_matches_the_cep_digest parity test are the gates.
 
-**Next:** Push the amendment to ticket/142-sea-spans (PR #243) for coordinator review/merge; do not merge from the lane. Live joined leg remains NOT_RUN pending the owner sudo gateway install.
+**Next:** Coordinator: merge PR #243 when CI clear.
 
 **Evidence:**
 
-- crates/sea-forge-server/contracts/cep/godspeed.interaction_event.v1.json
-- crates/sea-forge-server/contracts/cep/DIGESTS
-- crates/sea-forge-server/tests/conformance_interaction_events.rs
-- .agents/CURRENT_STATUS.yaml
-- .agents/CURRENT_STATUS.md
+- crates/sea-forge-server/src/main.rs (init_tracing_with_filter; corrected test doc)
