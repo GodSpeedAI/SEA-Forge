@@ -1,18 +1,14 @@
 # Current status
 
-**Status revision:** 513
+**Status revision:** 517
 
-**Stage:** CEP export projection (#231): PR #242 CodeRabbit thread fixes
+**Stage:** Trace correlation (#142 S6 PR #243): rev516 verified-attribution correction
 
-**Summary:** All six PR #242 CodeRabbit threads addressed on ticket/231-cep-export with TDD. (1) MAJOR profile: validate_export_envelope now applies the pinned settlement_packet profile's item-level required fields (evidence_id/evidence_type/question_ref+target[+direction enum], question_id/question_form, settlement id/status/transform/question+threshold, provenance_id; sections present must be non-empty) before emitting any packet; a final packet missing evidence_type is excluded profile_validation_failed instead of emitted. (2) MAJOR lineage: comparison_join resolves lineage refs by exact declared kind (record_kind) and identity, checks declared revision against the stored comparison revision where the record establishes one (criterion records establish no self-revision; none fabricated), dedupes by the full tuple, and excludes with missing_governing_scope instead of attaching a wrong-kind record's scope. (3) MAJOR nested Q48: traversal collects each visited comparison's lineage refs and declaration/criterion digest sources (not just the root's), so a loss on a nested round's frozen declaration source disqualifies parent and child alike. (4) Minor standards note: rejected-packet Q48 exemption now stated explicitly as skipping qualification regardless of nonempty relies_on. (5) Minor ledger open: new LedgerStream::open_existing (id validated, nothing created) used by the exporter; an empty root fails without creating ledger/quarantine dirs, strengthening the byte-unchanged guarantee. (6) Minor perf: Accepted criterion dependencies indexed once per snapshot by operation (ledger order preserved) instead of rescanning per settled packet. R1-R8 preserved; no verb/CLI/schema/CEP-core/FDE changes.
+**Summary:** Correction to rev516 verified[0]: the subscriber test (explicit info filter, incl. RUST_LOG=warn rerun) was executed REMOTELY (rb.sh job 20261212-153533-83a96f, exit 0, --check-current fresh on 8c70b42c), not locally. No other rev516 statement changes; production behaviour unchanged.
 
 **Verified:**
 
-- TDD red (remote): job 20261212-000828-0a4a13 cargo test -p sea-forge-server --lib cep_projection --locked: 6 passed / 6 failed (all six new behaviour tests failed on the PR-head code).
-- Remote green unit: job 20261212-001141-623d90 same command: 12 passed / 0 failed (profile item rejection, validator item checks, wrong-kind lineage exclusion, nested qualified export + revision-mismatch exclusion, nested declaration-loss disqualifying parent+child, empty-root no-directory creation).
-- Remote green integration + affected batch: job 20261212-001310-391012 convergence_cep_export + convergence_t10_criterion_settlement + convergence_experiment_comparisons + conformance_cep_authority + conformance_run_views --locked: 69 passed / 0 failed.
-- Remote green ledger crate: job 20261212-001529-206555 cargo test -p sea-forge-ledger --locked: 82 passed / 0 failed (open_existing additive; open unchanged).
-- cargo fmt --all applied; graft build completed; just status-check green; contracts/fde and DIGESTS untouched (git diff limited to cep_projection, ledger types, standards note, status).
+- Remote rb.sh job 20261212-153533-83a96f exit 0 (both normal and RUST_LOG=warn subscriber test runs), --check-current fresh=true.
 
 **Limits:**
 
@@ -33,14 +29,17 @@
 - Not run: full-workspace just ci / just proof gates and clippy locally (PR CI), other-platform tests; pg0 n/a for this slice.
 - PR #242 review-fix: profile enforcement in the export path is equivalent item-level validation of the pinned settlement_packet profile, not a vendored full-schema run; sections absent from a committed packet (obligation packets' evidence/questions) remain absent and re-emitted as committed (R1 precedence).
 - Lineage resolution checks declared revision only where the stored record establishes one (comparison payload); criterion decision records establish no self-revision, so none is fabricated for them (kind+identity exact).
+- S6 is the SEA half only: Cognate S2/S3 (traceparent header + authority trace_id producer), Horizon S1, WB S5 and sxr S4 are separate lanes; end-to-end trace correlation is not claimed until they land together and the live leg runs.
+- Live gateway leg NOT_RUN: owner sudo install of the restaged gateway pending; m16 env class and the #[ignore]d joined Cognate journey (WP23_COGNATE_DIR, Bun, real binary) remain NOT_RUN in this lane, as in rev 513.
+- Not run: full-workspace just ci / just proof gates and clippy locally (PR CI), other-platform tests; pg0 n/a for this slice.
+- R3 derivation is scoped to the equality-evaluation record (cep.rs evaluate()) only; the other case_id:"cognate" sites (evaluate_gate, approval resolution) and the ["cognate", operation] subject-refs are unchanged by design.
+- Span enablement is config-only at the server today (no server path opens a span; 14828-node graft/native grep shows no tracing span macros in server dispatch), so span_list adds no lines at info level — correlation rides explicit event fields instead.
+- The cep_authority.rs proof-failure log site carries no correlation fields (it has no request context); all lib.rs dispatch sites above carry them.
+- Vendored-schema amendment only: SEA emitters do not yet emit correlation.trace_id (emission is the Cognate/WB lanes' S3/S5 work); this revision claims schema-acceptance parity with sxr, not end-to-end emission.
+- scripts/check-fde-contract-digests.sh --update assumes the contracts/fde layout (oracle-codes.json present); regenerating contracts/cep/DIGESTS through it writes the correct manifest but exits 1 on the missing oracle file. Check mode (ok on both dirs) and the vendored_extension_schema_matches_the_cep_digest parity test are the gates.
 
-**Next:** Push the fix commit to ticket/231-cep-export, reply to and resolve the six PR #242 CodeRabbit threads with this evidence. Coordinator review/merge decision after that; public verb still deferred until a named consumer (Q42).
+**Next:** Coordinator: merge PR #243 when CI clear.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/sfwp/cep_projection.rs
-- crates/sea-forge-server/src/sfwp/cep_projection/tests.rs
-- crates/sea-forge-ledger/src/types.rs
-- .agents/reports/2026-12-07-convergent-governed-execution/cep-standards-note.md
-- .agents/CURRENT_STATUS.yaml
-- .agents/CURRENT_STATUS.md
+- crates/sea-forge-server/src/main.rs (init_tracing_with_filter)

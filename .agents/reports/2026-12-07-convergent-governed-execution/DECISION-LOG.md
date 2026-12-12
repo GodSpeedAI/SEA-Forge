@@ -127,3 +127,20 @@ Owner ruling 2026-12-11; **this Round 12 entry is the canonical record** (implem
 | R8 | 2026-12-11 | Gate ordering & expiry | **Yes.** Admission at handoff commit before the WB start; Horizon verify requires `link.expires_at > now + 300s`; WB re-verifies regardless. | L1 writes the 8h-TTL link exactly like `delegate`. |
 
 Sequence: L1 SEA admission (this change) -> L2 WB delegate-first establishment -> L3 Horizon (pin 0.20.0, admission call, verify gate, StartAssignedRun, evidence keys). L2 scope to be confirmed against WB #70 seams at its lane brief.
+
+## Round 13 on end-to-end trace correlation for #142
+
+Coordinator rulings 2026-12-12 (standing engineering-judgment authorization; the `142-R*` ids here are the #142 trace-contract rulings, distinct from Round 12's Route-A R1–R8 above); exploration record retained by the owner outside the repository. S6 (SEA-Forge half) implemented in `ticket/142-sea-spans`: span propagation enabled in `sea-forge-server` (`main.rs`, AC2 verbatim), optional `trace_id` parsed from the `godspeed.authority_request` extension, stored in decision parameters beside `world_ref`/`scope`, echoed in the decision envelope extension; dispatch logs carry `(trace_id, case_id, assignment_id, world_ref)` when the request carries them.
+
+| Id | Date | Question | Ruling | Effect |
+| --- | --- | --- | --- | --- |
+| 142-R1 | 2026-12-12 | Trace carrier | **Yes.** W3C `traceparent` Connect header, extracted in serveRuntime → HandlerContext → optional `traceparent` on startRun/invoke (additive minor); frozen into `run.started` beside caseContext. | Cognate S2; Horizon/WB consume after the minor. |
+| 142-R2 | 2026-12-12 | Mint point and field format | **Yes.** Horizon mints at desk-draft creation, persists in the draft row, reuses on retry (like admitId). sxr/SEA fields carry the trace-id part only (32 hex). SEA normalizes case and ignores malformed values as absent — never a request failure. | SEA S6 parse/store/echo; S3 sends optional `trace_id` in the authority-request extension. |
+| 142-R3 | 2026-12-12 | SEA hardcoded evaluation `case_id: "cognate"` | **Yes, scoped.** When an admission binding is present and validates, the case derives from the verified binding (verified-assignment case first, then `case_or_plan_item`); absent a usable binding case the legacy `"cognate"` record is byte-identical. Other `"cognate"` evaluation sites (gate/approval-resolution) unchanged. | S6 derivation in `cep.rs` `evaluate()` only. |
+| 142-R4 | 2026-12-12 | sxr schema placement | **Yes.** v1 optional `trace_id` in correlation only (`^[0-9a-f]{32}$`); no v2. | sxr S4; historical hash-chain rows untouched. |
+| 142-R5 | 2026-12-12 | WB criterion synthetic case/episode | **Yes.** Real frozen caseContext when present; synthetic labelled fallback only for standalone runs without one. | WB S5. |
+| 142-R6 | 2026-12-12 | sxr references set | **Check-first.** sxr lane inspects the complete-references qualification set; default correlation-only for assignment/trace unless evidence requires references. | sxr S4/S5 seam. |
+| 142-R7 | 2026-12-12 | Horizon desk-row completeness | **Yes.** Desk row records WB `runId` + `trace_id`. | Horizon S1. |
+| 142-R8 | 2026-12-12 | correlationId grammars | **Unchanged.** `session:`/`expert:`/random-uuid grammars stay; `trace_id` is a separate field everywhere. | No resolver-key changes; SEA `run_id := correlation_id` untouched. |
+
+Sequence: sxr (S4) + Cognate (S2+S3) + SEA (S6, this change) in parallel -> Horizon (S1) + WB (S5+S7, S5 sequential vs the #117 outbox window) -> live leg after the owner's sudo gateway install (NOT_RUN until then; fake-seam and in-process proof only).

@@ -21,19 +21,37 @@ fn reject_command_line_arguments(
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// The server's JSON log subscriber (#142 S6, AC2): span propagation stays ENABLED (the
+/// defaults — neither current-span nor span-list reporting is switched off), so events emitted
+/// inside a span carry it. Correlation fields ride the events themselves (see
+/// `request_correlation` in `lib.rs`); no server path opens spans today, so at the default
+/// `info` level enabling spans adds no lines and no per-event fields.
+fn init_tracing<W>(writer: W)
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    init_tracing_with_filter(writer, filter);
+}
+
+fn init_tracing_with_filter<W>(writer: W, filter: tracing_subscriber::EnvFilter)
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     tracing_subscriber::fmt()
         .json()
         .flatten_event(true)
         .with_env_filter(filter)
-        .with_writer(std::io::stderr)
+        .with_writer(writer)
         .with_target(false)
-        .with_current_span(false)
-        .with_span_list(false)
-        .init();
+        .try_init()
+        .ok();
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    init_tracing(std::io::stderr);
 
     if let Err(message) = reject_command_line_arguments(std::env::args_os()) {
         eprintln!(
@@ -80,8 +98,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{reject_command_line_arguments, NO_ARGUMENTS_MESSAGE};
+    use super::{init_tracing_with_filter, reject_command_line_arguments, NO_ARGUMENTS_MESSAGE};
     use std::ffi::OsString;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("buffer lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+        type Writer = Buffer;
+
+        fn make_writer(&'a self) -> Buffer {
+            self.clone()
+        }
+    }
+
+    /// AC2 (#142): the subscriber source keeps span propagation enabled (neither
+    /// current-span nor span-list reporting is switched off), and with an explicit
+    /// `info` filter (independent of the developer's `RUST_LOG`) one event emitted
+    /// outside any span renders as one compact JSON line.
+    #[test]
+    fn subscriber_keeps_span_propagation_enabled_without_flooding_events() {
+        let source = include_str!("main.rs");
+        // Needles built by concatenation so this test's own source cannot match itself.
+        let current_off = concat!(".with_current_span(", "false", ")");
+        let list_off = concat!(".with_span_list(", "false", ")");
+        assert!(
+            !source.contains(current_off) && !source.contains(list_off),
+            "span propagation must stay enabled (AC2)"
+        );
+        let buffer = Buffer::default();
+        init_tracing_with_filter(buffer.clone(), tracing_subscriber::EnvFilter::new("info"));
+        tracing::info!(request_id = "probe", "span config probe");
+        let captured = String::from_utf8(buffer.0.lock().expect("buffer lock").clone())
+            .expect("log output is utf-8");
+        let lines: Vec<&str> = captured.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 1, "one event, one line: {captured}");
+        let event: serde_json::Value =
+            serde_json::from_str(lines[0]).expect("the log line is one JSON object");
+        assert_eq!(event["request_id"], "probe");
+        assert_eq!(event["message"], "span config probe");
+    }
 
     #[test]
     fn accepts_program_name_only() {
