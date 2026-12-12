@@ -126,7 +126,9 @@ pub struct CepExportExclusion {
 /// Fails closed when the ledger's verified snapshot cannot be taken (a missing or corrupt ledger
 /// is never read unlocked and exported on a partial view).
 pub fn export_qualifying_settlements(root: &Path) -> Result<CepExport, ForgeError> {
-    let ledger = LedgerStream::open(root, LEDGER_ID, "sea-forge-cep-export-observer")?;
+    // Non-creating open: an export over an empty root fails on the missing snapshot files and
+    // creates no ledger/quarantine directories, so even a failed export changes no storage.
+    let ledger = LedgerStream::open_existing(root, LEDGER_ID, "sea-forge-cep-export-observer")?;
     let entries = ledger.verified_snapshot_locked()?;
     Ok(project_entries(&entries))
 }
@@ -136,6 +138,25 @@ pub fn export_qualifying_settlements(root: &Path) -> Result<CepExport, ForgeErro
 /// envelopes (ids derived from source payload hashes, timestamps from `committed_at`).
 pub fn project_entries(entries: &[LedgerEntry]) -> CepExport {
     let facts = qualification_losses_in(entries);
+    // Accepted criterion dependencies indexed once per snapshot, by operation and in ledger
+    // order, so a settled packet's Q48 check never rescans the whole snapshot per packet.
+    let mut accepted_deps_by_operation: std::collections::HashMap<String, Vec<RecordRef>> =
+        std::collections::HashMap::new();
+    for entry in entries
+        .iter()
+        .filter(|e| e.record_kind == CRITERION_DECISION_KIND)
+    {
+        if let Ok(decision) = serde_json::from_value::<CriterionDecision>(entry.payload.clone()) {
+            if decision.outcome == DecisionOutcome::Accepted {
+                if let Some(op) = criterion_operation(entry, &decision) {
+                    accepted_deps_by_operation
+                        .entry(op)
+                        .or_default()
+                        .extend(decision_dependencies(&decision));
+                }
+            }
+        }
+    }
     let mut envelopes = Vec::new();
     let mut summary = CepExportSummary {
         exported_settlement_packets: 0,
@@ -145,9 +166,14 @@ pub fn project_entries(entries: &[LedgerEntry]) -> CepExport {
     };
     for entry in entries {
         match entry.record_kind.as_str() {
-            SETTLEMENT_PACKET_KIND => {
-                project_packet(entry, entries, &facts, &mut envelopes, &mut summary)
-            }
+            SETTLEMENT_PACKET_KIND => project_packet(
+                entry,
+                entries,
+                &facts,
+                &accepted_deps_by_operation,
+                &mut envelopes,
+                &mut summary,
+            ),
             CRITERION_DECISION_KIND => {
                 project_criterion(entry, entries, &facts, &mut envelopes, &mut summary)
             }
@@ -239,6 +265,12 @@ pub fn validate_export_envelope(envelope: &Value) -> Result<(), String> {
     if settlements.is_empty() {
         return Err("settlements must not be empty".into());
     }
+    // Item-level required fields of the pinned profile (base schema): authority ingress does not
+    // require every item field and settlement copies submitted items unchanged, so a committed
+    // packet can be profile-invalid at item level. Sections a committed packet does not carry
+    // (an obligation packet's evidence/questions) stay absent; sections that are present must
+    // satisfy the profile's item requirements or the packet is not emitted.
+    validate_item_sections(envelope)?;
     let ext = "/extensions/godspeed.settlement_packet";
     let operation_id = envelope
         .pointer(&format!("{ext}/operation_id"))
@@ -269,6 +301,97 @@ pub fn validate_export_envelope(envelope: &Value) -> Result<(), String> {
         return Err(format!(
             "envelope_id {envelope_id} does not belong to operation {operation_id}"
         ));
+    }
+    Ok(())
+}
+
+fn required_string(item: &Value, key: &str, location: &str) -> Result<(), String> {
+    match item.get(key).and_then(Value::as_str) {
+        Some(text) if !text.is_empty() => Ok(()),
+        _ => Err(format!("{location} missing {key}")),
+    }
+}
+
+/// The pinned settlement-packet profile's item requirements, applied to every section a packet
+/// carries: evidence items name their type, question and target; questions carry their form;
+/// settlements carry their threshold basis; provenance records carry their id.
+fn validate_item_sections(envelope: &Value) -> Result<(), String> {
+    if let Some(evidence) = envelope.get("evidence") {
+        let items = evidence
+            .as_array()
+            .ok_or_else(|| "evidence is not an array".to_string())?;
+        if items.is_empty() {
+            return Err("evidence must not be empty".into());
+        }
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("evidence[{index}]");
+            for key in ["evidence_id", "evidence_type", "question_ref"] {
+                required_string(item, key, &at)?;
+            }
+            let has_target = ["target_entity_ref", "target_claim_ref"].iter().any(|key| {
+                item.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty())
+            });
+            if !has_target {
+                return Err(format!("{at} missing target_entity_ref/target_claim_ref"));
+            }
+            if let Some(direction) = item.get("direction") {
+                if !matches!(
+                    direction.as_str(),
+                    Some("supports" | "contradicts" | "unknown")
+                ) {
+                    return Err(format!(
+                        "{at} direction is not supports/contradicts/unknown"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(questions) = envelope.get("questions") {
+        let items = questions
+            .as_array()
+            .ok_or_else(|| "questions is not an array".to_string())?;
+        if items.is_empty() {
+            return Err("questions must not be empty".into());
+        }
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("questions[{index}]");
+            for key in ["question_id", "question_form"] {
+                required_string(item, key, &at)?;
+            }
+        }
+    }
+    if let Some(settlements) = envelope.get("settlements").and_then(Value::as_array) {
+        for (index, item) in settlements.iter().enumerate() {
+            let at = format!("settlements[{index}]");
+            for key in [
+                "settlement_id",
+                "settlement_status",
+                "transformation_ref",
+                "question_ref",
+            ] {
+                required_string(item, key, &at)?;
+            }
+            let has_threshold = ["threshold_basis", "threshold_ref"].iter().any(|key| {
+                item.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty())
+            });
+            if !has_threshold {
+                return Err(format!("{at} missing threshold_basis/threshold_ref"));
+            }
+        }
+    }
+    let provenance = envelope
+        .get("provenance")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "provenance is not an array".to_string())?;
+    if provenance.is_empty() {
+        return Err("provenance must not be empty".into());
+    }
+    for (index, item) in provenance.iter().enumerate() {
+        required_string(item, "provenance_id", &format!("provenance[{index}]"))?;
     }
     Ok(())
 }
@@ -534,6 +657,7 @@ fn project_packet(
     entry: &LedgerEntry,
     entries: &[LedgerEntry],
     facts: &[QualificationFact],
+    accepted_deps_by_operation: &std::collections::HashMap<String, Vec<RecordRef>>,
     envelopes: &mut Vec<Value>,
     summary: &mut CepExportSummary,
 ) {
@@ -597,16 +721,8 @@ fn project_packet(
     // relies on no qualified support and is re-emitted on revalidation alone.
     if fields.status == "settled" {
         let mut groups = vec![allowed.relies_on.clone()];
-        for candidate in entries.iter().filter(|e| {
-            e.record_kind == CRITERION_DECISION_KIND && operation_subject(e) == Some(op.as_str())
-        }) {
-            if let Ok(decision) =
-                serde_json::from_value::<CriterionDecision>(candidate.payload.clone())
-            {
-                if decision.outcome == DecisionOutcome::Accepted {
-                    groups.push(decision_dependencies(&decision));
-                }
-            }
+        if let Some(deps) = accepted_deps_by_operation.get(op.as_str()) {
+            groups.push(deps.clone());
         }
         let deps = union_refs(groups);
         if let Some(excluded) =
@@ -942,24 +1058,44 @@ fn comparison_join(
         dep_groups.push(vec![digest_source_ref(source)]);
     }
     let mut stack: Vec<RecordRef> = settlement.lineage.clone();
-    let mut visited: HashSet<String> = HashSet::new();
+    // Deduplicate by the full immutable reference tuple, and resolve by the tuple the stored
+    // record establishes: the declared kind must equal the record kind, the identity must equal
+    // the record's own id, and for a comparison settlement the declared revision must equal the
+    // stored comparison revision. A criterion decision record establishes no self-revision, so
+    // none is fabricated for it. A reference kind settlement accepted by identity alone (e.g. a
+    // criterion decision id declared as comparison_settlement) therefore resolves to nothing
+    // here and is excluded instead of attaching the wrong record's scope.
+    let mut visited: HashSet<(String, String, String, String)> = HashSet::new();
     while let Some(reference) = stack.pop() {
-        if !visited.insert(reference.identity.clone()) {
+        let tuple = (
+            reference.owner.clone(),
+            reference.kind.clone(),
+            reference.identity.clone(),
+            reference.revision.clone(),
+        );
+        if !visited.insert(tuple) {
             continue;
         }
         let entry = entries
             .iter()
-            .find(|e| {
-                (e.record_kind == CRITERION_DECISION_KIND
-                    && e.payload.get("decision_id").and_then(Value::as_str)
-                        == Some(reference.identity.as_str()))
-                    || (e.record_kind == COMPARISON_SETTLEMENT_KIND
+            .find(|e| match reference.kind.as_str() {
+                CRITERION_DECISION_KIND => {
+                    e.record_kind == CRITERION_DECISION_KIND
+                        && e.payload.get("decision_id").and_then(Value::as_str)
+                            == Some(reference.identity.as_str())
+                }
+                COMPARISON_SETTLEMENT_KIND => {
+                    e.record_kind == COMPARISON_SETTLEMENT_KIND
                         && e.payload.get("settlement_id").and_then(Value::as_str)
-                            == Some(reference.identity.as_str()))
+                            == Some(reference.identity.as_str())
+                        && e.payload.pointer("/comparison/revision").and_then(Value::as_str)
+                            == Some(reference.revision.as_str())
+                }
+                _ => false,
             })
             .ok_or_else(|| {
                 format!(
-                    "lineage reference {} has no committed criterion decision or comparison settlement",
+                    "lineage reference {} has no committed record of its declared kind and revision",
                     evidence_label(&reference)
                 )
             })?;
@@ -990,6 +1126,15 @@ fn comparison_join(
                         reference.identity
                     )
                 })?;
+            // A nested round's own dependencies count at export too: its lineage references and
+            // its frozen declaration/criterion digest sources, exactly as for the root comparison.
+            dep_groups.push(linked.lineage.clone());
+            if let Some(source) = &linked.declaration_digest.source {
+                dep_groups.push(vec![digest_source_ref(source)]);
+            }
+            if let Some(source) = &linked.criterion_digest.source {
+                dep_groups.push(vec![digest_source_ref(source)]);
+            }
             stack.extend(linked.lineage.iter().cloned());
         }
     }

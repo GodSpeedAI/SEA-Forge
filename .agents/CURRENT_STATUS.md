@@ -1,21 +1,18 @@
 # Current status
 
-**Status revision:** 512
+**Status revision:** 513
 
-**Stage:** CEP export projection (#231): qualifying settlements through existing CEP profiles
+**Stage:** CEP export projection (#231): PR #242 CodeRabbit thread fixes
 
-**Summary:** Internal read-only projector sfwp::cep_projection (#231, R1-R8): final settlement packets (settled and rejected) re-emitted as-is after packet_receipt_fields revalidation (visibility widened to pub in sea-forge-authority, plus AllowedOperation.relies_on populated from the admission binding); Accepted criterion decisions and eligible Supported comparisons synthesized as godspeed.settlement_packet@1.0.0 envelopes only (R2: benchmark-result/reality-gap-answer never synthesized), scope/world joined from the committed ALLOW (comparisons via lineage rounds), deterministic envelope_id from the source entry payload_hash, created_at from committed_at (never now()). Q48 re-resolved at export over the union of run_views decision_dependencies, admission relies_on, lineage deps (comparisons) and Accepted-criterion deps (settled packets): disqualified items are excluded and named in the summary, never dropped silently; contradicted outcomes excluded (ledger-resident via run views); every examined record yields one envelope or one exclusion. External refs carried as recorded with the R4 limitation in every synthesized envelope (no RealityTrace bridge resolution this slice). No new SFWP verb/CLI/public schema (Q42 deferral), no CEP-core or FDE contract changes; gated CEP_REPO python conformance test added following cep_settlement.rs. Standards note at .agents/reports/2026-12-07-convergent-governed-execution/cep-standards-note.md records R6 section 8 leakage, branch-only RFC-0002, and parity limits.
+**Summary:** All six PR #242 CodeRabbit threads addressed on ticket/231-cep-export with TDD. (1) MAJOR profile: validate_export_envelope now applies the pinned settlement_packet profile's item-level required fields (evidence_id/evidence_type/question_ref+target[+direction enum], question_id/question_form, settlement id/status/transform/question+threshold, provenance_id; sections present must be non-empty) before emitting any packet; a final packet missing evidence_type is excluded profile_validation_failed instead of emitted. (2) MAJOR lineage: comparison_join resolves lineage refs by exact declared kind (record_kind) and identity, checks declared revision against the stored comparison revision where the record establishes one (criterion records establish no self-revision; none fabricated), dedupes by the full tuple, and excludes with missing_governing_scope instead of attaching a wrong-kind record's scope. (3) MAJOR nested Q48: traversal collects each visited comparison's lineage refs and declaration/criterion digest sources (not just the root's), so a loss on a nested round's frozen declaration source disqualifies parent and child alike. (4) Minor standards note: rejected-packet Q48 exemption now stated explicitly as skipping qualification regardless of nonempty relies_on. (5) Minor ledger open: new LedgerStream::open_existing (id validated, nothing created) used by the exporter; an empty root fails without creating ledger/quarantine dirs, strengthening the byte-unchanged guarantee. (6) Minor perf: Accepted criterion dependencies indexed once per snapshot by operation (ledger order preserved) instead of rescanning per settled packet. R1-R8 preserved; no verb/CLI/schema/CEP-core/FDE changes.
 
 **Verified:**
 
-- TDD red first (remote): job 20261211-232907-db9bed cargo test -p sea-forge-server --test convergence_cep_export --locked: exit 101, 2 compiler errors (cep_projection module absent), 0 tests.
-- Remote green unit: job 20261211-233659-08f9c0 cargo test -p sea-forge-server --lib cep_projection --locked: 6 passed / 0 failed (re-emit-as-is + nonfinal/contradicted exclusions, synthesized determinism, missing-scope exclusion, Q48 criterion+packet exclusion naming the loss, comparison synthesis + ineligible exclusion, validator rejections).
-- Remote green integration: job 20261211-233809-2cafb5 cargo test -p sea-forge-server --test convergence_cep_export --locked: 2 passed / 0 failed on the t10 Cell harness (qualifying picked, contradicted/disqualified excluded with reasons, re-projection byte-identical, ledger byte-unchanged snapshot; gated CEP test present but skipped internally, CEP_REPO absent on worker).
-- Remote green affected batch: job 20261211-233944-c2d4dd convergence_t10_criterion_settlement + convergence_experiment_comparisons + conformance_cep_authority + conformance_run_views --locked: 67 passed / 0 failed.
-- Remote green authority: job 20261211-234109-14371c cargo test -p sea-forge-authority --test cep_settlement --test cep_authority --locked: 118 passed / 0 failed (visibility widening + relies_on population compile and behave identically).
-- Remote green FDE scenarios: job 20261211-234246-9dfd9e conformance_fde_scenarios --locked: 57 passed / 0 failed (sfwp/mod.rs registration and run_views visibility-only change; no FDE contracts touched).
-- CEP python validator shape check (local, no cargo): hand-built mirror of the synthesized criterion envelope validated clean (errors: []) via uv run --project ~/projects/cep validate_profile+verify_semantics for settlement_packet. This is a shape check on a mirror, NOT the gated projector-output run.
-- cargo fmt --all applied locally; graft build completed (graph git-ignored); just status-check green (see Next).
+- TDD red (remote): job 20261212-000828-0a4a13 cargo test -p sea-forge-server --lib cep_projection --locked: 6 passed / 6 failed (all six new behaviour tests failed on the PR-head code).
+- Remote green unit: job 20261212-001141-623d90 same command: 12 passed / 0 failed (profile item rejection, validator item checks, wrong-kind lineage exclusion, nested qualified export + revision-mismatch exclusion, nested declaration-loss disqualifying parent+child, empty-root no-directory creation).
+- Remote green integration + affected batch: job 20261212-001310-391012 convergence_cep_export + convergence_t10_criterion_settlement + convergence_experiment_comparisons + conformance_cep_authority + conformance_run_views --locked: 69 passed / 0 failed.
+- Remote green ledger crate: job 20261212-001529-206555 cargo test -p sea-forge-ledger --locked: 82 passed / 0 failed (open_existing additive; open unchanged).
+- cargo fmt --all applied; graft build completed; just status-check green; contracts/fde and DIGESTS untouched (git diff limited to cep_projection, ledger types, standards note, status).
 
 **Limits:**
 
@@ -34,17 +31,16 @@
 - Contradicted criterion decisions are excluded from qualifying export (R1) and remain ledger-resident, readable via the existing run views; unsettled/incomplete records are never exported as settlements.
 - The CEP_REPO-gated python conformance test is NOT_RUN on the remote-build worker (no CEP checkout there) and skips honestly when CEP_REPO is absent; full schema parity is not claimed until it runs where a CEP checkout exists.
 - Not run: full-workspace just ci / just proof gates and clippy locally (PR CI), other-platform tests; pg0 n/a for this slice.
+- PR #242 review-fix: profile enforcement in the export path is equivalent item-level validation of the pinned settlement_packet profile, not a vendored full-schema run; sections absent from a committed packet (obligation packets' evidence/questions) remain absent and re-emitted as committed (R1 precedence).
+- Lineage resolution checks declared revision only where the stored record establishes one (comparison payload); criterion decision records establish no self-revision, so none is fabricated for them (kind+identity exact).
 
-**Next:** Local commit only on ticket/231-cep-export (no push/PR/merge in this lane). Coordinator review, then open the PR when authorized. Run the CEP_REPO-gated python conformance test where a CEP checkout is available before claiming full schema parity; add a public verb only when a named consumer establishes its workflow (Q42).
+**Next:** Push the fix commit to ticket/231-cep-export, reply to and resolve the six PR #242 CodeRabbit threads with this evidence. Coordinator review/merge decision after that; public verb still deferred until a named consumer (Q42).
 
 **Evidence:**
 
 - crates/sea-forge-server/src/sfwp/cep_projection.rs
 - crates/sea-forge-server/src/sfwp/cep_projection/tests.rs
-- crates/sea-forge-server/src/sfwp/mod.rs
-- crates/sea-forge-server/src/sfwp/run_views.rs
-- crates/sea-forge-server/tests/convergence_cep_export.rs
-- crates/sea-forge-authority/src/cep.rs
+- crates/sea-forge-ledger/src/types.rs
 - .agents/reports/2026-12-07-convergent-governed-execution/cep-standards-note.md
 - .agents/CURRENT_STATUS.yaml
 - .agents/CURRENT_STATUS.md

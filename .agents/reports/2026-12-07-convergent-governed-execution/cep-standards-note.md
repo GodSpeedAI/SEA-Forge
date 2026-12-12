@@ -57,8 +57,11 @@ CEP-0008 itself does not mention GodSpeed; the normative spec is clean while the
 ## Limits of the parity claim
 
 - Validation in the export path is structural (profile declaration, pinned `world_ref`, lineage,
-  final settled/rejected extension) plus reuse of the authoritative `packet_receipt_fields`
-  predicate against the committed ALLOW. Full JSON-schema validation against the CEP repository's
+  final settled/rejected extension, and the pinned profile's item-level required fields for every
+  section a packet carries — evidence items, questions, settlements, provenance) plus reuse of the
+  authoritative `packet_receipt_fields` predicate against the committed ALLOW. A final packet whose
+  items fail those requirements is excluded as `profile_validation_failed`, never emitted. Full
+  JSON-schema validation against the CEP repository's
   own schemas runs only as the env-gated `CEP_REPO` python conformance test (same pattern as
   `cep_settlement.rs`): it is honestly skipped when `CEP_REPO` is absent. On the remote-build
   worker it was **not run** (no CEP checkout there); locally, a hand-built mirror of the
@@ -70,8 +73,9 @@ CEP-0008 itself does not mention GodSpeed; the normative spec is clean while the
   envelope states this in `boundary_record.limitations`.
 - Q48-at-export: qualification is re-resolved at export time over the union of the run-view
   dependency set, the governing admission's `relies_on`, and (for comparisons) linked-round
-  dependencies. Objects with no RecordRef-form dependencies (a rejected packet) are not gated by
-  loss facts, which name RecordRefs only.
+  dependencies. The projector **skips qualification for rejected packets regardless of whether
+  their governing ALLOW has nonempty `relies_on`** — a rejection relies on no qualified support,
+  so it is re-emitted on revalidation alone; settled packets are gated over the union above.
 
 ## CEP core changes requested by this increment
 

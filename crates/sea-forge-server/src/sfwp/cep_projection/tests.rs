@@ -456,3 +456,206 @@ fn validator_rejects_wrong_profile_missing_lineage_and_unpinned_world() {
     let err = validate_export_envelope(&envelope).unwrap_err();
     assert!(err.contains("final"), "{err}");
 }
+
+#[test]
+fn final_packet_missing_evidence_type_is_rejected_as_profile_invalid() {
+    // Authority ingress does not require evidence_type and settlement copies the item unchanged;
+    // the pinned CEP profile does, so the export must refuse the packet (profile_validation_failed)
+    // instead of emitting an envelope a CEP validator rejects.
+    let mut payload = packet_payload("op-1", "settled", true);
+    payload["evidence"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence_type");
+    let bad = entry(
+        2,
+        "settlement_packet",
+        Some("cep-settle-final:op-1"),
+        vec!["cognate".into(), "op-1".into()],
+        &format!("sha256:{}", "2".repeat(64)),
+        COMMITTED_AT,
+        payload,
+    );
+    let entries = vec![allow_entry(1, "op-1", json!([])), bad];
+    let export = project_entries(&entries);
+    assert!(export.envelopes.is_empty(), "{export:?}");
+    assert_eq!(export.summary.excluded.len(), 1, "{export:?}");
+    assert_eq!(
+        export.summary.excluded[0].reason,
+        "profile_validation_failed"
+    );
+    assert!(
+        export.summary.excluded[0].detail.contains("evidence_type"),
+        "{export:?}"
+    );
+}
+
+#[test]
+fn validator_rejects_items_missing_profile_required_fields() {
+    let envelope = packet_payload("op-1", "settled", true);
+
+    let mut no_threshold = envelope.clone();
+    no_threshold["settlements"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("threshold_basis");
+    let err = validate_export_envelope(&no_threshold).unwrap_err();
+    assert!(err.contains("threshold"), "{err}");
+
+    let mut no_question_form = envelope.clone();
+    no_question_form["questions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("question_form");
+    let err = validate_export_envelope(&no_question_form).unwrap_err();
+    assert!(err.contains("question_form"), "{err}");
+
+    let mut no_provenance_id = envelope.clone();
+    no_provenance_id["provenance"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("provenance_id");
+    let err = validate_export_envelope(&no_provenance_id).unwrap_err();
+    assert!(err.contains("provenance_id"), "{err}");
+
+    let mut no_target = envelope.clone();
+    no_target["evidence"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("target_entity_ref");
+    let err = validate_export_envelope(&no_target).unwrap_err();
+    assert!(err.contains("target"), "{err}");
+}
+
+fn comparison_entry(ordinal: u64, payload: Value) -> LedgerEntry {
+    let identity = payload["comparison"]["identity"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    entry(
+        ordinal,
+        "comparison_settlement",
+        Some(&format!("cge-comparison-settlement:{identity}")),
+        vec!["sea-forge".into(), identity],
+        &format!("sha256:{}", "9".repeat(64)),
+        "2026-12-09T12:02:00Z",
+        payload,
+    )
+}
+
+#[test]
+fn lineage_reference_with_wrong_kind_does_not_attach_scope() {
+    // The lineage ref names a real criterion decision id but declares kind
+    // comparison_settlement: settlement accepted it by identity, but export must resolve the
+    // recorded kind exactly and exclude instead of attaching the criterion decision's scope.
+    let mut payload = comparison_payload("op-2", true, "supported");
+    payload["lineage"][0]["kind"] = json!("comparison_settlement");
+    let entries = vec![
+        allow_entry(1, "op-2", json!([])),
+        criterion_entry(2, "op-2", "accepted"),
+        comparison_entry(3, payload),
+    ];
+    let export = project_entries(&entries);
+    assert_eq!(export.summary.exported_criterion_decisions, 1, "{export:?}");
+    assert_eq!(
+        export.summary.exported_comparison_settlements, 0,
+        "{export:?}"
+    );
+    assert_eq!(export.summary.excluded.len(), 1, "{export:?}");
+    assert_eq!(export.summary.excluded[0].reason, "missing_governing_scope");
+    assert!(
+        export.summary.excluded[0]
+            .detail
+            .contains("comparison_settlement"),
+        "{export:?}"
+    );
+}
+
+/// Comparison A links comparison B, which links op-2's criterion decision. `a_revision` is the
+/// revision A's lineage ref declares for B.
+fn nested_comparison_entries(a_revision: &str) -> Vec<LedgerEntry> {
+    let mut b = comparison_payload("op-2", true, "supported");
+    b["comparison"]["identity"] = json!("comparison:b");
+    b["declaration_digest"]["source"]["identity"] = json!("comparison:b");
+    b["settlement_id"] = json!("comparison-settlement:comparison:b");
+    let mut a = comparison_payload("op-2", true, "supported");
+    a["comparison"]["identity"] = json!("comparison:a");
+    a["declaration_digest"]["source"]["identity"] = json!("comparison:a");
+    a["settlement_id"] = json!("comparison-settlement:comparison:a");
+    a["lineage"] = json!([{
+        "owner": "sea-forge", "kind": "comparison_settlement",
+        "identity": "comparison-settlement:comparison:b", "revision": a_revision
+    }]);
+    vec![
+        allow_entry(1, "op-2", json!([])),
+        criterion_entry(2, "op-2", "accepted"),
+        comparison_entry(3, b),
+        comparison_entry(4, a),
+    ]
+}
+
+#[test]
+fn nested_comparison_exports_when_qualified_and_revision_mismatch_excludes() {
+    let qualified = project_entries(&nested_comparison_entries("rev-1"));
+    assert_eq!(
+        qualified.summary.exported_comparison_settlements, 2,
+        "{qualified:?}"
+    );
+    assert!(qualified.summary.excluded.is_empty(), "{qualified:?}");
+
+    // A's lineage ref declares a revision B's stored record does not establish.
+    let mismatched = project_entries(&nested_comparison_entries("rev-9"));
+    assert_eq!(
+        mismatched.summary.exported_comparison_settlements, 1,
+        "{mismatched:?}"
+    );
+    assert_eq!(mismatched.summary.excluded.len(), 1, "{mismatched:?}");
+    assert_eq!(
+        mismatched.summary.excluded[0].reason,
+        "missing_governing_scope"
+    );
+}
+
+#[test]
+fn loss_on_nested_comparison_declaration_source_disqualifies_parent_and_child() {
+    let mut entries = nested_comparison_entries("rev-1");
+    entries.push(loss_entry(
+        5,
+        record_ref(
+            "sea-forge",
+            "experiment_declaration",
+            "comparison:b",
+            "rev-1",
+        ),
+        "frozen declaration withdrawn",
+    ));
+    let export = project_entries(&entries);
+    assert_eq!(export.summary.exported_criterion_decisions, 1, "{export:?}");
+    assert_eq!(
+        export.summary.exported_comparison_settlements, 0,
+        "{export:?}"
+    );
+    assert_eq!(export.summary.excluded.len(), 2, "{export:?}");
+    for excluded in &export.summary.excluded {
+        assert_eq!(excluded.reason, "disqualified_at_export", "{excluded:?}");
+        assert!(
+            excluded.detail.contains("entry-5"),
+            "loss named: {excluded:?}"
+        );
+        assert!(excluded.detail.contains("comparison:b"), "{excluded:?}");
+    }
+}
+
+#[test]
+fn export_on_empty_root_fails_without_creating_ledger_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let result = export_qualifying_settlements(root.path());
+    assert!(
+        result.is_err(),
+        "an empty root has no verified ledger snapshot"
+    );
+    assert!(
+        !root.path().join("ledgers").exists(),
+        "opening for export must not create the ledger or quarantine directories"
+    );
+}
