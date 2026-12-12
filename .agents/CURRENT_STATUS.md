@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 517
+**Status revision:** 521
 
-**Stage:** Trace correlation (#142 S6 PR #243): rev516 verified-attribution correction
+**Stage:** godspeed pair lock hardening (#141 PR #244): non-recursive stale-lock removal, fail-closed; clippy map_or
 
-**Summary:** Correction to rev516 verified[0]: the subscriber test (explicit info filter, incl. RUST_LOG=warn rerun) was executed REMOTELY (rb.sh job 20261212-153533-83a96f, exit 0, --check-current fresh on 8c70b42c), not locally. No other rev516 statement changes; production behaviour unchanged.
+**Summary:** Review fixes: stale-lock steal now uses non-recursive remove_dir only (lock dirs this code creates are empty) and propagates removal failure as a typed Io error — a non-empty or non-directory .lock entry older than 30s is refused fail-closed with its contents preserved, never recursively deleted; Drop cleanup likewise non-recursive. Deadline checked on every retry path (no unbounded loop). Clippy unnecessary_map_or in the stale check simplified (is_ok_and). Regression test: backdated non-empty lock dir with sentinel survives refused mint, no bootstrap file written.
 
 **Verified:**
 
-- Remote rb.sh job 20261212-153533-83a96f exit 0 (both normal and RUST_LOG=warn subscriber test runs), --check-current fresh=true.
+- Remote rb.sh job 20261212-184524-13e230 exit 0: clippy -D warnings clean + cargo test -p sea-forge-godspeed green (incl. nonempty_stale_lock_directory_is_refused_and_preserved).
 
 **Limits:**
 
@@ -37,9 +37,14 @@
 - The cep_authority.rs proof-failure log site carries no correlation fields (it has no request context); all lib.rs dispatch sites above carry them.
 - Vendored-schema amendment only: SEA emitters do not yet emit correlation.trace_id (emission is the Cognate/WB lanes' S3/S5 work); this revision claims schema-acceptance parity with sxr, not end-to-end emission.
 - scripts/check-fde-contract-digests.sh --update assumes the contracts/fde layout (oracle-codes.json present); regenerating contracts/cep/DIGESTS through it writes the correct manifest but exits 1 on the missing oracle file. Check mode (ok on both dirs) and the vendored_extension_schema_matches_the_cep_digest parity test are the gates.
+- S7 is the sea-rs producer half only: Horizon's bootstrap redeem consumer, desk passkey enrolment and the rest of #141 (S1-S6, S8) are separate later lanes; end-to-end headless enrolment is not claimed until they land together and the live leg runs.
+- Live tailnet leg NOT_RUN: no real tailscale serve origin or real passkey was exercised; pair_cli tests use tempdir Cells with env/horizon.yaml fixtures on the remote-build worker only.
+- Operator/tenant provenance: godspeed pair records --operator/--tenant (or GODSPEED_BOOTSTRAP_OPERATOR/GODSPEED_BOOTSTRAP_TENANT env) verbatim; Horizon must verify them against its configured desktopOperator/tenant mapping and refuse mismatches (R5) - that verification is Horizon-lane work, not done here.
+- Not run: full-workspace just ci / just proof gates; only the sea-forge-godspeed suite plus clippy ran remotely (job below). The 0600 bootstrap-file mode is Unix-only (pair_cli is cfg(unix)); non-Unix writes use default permissions.
 
-**Next:** Coordinator: merge PR #243 when CI clear.
+**Next:** Coordinator: merge PR #244 when CI clear.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/main.rs (init_tracing_with_filter)
+- crates/sea-forge-godspeed/src/pair.rs (BootstrapLock non-recursive steal, error propagation)
+- crates/sea-forge-godspeed/tests/pair_cli.rs (stale-lock sentinel test)

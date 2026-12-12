@@ -14,9 +14,12 @@ description = "GodSpeed operator CLI: doctor diagnostics for a SEA Forge Cell."
 # runtime or the async edge.
 [dependencies]
 clap.workspace = true
+getrandom.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 time.workspace = true
 
 [dev-dependencies]

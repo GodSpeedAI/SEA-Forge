@@ -2607,9 +2607,12 @@ name = "sea-forge-godspeed"
 version = "0.7.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
+ "hex",
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "time",
 ]
