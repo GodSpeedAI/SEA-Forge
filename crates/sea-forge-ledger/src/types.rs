@@ -1063,6 +1063,26 @@ impl LedgerStream {
         })
     }
 
+    /// Open an existing stream for reading **without creating anything**: no ledger or
+    /// quarantine directory is made, so a read-only observer over an empty root leaves storage
+    /// untouched and the caller's snapshot read fails on the missing files instead. The ledger
+    /// id is validated exactly as in [`Self::open`]; existing-stream reads are unchanged.
+    pub fn open_existing(
+        root: &Path,
+        ledger_id: impl Into<String>,
+        writer_identity_ref: impl Into<String>,
+    ) -> Result<Self, ForgeError> {
+        let ledger_id = ledger_id.into();
+        if !sea_forge_core::path::valid_id_segment(&ledger_id, 128) {
+            return Err(ForgeError::Input(format!("unsafe ledger id: {ledger_id}")));
+        }
+        Ok(Self {
+            ledger_id,
+            root: root.to_path_buf(),
+            writer_identity_ref: writer_identity_ref.into(),
+        })
+    }
+
     pub fn ledger_id(&self) -> &str {
         &self.ledger_id
     }

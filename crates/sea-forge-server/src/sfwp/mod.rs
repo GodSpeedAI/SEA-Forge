@@ -19,6 +19,7 @@ pub mod case;
 pub mod case_mutations;
 pub mod case_records;
 pub mod case_views;
+pub mod cep_projection;
 mod continuation_codec;
 pub mod correlation;
 pub mod delegation_preview;

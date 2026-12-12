@@ -2440,7 +2440,7 @@ pub struct SettlementReceipt {
 }
 
 /// `world:<name>@sha256:<64 lowercase hex>`.
-fn is_world_ref(text: &str) -> bool {
+pub fn is_world_ref(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("world:") else {
         return false;
     };
@@ -2478,11 +2478,11 @@ fn lineage_of(packet: &Value) -> Vec<&str> {
 
 /// The fields a receipt is projected from, taken from a settlement packet that passed
 /// [`packet_receipt_fields`].
-struct PacketFields {
-    issuer: String,
-    envelope_id: String,
-    status: String,
-    finality: bool,
+pub struct PacketFields {
+    pub issuer: String,
+    pub envelope_id: String,
+    pub status: String,
+    pub finality: bool,
 }
 
 /// The ONE predicate for "this settlement packet can be projected as a receipt": lineage bounds and shape,
@@ -2494,7 +2494,7 @@ struct PacketFields {
 /// The decision reference is the deterministic `env-authority_decision-{operation}` of the operation id
 /// that the committed ALLOW row names in its own `parameters.operation_id`; the row does not store the
 /// envelope id itself, so what is bound here is that operation, not a stored string.
-fn packet_receipt_fields(
+pub fn packet_receipt_fields(
     packet: &Value,
     operation_id: &str,
     allowed: &AllowedOperation,
@@ -2799,35 +2799,35 @@ fn parse_items(packet: &Value) -> Result<Vec<EvidenceItem>, CepAuthorityError> {
 }
 
 /// A committed ALLOW decision for `operation_id`: the only thing evidence may hang from.
-pub(crate) struct AllowedOperation {
-    pub(crate) world_ref: String,
-    pub(crate) criteria_sha256: Option<String>,
+pub struct AllowedOperation {
+    pub world_ref: String,
+    pub criteria_sha256: Option<String>,
     /// The `contract:<sha256>` bound at allow, and the `contract_ref` it was resolved from.
-    pub(crate) contract_sha256: Option<String>,
-    pub(crate) contract_ref: Option<Value>,
+    pub contract_sha256: Option<String>,
+    pub contract_ref: Option<Value>,
     /// The approved criterion digest bound at allow (`criterion-binding:<sha256>`), when the operation was
     /// admitted on the evidence-eligible path. Settlement refuses a different digest presented afterwards.
-    pub(crate) criterion_digest: Option<String>,
-    pub(crate) decision_envelope_id: String,
-    pub(crate) claims: Option<serde_json::Map<String, Value>>,
+    pub criterion_digest: Option<String>,
+    /// The prior evidence the admission binding relies on (#223, Q44/Q48), as recorded at allow.
+    /// Empty for an admission that relies on nothing already recorded.
+    pub relies_on: Vec<crate::evidence_chain::RecordRef>,
+    pub decision_envelope_id: String,
+    pub claims: Option<serde_json::Map<String, Value>>,
     /// A rollback's reverted operation and cause, as recorded with its allow (#170).
-    pub(crate) rollback: Option<(String, String)>,
+    pub rollback: Option<(String, String)>,
 }
 
 /// The operation a record is about: the second subject of a `["cognate", <operation>, ..]` record. Lookups
 /// match this field exactly. The fixed `cognate` marker, the corroboration subjects and approval ids are
 /// never operations, so an operation id equal to any of them selects nothing it does not own.
-pub(crate) fn operation_subject(entry: &LedgerEntry) -> Option<&str> {
+pub fn operation_subject(entry: &LedgerEntry) -> Option<&str> {
     match entry.subject_refs.as_slice() {
         [marker, operation, ..] if marker == "cognate" => Some(operation.as_str()),
         _ => None,
     }
 }
 
-pub(crate) fn allowed_operation(
-    entries: &[LedgerEntry],
-    operation_id: &str,
-) -> Option<AllowedOperation> {
+pub fn allowed_operation(entries: &[LedgerEntry], operation_id: &str) -> Option<AllowedOperation> {
     entries.iter().find_map(|entry| {
         let key = entry.idempotency_key.as_deref()?;
         if entry.record_kind != "authority_decision"
@@ -2866,6 +2866,10 @@ pub(crate) fn allowed_operation(
                 .pointer("/parameters/admission_binding/criterion_digest/sha256")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            relies_on: action
+                .pointer("/parameters/admission_binding/relies_on")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             rollback: action
                 .pointer("/parameters/reverts")
                 .and_then(Value::as_str)
