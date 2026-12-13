@@ -9,10 +9,15 @@
 
 pub mod config;
 pub mod doctor;
+pub(crate) mod file_lock;
 pub mod pair;
 pub mod platform;
 pub mod report;
+pub mod safe_mode;
 
 pub use doctor::{run_doctor, DoctorOptions};
 pub use pair::{run_pair_bootstrap, PairError, PairOptions, PairOutcome};
 pub use report::{render_human, Check, Report, Status};
+pub use safe_mode::{
+    render_safe_mode_human, run_safe_mode, SafeModeError, SafeModeOptions, SafeModeOutcome,
+};

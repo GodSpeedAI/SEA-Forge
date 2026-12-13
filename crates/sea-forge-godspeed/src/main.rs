@@ -2,7 +2,8 @@
 
 use clap::{Args, Parser, Subcommand};
 use sea_forge_godspeed::{
-    render_human, run_doctor, run_pair_bootstrap, DoctorOptions, PairOptions,
+    render_human, render_safe_mode_human, run_doctor, run_pair_bootstrap, run_safe_mode,
+    DoctorOptions, PairOptions, SafeModeOptions,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +29,8 @@ enum Command {
     Doctor(DoctorArgs),
     /// Mint a headless bootstrap credential (`pair --bootstrap`, #141).
     Pair(PairArgs),
+    /// Record an outer safe-mode boot attempt (#147).
+    SafeMode(SafeModeArgs),
 }
 
 #[derive(Args)]
@@ -61,6 +64,22 @@ struct PairArgs {
     /// <root>/horizon-bootstrap.json).
     #[arg(long)]
     file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct SafeModeArgs {
+    /// Cell root holding safe-mode-counter.json (defaults to
+    /// SEA_FORGE_ROOT, then ./.sea-forge; created when missing).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Failure reason recorded as last_failure in the counter (recorded
+    /// in the file only, never echoed). Absent preserves the previous
+    /// last_failure.
+    #[arg(long)]
+    failure: Option<String>,
+    /// Emit one JSON object instead of human-readable text.
+    #[arg(long)]
+    json: bool,
 }
 
 fn main() -> ExitCode {
@@ -108,6 +127,31 @@ fn main() -> ExitCode {
                 }
                 Err(error) => {
                     eprintln!("godspeed pair: {error}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Command::SafeMode(args) => {
+            match run_safe_mode(SafeModeOptions {
+                root: args.root,
+                failure: args.failure,
+            }) {
+                Ok(outcome) => {
+                    if args.json {
+                        match serde_json::to_string_pretty(&outcome) {
+                            Ok(json) => println!("{json}"),
+                            Err(error) => {
+                                eprintln!("godspeed safe-mode: cannot encode outcome: {error}");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    } else {
+                        print!("{}", render_safe_mode_human(&outcome));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("godspeed safe-mode: {error}");
                     ExitCode::from(2)
                 }
             }

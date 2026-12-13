@@ -105,6 +105,49 @@ impl HorizonBootstrapFile {
     pub const FILE_NAME: &'static str = "horizon-bootstrap.json";
 }
 
+/// `<root>/safe-mode-counter.json`: the #147 (slice 4, R1/R5/R9) outer
+/// safe-mode crash/boot-attempt counter file seam, shared with the
+/// Workbench outer shell (its slice 2).
+///
+/// File contract (both sides must match this verbatim):
+///
+/// - Paths: the counter is `safe-mode-counter.json` and the audit journal
+///   is `safe-mode-audit.jsonl`. `godspeed safe-mode` and the
+///   `outer-safe-mode` doctor check resolve them under the SEA Cell root;
+///   the Workbench outer shell writes its own pair under the Workbench
+///   home. Doctor additionally reports the Workbench-home pair when the
+///   env var `COGNATE_WORKBENCH_HOME` names that home.
+/// - `count`: JSON number (unsigned), number of recorded boot attempts;
+///   `godspeed safe-mode` increments it by one per invocation under lock.
+/// - `last_attempt_at`: string, RFC3339 UTC timestamp of the most recent
+///   recorded attempt.
+/// - `last_failure`: string, free-text reason for the most recent failed
+///   attempt (`""` when none has been recorded). Doctor NEVER reports this
+///   value (presence only); it is operator-supplied free text.
+/// - The counter file is written `0600` and atomically (same-directory tmp
+///   file, then link/rename), serialized by the per-file OS file lock.
+/// - The journal is append-only JSONL whose entries carry at least `id`,
+///   `recorded_at` and `kind` (Workbench-owned). Doctor reads it as
+///   metadata only: presence and a streaming line count, never its
+///   contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafeModeCounter {
+    pub count: u64,
+    pub last_attempt_at: String,
+    pub last_failure: String,
+}
+
+impl SafeModeCounter {
+    /// Default outer safe-mode counter file name under a root.
+    pub const FILE_NAME: &'static str = "safe-mode-counter.json";
+    /// Default outer safe-mode audit journal file name under a root.
+    pub const JOURNAL_FILE_NAME: &'static str = "safe-mode-audit.jsonl";
+}
+
+/// Environment variable naming the Workbench home whose outer safe-mode
+/// counter/journal metadata doctor also reports (`outer-safe-mode` check).
+pub const WORKBENCH_HOME_ENV: &str = "COGNATE_WORKBENCH_HOME";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigErrorKind {
     Read,

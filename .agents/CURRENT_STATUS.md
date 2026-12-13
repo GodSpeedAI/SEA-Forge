@@ -1,14 +1,16 @@
 # Current status
 
-**Status revision:** 521
+**Status revision:** 523
 
-**Stage:** godspeed pair lock hardening (#141 PR #244): non-recursive stale-lock removal, fail-closed; clippy map_or
+**Stage:** PR #245 CodeRabbit fixes (#147): OS file lock protocol, rename-failure preserves predecessor, lock-timeout tests
 
-**Summary:** Review fixes: stale-lock steal now uses non-recursive remove_dir only (lock dirs this code creates are empty) and propagates removal failure as a typed Io error — a non-empty or non-directory .lock entry older than 30s is refused fail-closed with its contents preserved, never recursively deleted; Drop cleanup likewise non-recursive. Deadline checked on every retry path (no unbounded loop). Clippy unnecessary_map_or in the stale check simplified (is_ok_and). Regression test: backdated non-empty lock dir with sentinel survives refused mint, no bootstrap file written.
+**Summary:** All 3 unresolved CodeRabbit threads on PR #245 fixed. (1) MAJOR file_lock.rs: the per-file directory lock (stale-steal by pathname deletion, ownership-unsafe) is replaced by an OS advisory file lock on the <target>.lock FILE via std File::try_lock (ledger with_exclusive_lock precedent, MSRV 1.92): kernel owns contention and releases on holder death, Drop only unlocks its own handle and never unlinks the pathname, same bounded 5s deadline -> Contended, foreign directory at lock path -> typed Io refusal contents-preserved; FileLockError taxonomy and PairError/SafeModeError mappings unchanged, DirLock renamed FileLock everywhere (pair+safe-mode+config doc). (2) MAJOR safe_mode.rs commit_tmp: the existed-branch rename fallback (remove predecessor, rename again) is deleted - any rename error returns the original error with the predecessor byte-identical; identical fallback found and removed in pair.rs commit_tmp (replace_expired branch). Regression: cross-device commit_tmp unit tests in both modules (rename denied while unlink would succeed). (3) Lock-timeout tests added for both CLIs: a fresh std File lock held by the test process makes the binary exit 2 bounded (<20s assert), stdout empty, counter/bootstrap unchanged or unminted, lock file preserved, and a post-release invocation succeeds. Stale-lock sentinel tests rewritten to foreign-directory-at-lock-path form; concurrent tests unchanged in outcome.
 
 **Verified:**
 
-- Remote rb.sh job 20261212-184524-13e230 exit 0: clippy -D warnings clean + cargo test -p sea-forge-godspeed green (incl. nonempty_stale_lock_directory_is_refused_and_preserved).
+- TDD red first: remote rb.sh job 20261213-013046-b78798 exit 101 - both new commit_tmp unit tests failed (predecessor deleted by the fallback) before the fix; the held-lock CLI cases also failed against the old directory protocol (post-release invocation still refused).
+- Remote green: job 20261213-013256-4836d0 exit 0 - cargo test -p sea-forge-godspeed --locked: 54 passed, 0 failed (doctor_cli 24, pair_cli 18 incl. held-lock timeout, safe_mode_cli 10 incl. held-lock timeout, 2 commit_tmp units); job 20261213-013337-7b9cfb exit 0 - cargo clippy -p sea-forge-godspeed --all-targets --locked -- -D warnings clean, --check-current fresh=true on the submitted code tree (status append is the same-commit companion, per precedent).
+- cargo fmt -p sea-forge-godspeed -- --check clean (local rustfmt only). graft build completed; graft/ is git-ignored local cache. Grep confirms no DirLock/remove_dir remnants in the godspeed crate.
 
 **Limits:**
 
@@ -41,10 +43,24 @@
 - Live tailnet leg NOT_RUN: no real tailscale serve origin or real passkey was exercised; pair_cli tests use tempdir Cells with env/horizon.yaml fixtures on the remote-build worker only.
 - Operator/tenant provenance: godspeed pair records --operator/--tenant (or GODSPEED_BOOTSTRAP_OPERATOR/GODSPEED_BOOTSTRAP_TENANT env) verbatim; Horizon must verify them against its configured desktopOperator/tenant mapping and refuse mismatches (R5) - that verification is Horizon-lane work, not done here.
 - Not run: full-workspace just ci / just proof gates; only the sea-forge-godspeed suite plus clippy ran remotely (job below). The 0600 bootstrap-file mode is Unix-only (pair_cli is cfg(unix)); non-Unix writes use default permissions.
+- Slice 4 is the sea-rs godspeed half only: the WB outer shell (its journal writer/replay, slice 2) and the offline gate (slice 3) are separate parallel lanes; the WB outer shell itself and the live legs are NOT_RUN in this lane. End-to-end outer safe mode is not claimed until they land together.
+- godspeed safe-mode records the counter only; it writes no audit-journal entry and performs no repair (R3 queue-only execution is WB-lane work).
+- Doctor outer-safe-mode missing counter is degraded, not ok, by design: doctor's taxonomy has no info tier and absent subsystems (store, ingress, provider keys) are degraded, so a Cell that never recorded an outer safe-mode attempt reports degraded until a valid counter exists in the cell root or COGNATE_WORKBENCH_HOME.
+- Counter reads tolerate unknown JSON fields (forward compatibility, the pair-file precedent); a rewrite by godspeed safe-mode emits exactly {count, last_attempt_at, last_failure}.
+- The 0600 counter mode is Unix-only (safe_mode_cli is cfg(unix)); non-Unix writes use default permissions.
+- Not run: full-workspace just ci / just proof gates and other-platform tests; only the sea-forge-godspeed suite plus clippy ran remotely (jobs below) with tempdir fixtures.
+- Lock-protocol upgrade note: a leftover <target>.lock DIRECTORY from a crashed pre-fix holder now fails closed (typed Io, exit 2, contents preserved) under both pair and safe-mode until an operator removes it manually; normal post-fix runs leave only an empty .lock file. This is the same fail-closed guarantee the old protocol gave for foreign lock dirs, now also covering crashed-holder residue.
+- commit_tmp rename semantics changed on both writers: any rename error is returned as-is with the predecessor preserved (no remove-then-rename fallback). Platforms whose rename refuses an existing destination therefore fail closed instead of replacing via unlink+rename; that loss window was traded away deliberately per PR #245 review.
+- The cross-device commit_tmp unit tests skip where /dev/shm shares a filesystem with the tempdir; the remote worker exercised them (separate devices), and the same-directory control commit runs everywhere.
+- Not run: full-workspace just ci / just proof gates and other-platform tests; only the sea-forge-godspeed suite plus clippy ran remotely (jobs below). File::try_lock semantics are exercised on Linux via the worker; non-Unix lock behavior is std-documented but untested here.
 
-**Next:** Coordinator: merge PR #244 when CI clear.
+**Next:** Push completes this fix on ticket/147-godspeed-safemode; coordinator resolves the 3 PR #245 threads with the evidence replies and merges when CI is clear (no merge by this lane).
 
 **Evidence:**
 
-- crates/sea-forge-godspeed/src/pair.rs (BootstrapLock non-recursive steal, error propagation)
-- crates/sea-forge-godspeed/tests/pair_cli.rs (stale-lock sentinel test)
+- crates/sea-forge-godspeed/src/file_lock.rs (FileLock OS file-lock protocol)
+- crates/sea-forge-godspeed/src/safe_mode.rs (commit_tmp rename-error preservation + unit test)
+- crates/sea-forge-godspeed/src/pair.rs (identical commit_tmp fix + unit test, FileLock adoption)
+- crates/sea-forge-godspeed/tests/safe_mode_cli.rs (held-lock timeout, foreign lock dir, concurrent file-lock release)
+- crates/sea-forge-godspeed/tests/pair_cli.rs (held-lock timeout, foreign lock dir)
+- remote-build jobs 20261213-013046-b78798 (red), 20261213-013256-4836d0 (green tests), 20261213-013337-7b9cfb (green clippy, fresh=true)

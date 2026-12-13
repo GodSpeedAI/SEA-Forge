@@ -27,6 +27,7 @@ use crate::config::HorizonBootstrapFile;
 use crate::doctor::{
     absolutize, non_empty_env, raw_ingress_binding, resolve_root, validate_ingress_binding,
 };
+use crate::file_lock::{FileLock, FileLockError};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -153,7 +154,11 @@ pub fn run_pair_bootstrap(options: PairOptions) -> Result<PairOutcome, PairError
         .ok_or_else(|| PairError::Internal("bootstrap expiry overflowed".to_owned()))?;
     // Serialize expiry-check + commit per file: a second process waits, then re-reads
     // under the lock and sees the first mint's live record instead of replacing it.
-    let _lock = BootstrapLock::acquire(&path)?;
+    let _lock = FileLock::acquire(&path).map_err(|error| match error {
+        FileLockError::Io { path, error } => PairError::Io { path, error },
+        FileLockError::Internal(message) => PairError::Internal(message),
+        FileLockError::Contended { path } => PairError::BootstrapFileRace { path },
+    })?;
     let replace_expired = check_existing_bootstrap(&path, now)?;
 
     let mut token = [0_u8; BOOTSTRAP_TOKEN_BYTES];
@@ -384,80 +389,6 @@ fn create_tmp(tmp: &Path) -> Result<fs::File, PairError> {
     }
 }
 
-/// Per-file lock serializing the expiry check and the commit (#142 review): without it,
-/// two processes can both observe an expired record and the second rename would replace
-/// the first's live record, stranding its printed token. Directory-create is the atomic
-/// primitive (no new dependency); a lock dir older than 30s is stolen as crashed-holder
-/// residue. The guard removes the directory on drop.
-struct BootstrapLock {
-    dir: PathBuf,
-}
-
-impl BootstrapLock {
-    fn acquire(path: &Path) -> Result<BootstrapLock, PairError> {
-        let io_error = |error: io::Error| PairError::Io {
-            path: path.to_path_buf(),
-            error,
-        };
-        let parent = path.parent().ok_or_else(|| {
-            PairError::Internal(format!(
-                "bootstrap file path {} has no parent directory",
-                path.display()
-            ))
-        })?;
-        fs::create_dir_all(parent).map_err(|error| PairError::Io {
-            path: parent.to_path_buf(),
-            error,
-        })?;
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| HorizonBootstrapFile::FILE_NAME.to_owned());
-        let dir = path.with_file_name(format!("{file_name}.lock"));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match fs::create_dir(&dir) {
-                Ok(()) => return Ok(BootstrapLock { dir }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    // Steal a stale lock (holder crashed mid-mint), else wait bounded.
-                    // Removal is NON-recursive and errors propagate: lock dirs this code
-                    // creates are empty, so a non-empty/non-directory entry is foreign
-                    // data we must never delete — fail closed instead.
-                    let stale = fs::metadata(&dir).ok().is_some_and(|m| {
-                        m.is_dir()
-                            && m.modified().ok().is_some_and(|modified| {
-                                modified
-                                    .elapsed()
-                                    .is_ok_and(|age| age > std::time::Duration::from_secs(30))
-                            })
-                    });
-                    if stale {
-                        fs::remove_dir(&dir).map_err(|error| PairError::Io {
-                            path: dir.clone(),
-                            error,
-                        })?;
-                        continue;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(PairError::BootstrapFileRace {
-                            path: path.to_path_buf(),
-                        });
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(error) => return Err(io_error(error)),
-            }
-        }
-    }
-}
-
-impl Drop for BootstrapLock {
-    fn drop(&mut self) {
-        // Non-recursive: our lock dirs are empty; never delete foreign contents.
-        let _ = fs::remove_dir(&self.dir);
-    }
-}
-
 #[cfg(unix)]
 fn set_owner_only(path: &Path) -> Result<(), PairError> {
     use std::os::unix::fs::PermissionsExt;
@@ -483,14 +414,15 @@ fn commit_tmp(tmp: &Path, path: &Path, replace_expired: bool) -> Result<(), Pair
     };
 
     if replace_expired {
-        // Atomic replace on Unix. Where rename refuses an existing target
-        // (non-Unix), the predecessor is already proven expired above, so
-        // removing it before the rename cannot destroy a live credential.
+        // Atomic replace by rename over the expired predecessor. On ANY
+        // rename error, return that error and keep the predecessor intact
+        // (expired, so a retry or manual removal can still proceed) —
+        // never a remove-then-rename fallback, which would lose the
+        // existing file if the second rename then failed (#147 PR #245
+        // review; same fix as safe-mode's counter commit).
         return remove_tmp(match fs::rename(tmp, path) {
             Ok(()) => Ok(()),
-            Err(_) => fs::remove_file(path)
-                .and_then(|()| fs::rename(tmp, path))
-                .map_err(io_error),
+            Err(error) => Err(io_error(error)),
         });
     }
 
@@ -502,5 +434,50 @@ fn commit_tmp(tmp: &Path, path: &Path, replace_expired: bool) -> Result<(), Pair
             }))
         }
         Err(error) => remove_tmp(Err(io_error(error))),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    /// A failed rename must preserve the predecessor byte-for-byte, never
+    /// delete-then-retry: a cross-device rename fails deterministically
+    /// while unlinking the predecessor would succeed. Skipped where the
+    /// probe dir shares a filesystem with the tempdir.
+    #[test]
+    fn failed_rename_preserves_existing_bootstrap_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join(HorizonBootstrapFile::FILE_NAME);
+        fs::write(&target, "predecessor\n").expect("write predecessor");
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir()
+            || fs::metadata(shm).expect("stat /dev/shm").dev()
+                == fs::metadata(dir.path()).expect("stat tempdir").dev()
+        {
+            return;
+        }
+        let tmp = shm.join(format!("bootstrap-commit-test-{}.tmp", std::process::id()));
+        fs::write(&tmp, "candidate\n").expect("write cross-device candidate");
+
+        let result = commit_tmp(&tmp, &target, true);
+
+        assert!(result.is_err(), "cross-device rename fails");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read predecessor"),
+            "predecessor\n",
+            "predecessor preserved on rename failure"
+        );
+        assert!(!tmp.exists(), "candidate tmp cleaned up");
+
+        // Control: a same-directory commit still replaces atomically.
+        let tmp = dir.path().join("horizon-bootstrap.json.tmp-control");
+        fs::write(&tmp, "candidate\n").expect("write candidate");
+        commit_tmp(&tmp, &target, true).expect("same-dir commit succeeds");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read replaced"),
+            "candidate\n"
+        );
     }
 }
