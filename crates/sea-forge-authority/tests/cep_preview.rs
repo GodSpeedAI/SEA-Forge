@@ -467,3 +467,30 @@ fn null_or_empty_lineage_members_are_refused() {
         assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{bad}: {p:?}");
     }
 }
+
+// ---- hardening pass 3 (#111) ----
+
+#[test]
+fn a_hold_stream_that_is_really_another_ledger_never_reads_as_no_holds() {
+    // A valid chain copied from the decision ledger into the holds stream must not read as "no holds".
+    let f = fixture(&rules());
+    f.service()
+        .decide(
+            &request(&f.world, "op-seed", "action", "run.start", "a"),
+            &caller(),
+        )
+        .unwrap();
+    let ledgers = f.root.path().join("ledgers");
+    let from = ledgers.join("cognate-authority");
+    let to = ledgers.join(sea_forge_authority::decision_holds::STREAM);
+    std::fs::create_dir_all(&to).unwrap();
+    for name in ["entries.jsonl", "mmr.json", "stream.lock"] {
+        if from.join(name).exists() {
+            std::fs::copy(from.join(name), to.join(name)).unwrap();
+        }
+    }
+    assert!(
+        sea_forge_authority::decision_holds::active_read_only(f.root.path()).is_err(),
+        "another ledger's chain read as an empty hold set"
+    );
+}

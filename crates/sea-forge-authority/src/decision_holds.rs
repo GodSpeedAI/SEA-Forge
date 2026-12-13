@@ -45,7 +45,16 @@ pub fn verified_entries_or_empty(
     let stream = LedgerStream::open_existing(root, ledger_id, "sea-forge-cep-authority")?;
     let dir = root.join("ledgers").join(ledger_id);
     match std::fs::symlink_metadata(stream.entries_path()) {
-        Ok(_) => return stream.verified_snapshot_locked(),
+        Ok(_) => {
+            let entries = stream.verified_snapshot_locked()?;
+            // A self-consistent chain that belongs to another stream is not this stream's history.
+            if entries.iter().any(|e| e.ledger_id != ledger_id) {
+                return Err(ForgeError::Internal(
+                    "ledger_integrity_error: entry belongs to another ledger".into(),
+                ));
+            }
+            return Ok(entries);
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(ForgeError::io("inspect ledger entries", e)),
     }
