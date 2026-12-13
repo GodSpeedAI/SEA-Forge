@@ -178,6 +178,7 @@ mod supervisor;
 pub mod swe_seed_reconciliation;
 mod transcript_seal;
 pub mod workload_connection;
+mod workload_uid_guard;
 mod world_pin;
 
 pub use config::{resolve_cell_root, resolve_socket_override, AuthorityProfile, ServerConfig};

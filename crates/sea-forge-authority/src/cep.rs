@@ -1979,8 +1979,45 @@ impl CepAuthorityService<'_> {
         key: &SigningKey,
         key_id: &str,
     ) -> Result<DecisionProof, CepAuthorityError> {
+        self.prove_entry(decision.envelope_committed.entry_ulid(), key, key_id)
+    }
+
+    /// Prove a committed settlement the same way a decision is proved (#117 D1): the proof is over the
+    /// settlement's own committed ledger entry, never over caller-supplied bytes. The proven entry must bind
+    /// the receipt (ledger id, entry ulid, payload hash, envelope id); otherwise no proof is returned, so a
+    /// receipt that does not match its entry is never vouched for.
+    pub fn prove_settlement(
+        &self,
+        receipt: &SettlementReceipt,
+        key: &SigningKey,
+        key_id: &str,
+    ) -> Result<DecisionProof, CepAuthorityError> {
+        let proof = self.prove_entry(&receipt.ledger_entry, key, key_id)?;
+        let entry = &proof.entry;
+        let binds = entry.ledger_id == receipt.ledger_id
+            && entry.entry_ulid == receipt.ledger_entry
+            && entry.payload_hash == receipt.payload_hash
+            && entry.record_kind == "settlement_packet"
+            && entry
+                .payload
+                .pointer("/envelope_id")
+                .and_then(Value::as_str)
+                == Some(receipt.envelope_id.as_str());
+        if !binds {
+            return Err(CepAuthorityError::Internal(
+                "ledger_integrity_error: settlement entry does not bind the receipt".into(),
+            ));
+        }
+        Ok(proof)
+    }
+
+    fn prove_entry(
+        &self,
+        ulid: &str,
+        key: &SigningKey,
+        key_id: &str,
+    ) -> Result<DecisionProof, CepAuthorityError> {
         let ledger = self.ledger()?;
-        let ulid = decision.envelope_committed.entry_ulid();
         let (entry, checkpoint, inclusion, mmr) = ledger.checkpoint_and_prove(key, key_id, ulid)?;
         // The proof reaches one peak; the peak must be in the MMR state that hashes to the signed root.
         let bound = mmr.root()? == checkpoint.mmr_root

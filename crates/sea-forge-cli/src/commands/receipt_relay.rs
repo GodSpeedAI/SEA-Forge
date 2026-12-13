@@ -172,8 +172,33 @@ fn valid_projection(response: &serde_json::Value, operation_id: &str) -> bool {
     let Some(outer) = response.as_object() else {
         return false;
     };
-    if outer.len() != 2 || outer.get("ok") != Some(&Value::Bool(true)) {
+    if outer.get("ok") != Some(&Value::Bool(true)) || !outer.contains_key("receipt") {
         return false;
+    }
+    // The only other keys: the ledger proof over the settlement entry (#117 D1), or why there is none.
+    // Exactly one of the two; the proof must carry exactly its four members.
+    match (outer.get("proof"), outer.get("proof_unavailable")) {
+        (None, None) if outer.len() == 2 => {}
+        (Some(Value::Object(proof)), None) if outer.len() == 3 => {
+            if proof.len() != 4
+                || !["entry", "checkpoint", "inclusion", "mmr"]
+                    .iter()
+                    .all(|key| proof.get(*key).is_some_and(Value::is_object))
+            {
+                return false;
+            }
+        }
+        (None, Some(Value::String(why))) if outer.len() == 3 => {
+            if why.is_empty()
+                || why.len() > 64
+                || !why
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            {
+                return false;
+            }
+        }
+        _ => return false,
     }
     let Some(receipt) = outer.get("receipt").and_then(Value::as_object) else {
         return false;
@@ -336,6 +361,36 @@ mod tests {
         assert!(!valid_projection(&bad, "op"));
         bad["receipt"]["envelope_id"] = json!("env-settlement_packet-op-obligation");
         assert!(valid_projection(&bad, "op"));
+    }
+
+    #[test]
+    fn proof_keys_are_accepted_and_nothing_else_new() {
+        let proof = json!({"entry":{}, "checkpoint":{}, "inclusion":{}, "mmr":{}});
+        let mut with_proof = valid_receipt();
+        with_proof["proof"] = proof.clone();
+        assert!(valid_projection(&with_proof, "op"));
+        let mut unavailable = valid_receipt();
+        unavailable["proof_unavailable"] = json!("ledger_signing_not_configured");
+        assert!(valid_projection(&unavailable, "op"));
+        // Not both, no extra proof member, no missing one, no free text, no unknown outer key.
+        let mut both = with_proof.clone();
+        both["proof_unavailable"] = json!("ledger_proof_failed");
+        assert!(!valid_projection(&both, "op"));
+        let mut extra = with_proof.clone();
+        extra["proof"]["secret"] = json!({});
+        assert!(!valid_projection(&extra, "op"));
+        let mut missing = with_proof.clone();
+        missing["proof"].as_object_mut().unwrap().remove("mmr");
+        assert!(!valid_projection(&missing, "op"));
+        let mut text = unavailable.clone();
+        text["proof_unavailable"] = json!("Some Free Text");
+        assert!(!valid_projection(&text, "op"));
+        let mut unknown = valid_receipt();
+        unknown["other"] = json!(1);
+        assert!(!valid_projection(&unknown, "op"));
+        let mut bad_proof = valid_receipt();
+        bad_proof["proof"] = json!("not an object");
+        assert!(!valid_projection(&bad_proof, "op"));
     }
 
     #[test]

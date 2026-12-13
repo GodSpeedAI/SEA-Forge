@@ -468,6 +468,36 @@ fn attach_proof(
     service: &CepAuthorityService<'_>,
     decision: &sea_forge_authority::cep::CepDecision,
 ) {
+    attach_proof_with(response, config, |key, key_id| {
+        service.prove_decision(decision, key, key_id)
+    });
+}
+
+/// Add `proof` for a committed settlement receipt (#117 D1), or say why there is none: same shape, same
+/// ledger key, over the settlement's own committed entry. The receipt is valid either way; a verifier that
+/// requires standing refuses a response without the proof.
+fn attach_settlement_proof(
+    response: &mut Value,
+    config: &ServerConfig,
+    service: &CepAuthorityService<'_>,
+    receipt: &sea_forge_authority::cep::SettlementReceipt,
+) {
+    attach_proof_with(response, config, |key, key_id| {
+        service.prove_settlement(receipt, key, key_id)
+    });
+}
+
+fn attach_proof_with(
+    response: &mut Value,
+    config: &ServerConfig,
+    prove: impl FnOnce(
+        &sea_forge_ledger::signing::SigningKey,
+        &str,
+    ) -> Result<
+        sea_forge_authority::cep::DecisionProof,
+        sea_forge_authority::cep::CepAuthorityError,
+    >,
+) {
     let Some(signing) = &config.ledger_signing else {
         response["proof_unavailable"] = json!("ledger_signing_not_configured");
         return;
@@ -475,15 +505,11 @@ fn attach_proof(
     let proof =
         sea_forge_ledger::signing::load_or_create_signing_key(&signing.key_dir, &signing.key_id)
             .map_err(|e| e.to_string())
-            .and_then(|key| {
-                service
-                    .prove_decision(decision, &key, &signing.key_id)
-                    .map_err(|e| e.to_string())
-            });
+            .and_then(|key| prove(&key, &signing.key_id).map_err(|e| e.to_string()));
     match proof {
         Ok(proof) => response["proof"] = json!(proof),
         Err(error) => {
-            tracing::error!(%error, "authority decision proof failed");
+            tracing::error!(%error, "authority proof failed");
             response["proof_unavailable"] = json!("ledger_proof_failed");
         }
     }
@@ -701,7 +727,12 @@ pub fn settle_receipt(
             Err(e) => Err(e),
         };
         match outcome {
-            Ok(receipt) => json!({"ok": true, "receipt": receipt_json_for(config, &receipt)}),
+            Ok(receipt) => {
+                let mut response =
+                    json!({"ok": true, "receipt": receipt_json_for(config, &receipt)});
+                attach_settlement_proof(&mut response, config, service, &receipt);
+                response
+            }
             Err(e) => {
                 let (class, message) = receipt_error(&e);
                 receipt_refusal(class, message, false)

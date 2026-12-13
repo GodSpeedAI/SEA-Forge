@@ -415,6 +415,8 @@ pub async fn execute_with_permission_broker(
     }
     let grant = engine.grant(&decision, &decision_ref, &action, None)?;
     let sandbox_class = grant.sandbox_class().to_string();
+    // #117 D2: with a ledger signing key configured, no workload runs as the server uid.
+    crate::workload_uid_guard::require_distinct_uid(config, &sandbox_class)?;
     grant.authorize(&action, run, item, &config.root)?;
 
     // Provider dispatch. ACP is a child-process executor with no ambient

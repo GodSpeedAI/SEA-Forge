@@ -1,20 +1,35 @@
 # Current status
 
-**Status revision:** 540
+**Status revision:** 541
 
-**Stage:** #111 SEA slice: workload previews refused, verb documented
+**Stage:** #117 receipt proof and signing-uid isolation (D1, D2)
 
-**Summary:** authority_preview now refuses workload-authenticated connections (authority_preview_refused_for_workload) before the single-use grant is consumed; a test shows the grant unconsumed and no workload authentication record, then a real call succeeds. The verb is specified in docs/subsystems/authority-fabric.md and its doc comment says read-only means no authority-ledger write.
+**Summary:** Settlement receipts now carry the same ledger proof a decision does: CepAuthorityService::prove_settlement proves the settlement's committed entry and refuses to vouch for a receipt whose ledger id, entry ulid, payload hash or envelope id do not match it; settle_receipt attaches `proof` or `proof_unavailable`, and the receipt relay accepts exactly those keys. When ledger_signing is configured the server refuses (workload_shares_signing_uid) any workload class that runs as the server uid (local, jail, unknown), at the case-dispatch and ACP delegation launch points; isolated and openshell stay allowed and no-signing dev is unchanged. A source-scan test pins the signing surface. The real-kernel key/socket isolation test is ignored and needs /etc/subuid and newuidmap.
 
 **Verified:**
-- Remote jobs: conformance_authority_preview 9/9 (new workload test failed before the fix)
+
+- TDD red: remote jobs 20261213-033830-dfa07c (4 of 7 relay unit tests failed), 20261213-040422-0127e9 (uid probe test failed on the old code); hosted run 49114771088 was the red for the concurrent-probe collision
+- Green: remote job 20261213-035809-5fe008 (10 passed), 20261213-132137-e54d7e (7 relay unit passed, no clippy findings in receipt_relay.rs), 20261213-185046-5bc067 (12 passed: current_uid_probe incl. 16-thread test, case_templates_live, cell_security_profiles)
+- Remote 20261213-194202-310f02 (19 passed: receipt proof and tamper tests, decision proof) and 20261213-194401-ba1f59 (56 passed, 6 suites: workload_uid_guard, signing_surface, conformance_cep_authority, cell_security_profiles, receipt_relay)
 
 **Limits:**
-- Three-pass review limit reached with high findings open (see PR 248 comment)
-- Delegated previews append the delegation audit record and direct previews append nothing; transport authentication is audited for every verb by design, so read-only means no authority-ledger write
-- Reused service instances: the preview engine does not carry preloaded opaque constraints (the server builds a fresh service per request)
-- decide replay is not bound to the authenticated actor (inherited, unchanged)
-- A malformed on_behalf_of falls back to direct identity (inherited, unchanged)
-- subject_actor_ref is an envelope assertion (inherited, unchanged)
-- Ledger containment is path-based; symlink and rename races need filesystem write access to the cell root
-- Authenticated configuration failures return an error object, not an authority_preview body; clients treat a missing body as indeterminate
+
+- The full A/A (about 12.5 h, about 17.9M tokens) was not started
+- Both pilot oracle runs recorded passed=false in about 40 s: the oracle (testcmd.sh bun install + bun test) outcome needs inspection before the full run
+- Cognate Workbench rounds scheduler (#229) is a separate repo and was not wired; decide() uses evaluate_comparison with arm-run lineage, not settle_comparison (which needs criterion_decision lineage)
+- Candidate arm commit does not exist yet; the candidate comparison needs the toolprune-applied branch
+- With no RealityTrace source configured on a SEA cell, observation verification is skipped (pre-#213 path) and SEA judges the caller-presented chain (cep_authority.rs); the RealityTrace-configured cell is the qualified path.
+- Open, not fixed here: H2 uid 997 also runs server-spawned workloads (a receipt signature or a separate workload uid needs an owner decision); M3 Horizon installer does not verify COGNATE_SEA_FORGE_SERVER_UID against id -u of the gateway account; M4 request-id namespace is global (claim is recorded before authorization); M5 audit-granted actors read stored settlement packets by design
+- H1 residual: a receipt is first-call only by owner-approved design; Cognate now waits 125 s instead of 5 s so a slow settlement is not cut off, but a crash after send still loses the receipt
+- Full workspace gates not run
+- Hosted-CI-only gates not run locally; the owner has since ruled on the open findings and another lane implements them
+- Real-kernel isolated-workload key/socket test (workload_key_isolation.rs) is #[ignore]d and needs /etc/subuid + newuidmap; NOT_RUN until executed with --ignored
+
+**Next:** Hosted CI and CodeRabbit on the #117 receipt-proof PR; Lane B calls prove_settlement.
+
+**Evidence:**
+
+- crates/sea-forge-cli/src/commands/receipt_relay.rs
+- crates/sea-forge-server/src/identity.rs
+- crates/sea-forge-server/tests/current_uid_probe.rs
+- .agents/reports/117-hardening-review.md

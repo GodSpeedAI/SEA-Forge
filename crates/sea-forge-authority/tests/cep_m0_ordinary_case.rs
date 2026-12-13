@@ -303,3 +303,68 @@ fn a_case_with_no_evidence_at_all_is_refused_not_settled() {
     });
     assert!(receipt(&c, "op-m0").is_err());
 }
+
+/// #117 D1: the settlement receipt is vouched for by the same ledger proof a decision carries. The proof
+/// verifies (checkpoint signature, inclusion under the signed root) and binds the receipt to its entry.
+#[test]
+fn a_settlement_receipt_is_proven_and_bound_to_its_committed_entry() {
+    use sea_forge_ledger::signing::{verify_signature, SigningKey};
+    let c = cell();
+    let p = packet(
+        &c.world,
+        "op-proof",
+        "env-evidence_packet-proof",
+        vec![item("ev-1", "supports", "high")],
+    );
+    case(&c, "op-proof", &p);
+    let r = receipt(&c, "op-proof").unwrap();
+    let key = SigningKey::from_bytes(&[5u8; 32]);
+    let proof = with(&c, &full_policy(), criteria(), |s| {
+        s.prove_settlement(&r, &key, "k-117").unwrap()
+    });
+    // The entry is the settlement's own committed entry and binds the receipt.
+    assert_eq!(proof.entry.entry_ulid, r.ledger_entry);
+    assert_eq!(proof.entry.payload_hash, r.payload_hash);
+    assert_eq!(proof.entry.ledger_id, r.ledger_id);
+    assert_eq!(proof.entry.payload["envelope_id"], json!(r.envelope_id));
+    // Checkpoint signature verifies under the ledger key, and the inclusion proof reaches the signed root.
+    let mut preimage = serde_json::to_value(&proof.checkpoint).unwrap();
+    preimage.as_object_mut().unwrap().remove("signature");
+    preimage.as_object_mut().unwrap().remove("checkpoint_hash");
+    let bytes = sea_forge_core::canonical::canonical_json(&preimage).unwrap();
+    verify_signature(&key.verifying_key(), &bytes, &proof.checkpoint.signature).unwrap();
+    assert_eq!(
+        sea_forge_ledger::types::stream_root(&proof.mmr).unwrap(),
+        proof.checkpoint.mmr_root
+    );
+    assert!(proof.mmr.peaks.iter().any(|peak| {
+        sea_forge_ledger::types::verify_proof(&proof.entry.entry_hash, peak, &proof.inclusion)
+    }));
+}
+
+#[test]
+fn a_tampered_receipt_field_no_longer_binds_to_the_proven_entry() {
+    use sea_forge_ledger::signing::SigningKey;
+    let c = cell();
+    let p = packet(
+        &c.world,
+        "op-tamper",
+        "env-evidence_packet-tamper",
+        vec![item("ev-1", "supports", "high")],
+    );
+    case(&c, "op-tamper", &p);
+    let honest = receipt(&c, "op-tamper").unwrap();
+    let key = SigningKey::from_bytes(&[5u8; 32]);
+    with(&c, &full_policy(), criteria(), |s| {
+        let mut payload = honest.clone();
+        payload.payload_hash = format!("sha256:{}", "0".repeat(64));
+        assert!(s.prove_settlement(&payload, &key, "k-117").is_err());
+        let mut envelope = honest.clone();
+        envelope.envelope_id = "env-settlement_packet-op-tamper-000000000000".into();
+        assert!(s.prove_settlement(&envelope, &key, "k-117").is_err());
+        let mut entry = honest.clone();
+        entry.ledger_entry = "01NOSUCHENTRY".into();
+        assert!(s.prove_settlement(&entry, &key, "k-117").is_err());
+        assert!(s.prove_settlement(&honest, &key, "k-117").is_ok());
+    });
+}

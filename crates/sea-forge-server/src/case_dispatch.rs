@@ -886,6 +886,8 @@ pub(crate) fn execute_sandbox(
             serde_json::json!({"workspace": workspace.display().to_string()}),
         )?;
         let grant = engine.grant(&decision, &decision_ref, &action, None)?;
+        // #117 D2: with a ledger signing key configured, no workload runs as the server uid.
+        crate::workload_uid_guard::require_distinct_uid(config, grant.sandbox_class())?;
         if matches!(
             operation,
             sea_forge_core::types::Operation::WriteFile { .. }
