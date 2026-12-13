@@ -125,7 +125,7 @@ impl HorizonBootstrapFile {
 ///   attempt (`""` when none has been recorded). Doctor NEVER reports this
 ///   value (presence only); it is operator-supplied free text.
 /// - The counter file is written `0600` and atomically (same-directory tmp
-///   file, then link/rename), serialized by the per-file directory lock.
+///   file, then link/rename), serialized by the per-file OS file lock.
 /// - The journal is append-only JSONL whose entries carry at least `id`,
 ///   `recorded_at` and `kind` (Workbench-owned). Doctor reads it as
 ///   metadata only: presence and a streaming line count, never its

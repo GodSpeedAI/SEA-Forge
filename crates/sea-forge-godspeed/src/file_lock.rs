@@ -1,23 +1,29 @@
-//! Per-file directory lock shared by the godspeed file writers
+//! Per-file lock shared by the godspeed file writers
 //! (`pair --bootstrap`, `safe-mode`).
 //!
-//! Directory-create is the atomic primitive (no new dependency); a lock
-//! dir older than 30s is stolen as crashed-holder residue. Removal is
-//! always NON-recursive: lock dirs this code creates are empty, so a
-//! non-empty or non-directory `.lock` entry is foreign data and the
-//! acquire fails closed with its contents preserved. The guard removes
-//! the directory on drop. Waiters poll until a bounded 5s deadline.
+//! The lock is an OS advisory lock on the `<target>.lock` FILE via std
+//! `File::try_lock` (the `sea-forge-ledger` `with_exclusive_lock`
+//! precedent; no new dependency). The kernel owns contention: a crashed
+//! holder's lock is released by the kernel when its handle closes at
+//! process death, so there is no stale-lock stealing and no pathname
+//! deletion anywhere — acquisition never removes (or can be tricked into
+//! removing) another holder's lock, and `Drop` only unlocks its own
+//! handle. The empty `.lock` file itself is left in place. Waiters poll
+//! `try_lock` until a bounded 5s deadline, then fail with `Contended`.
+//! A foreign DIRECTORY at the lock path makes the open fail, which is a
+//! typed `Io` refusal with the directory's contents preserved — fail
+//! closed, the same guarantee the previous directory protocol gave.
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Why acquiring a [`DirLock`] failed. Callers map these onto their own
+/// Why acquiring a [`FileLock`] failed. Callers map these onto their own
 /// typed errors; no variant ever carries file contents.
 #[derive(Debug)]
 pub(crate) enum FileLockError {
-    /// The lock path could not be created/polled/removed (io error).
+    /// The lock path could not be created/opened/polled (io error).
     Io { path: PathBuf, error: io::Error },
     /// The lock target path itself is unusable (e.g. no parent).
     Internal(String),
@@ -37,17 +43,14 @@ impl fmt::Display for FileLockError {
     }
 }
 
-/// A held per-file lock: `<target>.lock` directory, removed on drop.
-pub(crate) struct DirLock {
-    dir: PathBuf,
+/// A held per-file lock: an OS lock on the `<target>.lock` file, held via
+/// this handle and released on drop (unlock, then close).
+pub(crate) struct FileLock {
+    file: fs::File,
 }
 
-impl DirLock {
-    pub(crate) fn acquire(path: &Path) -> Result<DirLock, FileLockError> {
-        let io_error = |error: io::Error| FileLockError::Io {
-            path: path.to_path_buf(),
-            error,
-        };
+impl FileLock {
+    pub(crate) fn acquire(path: &Path) -> Result<FileLock, FileLockError> {
         let parent = path.parent().ok_or_else(|| {
             FileLockError::Internal(format!(
                 "file path {} has no parent directory",
@@ -62,31 +65,22 @@ impl DirLock {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "file".to_owned());
-        let dir = path.with_file_name(format!("{file_name}.lock"));
+        let lock_path = path.with_file_name(format!("{file_name}.lock"));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|error| FileLockError::Io {
+                path: lock_path.clone(),
+                error,
+            })?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            match fs::create_dir(&dir) {
-                Ok(()) => return Ok(DirLock { dir }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    // Steal a stale lock (holder crashed mid-write), else wait bounded.
-                    // Removal is NON-recursive and errors propagate: lock dirs this code
-                    // creates are empty, so a non-empty/non-directory entry is foreign
-                    // data we must never delete — fail closed instead.
-                    let stale = fs::metadata(&dir).ok().is_some_and(|m| {
-                        m.is_dir()
-                            && m.modified().ok().is_some_and(|modified| {
-                                modified
-                                    .elapsed()
-                                    .is_ok_and(|age| age > std::time::Duration::from_secs(30))
-                            })
-                    });
-                    if stale {
-                        fs::remove_dir(&dir).map_err(|error| FileLockError::Io {
-                            path: dir.clone(),
-                            error,
-                        })?;
-                        continue;
-                    }
+            match file.try_lock() {
+                Ok(()) => return Ok(FileLock { file }),
+                Err(fs::TryLockError::WouldBlock) => {
                     if std::time::Instant::now() >= deadline {
                         return Err(FileLockError::Contended {
                             path: path.to_path_buf(),
@@ -94,15 +88,21 @@ impl DirLock {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
-                Err(error) => return Err(io_error(error)),
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(FileLockError::Io {
+                        path: lock_path,
+                        error,
+                    });
+                }
             }
         }
     }
 }
 
-impl Drop for DirLock {
+impl Drop for FileLock {
     fn drop(&mut self) {
-        // Non-recursive: our lock dirs are empty; never delete foreign contents.
-        let _ = fs::remove_dir(&self.dir);
+        // Unlock only this handle; never unlink the lock pathname (a
+        // successor may already hold the same path via its own handle).
+        let _ = self.file.unlock();
     }
 }

@@ -290,27 +290,23 @@ fn concurrent_invocations_serialize_without_lost_increment() {
         2,
         "serialized increments are both counted"
     );
+    // File locking leaves the (empty) `.lock` file in place and releases
+    // the kernel lock on drop: a later invocation proceeds at once.
     assert!(
-        !dir.path().join("safe-mode-counter.json.lock").exists(),
-        "lock directory is released"
+        dir.path().join("safe-mode-counter.json.lock").is_file(),
+        "lock file remains after release"
     );
+    let third = safe_mode(dir.path(), &[], &[]);
+    assert_eq!(third.status.code(), Some(0), "{}", stderr_of(&third));
+    assert_eq!(read_counter(dir.path())["count"], 3);
 }
 
 #[test]
-fn nonempty_stale_lock_directory_is_refused_and_preserved() {
+fn foreign_directory_at_lock_path_is_refused_and_preserved() {
     let dir = TempDir::new().expect("temp cell");
     let lock_dir = dir.path().join("safe-mode-counter.json.lock");
-    fs::create_dir(&lock_dir).expect("create lock dir");
+    fs::create_dir(&lock_dir).expect("create foreign lock dir");
     fs::write(lock_dir.join("sentinel.txt"), "not ours").expect("write sentinel");
-    // Backdate the lock dir beyond the 30s stale threshold.
-    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
-    let lock_handle = fs::OpenOptions::new()
-        .read(true)
-        .open(&lock_dir)
-        .expect("open lock dir");
-    lock_handle
-        .set_times(fs::FileTimes::new().set_modified(stale))
-        .expect("backdate lock dir");
 
     let output = safe_mode(dir.path(), &[], &[]);
 
@@ -318,10 +314,57 @@ fn nonempty_stale_lock_directory_is_refused_and_preserved() {
     assert_eq!(
         fs::read_to_string(lock_dir.join("sentinel.txt")).expect("sentinel preserved"),
         "not ours",
-        "foreign lock contents are never recursively deleted"
+        "foreign lock contents are never deleted"
     );
     assert!(
         !counter_path(dir.path()).exists(),
-        "no attempt recorded while the lock is foreign"
+        "no attempt recorded while the lock path is a foreign directory"
     );
+}
+
+#[test]
+fn held_lock_times_out_bounded_and_preserves_counter() {
+    let dir = TempDir::new().expect("temp cell");
+    let first = safe_mode(dir.path(), &[], &[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr_of(&first));
+    let original = fs::read(counter_path(dir.path())).expect("read counter");
+
+    // Hold the per-counter file lock the way a live writer would.
+    let lock_path = dir.path().join("safe-mode-counter.json.lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .expect("open lock file");
+    lock_file.lock().expect("take lock file lock");
+
+    let started = std::time::Instant::now();
+    let output = safe_mode(dir.path(), &[], &[]);
+    let elapsed = started.elapsed();
+    drop(lock_file);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr_of(&output));
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "contention is bounded by the lock deadline, not a hang: {elapsed:?}"
+    );
+    assert!(stdout_of(&output).is_empty(), "nothing recorded on timeout");
+    assert!(
+        stderr_of(&output).contains("safe-mode-counter.json"),
+        "error names the counter: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read(counter_path(dir.path())).expect("re-read counter"),
+        original,
+        "counter is byte-identical after a refused attempt"
+    );
+    assert!(lock_path.is_file(), "lock file is preserved");
+
+    // Once the holder releases, the next attempt records normally.
+    let after = safe_mode(dir.path(), &[], &[]);
+    assert_eq!(after.status.code(), Some(0), "{}", stderr_of(&after));
+    assert_eq!(read_counter(dir.path())["count"], 2);
 }

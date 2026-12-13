@@ -6,8 +6,8 @@
 //! (see `config::SafeModeCounter` for the verbatim contract): `godspeed`
 //! writes it under the SEA Cell root (`--root`, else `SEA_FORGE_ROOT`,
 //! else `./.sea-forge`), the Workbench writes its own under its home.
-//! Recording is serialized by the same per-file directory lock as
-//! `pair --bootstrap` (`file_lock::DirLock`), written `0600` and
+//! Recording is serialized by the same per-file OS file lock as
+//! `pair --bootstrap` (`file_lock::FileLock`), written `0600` and
 //! atomically (same-directory tmp file, then link for a fresh counter or
 //! rename over the predecessor it read under the lock). A malformed
 //! existing counter is refused untouched for manual inspection, never
@@ -22,7 +22,7 @@
 
 use crate::config::{SafeModeCounter, WORKBENCH_HOME_ENV};
 use crate::doctor::{absolutize, non_empty_env, resolve_root};
-use crate::file_lock::{DirLock, FileLockError};
+use crate::file_lock::{FileLock, FileLockError};
 use serde::Serialize;
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -131,7 +131,7 @@ pub fn run_safe_mode(options: SafeModeOptions) -> Result<SafeModeOutcome, SafeMo
 
     // Serialize read-increment-write per file: a second process waits, then
     // re-reads under the lock, so no increment is lost (the pair pattern).
-    let _lock = DirLock::acquire(&path).map_err(map_lock_error)?;
+    let _lock = FileLock::acquire(&path).map_err(map_lock_error)?;
     let (base_count, previous_failure, existed) = match inspect_counter(&path) {
         CounterInspection::Missing => (0, String::new(), false),
         CounterInspection::Present(record) => (record.count, record.last_failure, true),
@@ -460,15 +460,15 @@ fn commit_tmp(tmp: &Path, path: &Path, existed: bool) -> Result<(), SafeModeErro
     };
 
     if existed {
-        // Atomic replace on Unix. Where rename refuses an existing target
-        // (non-Unix), the predecessor was already read and validated under
-        // the lock this invocation holds, so removing it before the rename
-        // cannot destroy another writer's record.
+        // Atomic replace by rename over the predecessor read and
+        // validated under the lock this invocation holds. On ANY rename
+        // error, return that error and keep the predecessor intact —
+        // never a remove-then-rename fallback, which would delete the
+        // existing counter and restart the count at 1 if the second
+        // rename then failed (#147 PR #245 review).
         return remove_tmp(match fs::rename(tmp, path) {
             Ok(()) => Ok(()),
-            Err(_) => fs::remove_file(path)
-                .and_then(|()| fs::rename(tmp, path))
-                .map_err(io_error),
+            Err(error) => Err(io_error(error)),
         });
     }
 
@@ -480,5 +480,51 @@ fn commit_tmp(tmp: &Path, path: &Path, existed: bool) -> Result<(), SafeModeErro
             }))
         }
         Err(error) => remove_tmp(Err(io_error(error))),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    /// A failed rename must preserve the predecessor byte-for-byte, never
+    /// delete-then-retry: a cross-device rename fails deterministically
+    /// while unlinking the predecessor would succeed (the loss the old
+    /// fallback caused). Skipped where the probe dir shares a filesystem
+    /// with the tempdir.
+    #[test]
+    fn failed_rename_preserves_existing_counter() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join(SafeModeCounter::FILE_NAME);
+        fs::write(&target, "predecessor\n").expect("write predecessor");
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir()
+            || fs::metadata(shm).expect("stat /dev/shm").dev()
+                == fs::metadata(dir.path()).expect("stat tempdir").dev()
+        {
+            return;
+        }
+        let tmp = shm.join(format!("safe-mode-counter-test-{}.tmp", std::process::id()));
+        fs::write(&tmp, "candidate\n").expect("write cross-device candidate");
+
+        let result = commit_tmp(&tmp, &target, true);
+
+        assert!(result.is_err(), "cross-device rename fails");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read predecessor"),
+            "predecessor\n",
+            "predecessor preserved on rename failure"
+        );
+        assert!(!tmp.exists(), "candidate tmp cleaned up");
+
+        // Control: a same-directory commit still replaces atomically.
+        let tmp = dir.path().join("safe-mode-counter.json.tmp-control");
+        fs::write(&tmp, "candidate\n").expect("write candidate");
+        commit_tmp(&tmp, &target, true).expect("same-dir commit succeeds");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read replaced"),
+            "candidate\n"
+        );
     }
 }

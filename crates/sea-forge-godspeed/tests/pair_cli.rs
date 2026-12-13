@@ -527,21 +527,12 @@ fn concurrent_mints_produce_exactly_one_winner() {
 }
 
 #[test]
-fn nonempty_stale_lock_directory_is_refused_and_preserved() {
+fn foreign_directory_at_lock_path_is_refused_and_preserved() {
     let dir = TempDir::new().expect("temp cell");
     write_horizon_yaml(dir.path(), ORIGIN, RP_ID);
     let lock_dir = dir.path().join("horizon-bootstrap.json.lock");
-    fs::create_dir(&lock_dir).expect("create lock dir");
+    fs::create_dir(&lock_dir).expect("create foreign lock dir");
     fs::write(lock_dir.join("sentinel.txt"), "not ours").expect("write sentinel");
-    // Backdate the lock dir beyond the 30s stale threshold.
-    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
-    let lock_handle = fs::OpenOptions::new()
-        .read(true)
-        .open(&lock_dir)
-        .expect("open lock dir");
-    lock_handle
-        .set_times(fs::FileTimes::new().set_modified(stale))
-        .expect("backdate lock dir");
 
     let output = pair_bootstrap(dir.path(), &[]);
 
@@ -549,10 +540,49 @@ fn nonempty_stale_lock_directory_is_refused_and_preserved() {
     assert_eq!(
         fs::read_to_string(lock_dir.join("sentinel.txt")).expect("sentinel preserved"),
         "not ours",
-        "foreign lock contents are never recursively deleted"
+        "foreign lock contents are never deleted"
     );
     assert!(
         !bootstrap_path(dir.path()).exists(),
         "no bootstrap file is minted"
     );
+}
+
+#[test]
+fn held_lock_times_out_bounded_without_minting() {
+    let dir = TempDir::new().expect("temp cell");
+    write_horizon_yaml(dir.path(), ORIGIN, RP_ID);
+
+    // Hold the per-bootstrap-file lock the way a live writer would.
+    let lock_path = dir.path().join("horizon-bootstrap.json.lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .expect("open lock file");
+    lock_file.lock().expect("take lock file lock");
+
+    let started = std::time::Instant::now();
+    let output = pair_bootstrap(dir.path(), &[]);
+    let elapsed = started.elapsed();
+    drop(lock_file);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr_of(&output));
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "contention is bounded by the lock deadline, not a hang: {elapsed:?}"
+    );
+    assert!(stdout_of(&output).is_empty(), "no token printed on timeout");
+    assert!(
+        !bootstrap_path(dir.path()).exists(),
+        "no bootstrap file is minted while locked"
+    );
+    assert!(lock_path.is_file(), "lock file is preserved");
+
+    // Once released, minting proceeds normally.
+    let after = pair_bootstrap(dir.path(), &[]);
+    assert_eq!(after.status.code(), Some(0), "{}", stderr_of(&after));
+    assert!(bootstrap_path(dir.path()).exists());
 }
