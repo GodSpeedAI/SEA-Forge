@@ -62,7 +62,7 @@ fn summary<'a>(report: &'a Value, id: &str) -> &'a str {
         .unwrap_or_else(|| panic!("check {id} has no string summary"))
 }
 
-const ALL_CHECKS: [&str; 8] = [
+const ALL_CHECKS: [&str; 9] = [
     "cell-config",
     "authority-profile",
     "authority-socket",
@@ -71,6 +71,7 @@ const ALL_CHECKS: [&str; 8] = [
     "cognate-sdks",
     "tailscale-origin",
     "provider-keys",
+    "outer-safe-mode",
 ];
 
 fn write_server_yaml(root: &Path, body: &str) {
@@ -115,6 +116,20 @@ fn write_sdk(root: &Path, declared: &str, installed: Option<&str>) {
     }
 }
 
+fn write_safe_mode_counter(root: &Path, count: u64, last_attempt_at: &str, last_failure: &str) {
+    fs::write(
+        root.join("safe-mode-counter.json"),
+        format!(
+            "{{\n  \"count\": {count},\n  \"last_attempt_at\": \"{last_attempt_at}\",\n  \"last_failure\": \"{last_failure}\"\n}}\n"
+        ),
+    )
+    .expect("write safe-mode counter");
+}
+
+fn write_safe_mode_journal(root: &Path, body: &str) {
+    fs::write(root.join("safe-mode-audit.jsonl"), body).expect("write safe-mode journal");
+}
+
 fn write_horizon_yaml(root: &Path, origin: &str, rp_id: &str) {
     fs::write(
         root.join("horizon.yaml"),
@@ -141,6 +156,11 @@ fn healthy_fixture() -> (TempDir, UnixListener) {
     write_sqlite_store(root);
     write_sdk(root, "0.11.0", Some("0.11.0"));
     write_horizon_yaml(root, "https://cell.tailnet.ts.net", "cell.tailnet.ts.net");
+    write_safe_mode_counter(root, 1, "2026-12-12T00:00:00Z", "");
+    write_safe_mode_journal(
+        root,
+        "{\"id\":\"a1\",\"recorded_at\":\"2026-12-12T00:00:00Z\",\"kind\":\"boot-attempt-failed\"}\n",
+    );
     (dir, listener)
 }
 
@@ -436,4 +456,196 @@ fn human_output_names_each_check_and_the_overall_state() {
 
     let path: PathBuf = dir.path().to_path_buf();
     assert!(text.contains(&path.display().to_string()));
+}
+
+#[test]
+fn missing_outer_safe_mode_counter_is_degraded() {
+    let dir = tempfile::tempdir().expect("temp cell");
+
+    let report = report(&doctor(dir.path(), true, &[]));
+
+    assert_eq!(status(&report, "outer-safe-mode"), "degraded");
+    assert!(
+        summary(&report, "outer-safe-mode").contains("missing"),
+        "summary names the missing counter: {}",
+        summary(&report, "outer-safe-mode")
+    );
+    let details = &check(&report, "outer-safe-mode")["details"];
+    let counter = dir.path().join("safe-mode-counter.json");
+    assert_eq!(details["counter_path"], counter.display().to_string());
+    assert_eq!(details["counter_present"], false);
+    assert_eq!(details["counter_status"], "missing");
+    assert_eq!(details["count"], Value::Null);
+    assert_eq!(details["journal_present"], false);
+    assert_eq!(details["journal_lines"], Value::Null);
+    assert_eq!(details["workbench_home"], Value::Null);
+}
+
+#[test]
+fn corrupted_outer_safe_mode_counter_is_broken_without_echoing_contents() {
+    let dir = tempfile::tempdir().expect("temp cell");
+    let path = dir.path().join("safe-mode-counter.json");
+    fs::write(&path, format!("not json: {PROVIDER_SECRET}\n")).expect("write corrupted counter");
+
+    let output = doctor(dir.path(), true, &[]);
+
+    let report = report(&output);
+    assert_eq!(status(&report, "outer-safe-mode"), "broken");
+    assert!(
+        summary(&report, "outer-safe-mode").contains(&path.display().to_string()),
+        "summary names the broken path: {}",
+        summary(&report, "outer-safe-mode")
+    );
+    assert_eq!(
+        check(&report, "outer-safe-mode")["details"]["counter_status"],
+        "malformed"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stdout.contains(PROVIDER_SECRET),
+        "counter contents leaked to stdout"
+    );
+    assert!(
+        !stderr.contains(PROVIDER_SECRET),
+        "counter contents leaked to stderr"
+    );
+}
+
+#[test]
+fn outer_safe_mode_counter_directory_is_broken() {
+    let dir = tempfile::tempdir().expect("temp cell");
+    fs::create_dir_all(dir.path().join("safe-mode-counter.json")).expect("create counter dir");
+
+    let report = report(&doctor(dir.path(), true, &[]));
+
+    assert_eq!(status(&report, "outer-safe-mode"), "broken");
+    assert!(
+        summary(&report, "outer-safe-mode").contains("regular file"),
+        "{}",
+        summary(&report, "outer-safe-mode")
+    );
+}
+
+#[test]
+fn outer_safe_mode_reports_metadata_and_journal_line_count_without_contents() {
+    let dir = tempfile::tempdir().expect("temp cell");
+    write_safe_mode_counter(dir.path(), 3, "2026-12-12T01:02:03Z", PROVIDER_SECRET);
+    write_safe_mode_journal(
+        dir.path(),
+        &format!(
+            "{{\"id\":\"a\",\"recorded_at\":\"2026-12-12T00:00:00Z\",\"kind\":\"x\",\"note\":\"{PROVIDER_SECRET}\"}}\n\
+             {{\"id\":\"b\",\"recorded_at\":\"2026-12-12T00:01:00Z\",\"kind\":\"y\"}}\n\
+             {{\"id\":\"c\",\"recorded_at\":\"2026-12-12T00:02:00Z\",\"kind\":\"z\"}}"
+        ),
+    );
+
+    let output = doctor(dir.path(), true, &[]);
+
+    let report = report(&output);
+    assert_eq!(status(&report, "outer-safe-mode"), "ok");
+    let details = &check(&report, "outer-safe-mode")["details"];
+    assert_eq!(details["counter_present"], true);
+    assert_eq!(details["counter_status"], "ok");
+    assert_eq!(details["count"], 3);
+    assert_eq!(details["last_attempt_at"], "2026-12-12T01:02:03Z");
+    assert_eq!(
+        details["last_failure_present"], true,
+        "only presence of last_failure is reported, never its value"
+    );
+    assert_eq!(details["journal_present"], true);
+    assert_eq!(
+        details["journal_lines"], 3,
+        "final line without a trailing newline still counts"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stdout.contains(PROVIDER_SECRET),
+        "journal/last_failure secret leaked to stdout"
+    );
+    assert!(
+        !stderr.contains(PROVIDER_SECRET),
+        "journal/last_failure secret leaked to stderr"
+    );
+
+    // The human rendering carries the same metadata-only facts.
+    let human = doctor(dir.path(), false, &[]);
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("outer-safe-mode"), "human output: {text}");
+    assert!(
+        !text.contains(PROVIDER_SECRET),
+        "journal/last_failure secret leaked to human output"
+    );
+}
+
+#[test]
+fn workbench_home_env_reports_workbench_metadata() {
+    let cell = tempfile::tempdir().expect("temp cell");
+    let home = tempfile::tempdir().expect("temp workbench home");
+    write_safe_mode_counter(home.path(), 7, "2026-12-12T02:00:00Z", "wb failure");
+    write_safe_mode_journal(
+        home.path(),
+        &format!(
+            "{{\"id\":\"a\",\"recorded_at\":\"2026-12-12T00:00:00Z\",\"kind\":\"x\",\"note\":\"{PROVIDER_SECRET}\"}}\n\
+             {{\"id\":\"b\",\"recorded_at\":\"2026-12-12T00:01:00Z\",\"kind\":\"y\"}}\n"
+        ),
+    );
+
+    let output = doctor(
+        cell.path(),
+        true,
+        &[("COGNATE_WORKBENCH_HOME", &home.path().display().to_string())],
+    );
+
+    let report = report(&output);
+    assert_eq!(
+        status(&report, "outer-safe-mode"),
+        "ok",
+        "a valid counter in either location is ok when nothing is malformed: {report}"
+    );
+    let details = &check(&report, "outer-safe-mode")["details"];
+    assert_eq!(details["workbench_home"], home.path().display().to_string());
+    assert_eq!(
+        details["counter_present"], false,
+        "cell counter still missing"
+    );
+    let locations = details["locations"]
+        .as_array()
+        .expect("locations is an array");
+    assert_eq!(locations.len(), 2);
+    let wb = &locations[1];
+    assert_eq!(wb["source"], "workbench");
+    assert_eq!(wb["counter_present"], true);
+    assert_eq!(wb["count"], 7);
+    assert_eq!(wb["last_attempt_at"], "2026-12-12T02:00:00Z");
+    assert_eq!(wb["journal_present"], true);
+    assert_eq!(wb["journal_lines"], 2);
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains(PROVIDER_SECRET),
+        "workbench journal contents leaked to stdout"
+    );
+}
+
+#[test]
+fn malformed_workbench_counter_is_broken_even_when_cell_counter_is_ok() {
+    let cell = tempfile::tempdir().expect("temp cell");
+    let home = tempfile::tempdir().expect("temp workbench home");
+    write_safe_mode_counter(cell.path(), 2, "2026-12-12T00:00:00Z", "");
+    let wb_counter = home.path().join("safe-mode-counter.json");
+    fs::write(&wb_counter, "garbage\n").expect("write malformed workbench counter");
+
+    let output = doctor(
+        cell.path(),
+        true,
+        &[("COGNATE_WORKBENCH_HOME", &home.path().display().to_string())],
+    );
+
+    let report = report(&output);
+    assert_eq!(status(&report, "outer-safe-mode"), "broken");
+    assert!(
+        summary(&report, "outer-safe-mode").contains(&wb_counter.display().to_string()),
+        "summary names the malformed workbench path: {}",
+        summary(&report, "outer-safe-mode")
+    );
 }

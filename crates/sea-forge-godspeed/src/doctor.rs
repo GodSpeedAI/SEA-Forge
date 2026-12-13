@@ -9,6 +9,10 @@
 use crate::config::{self, ConfigError, Loaded, ServerFile};
 use crate::platform::{self, SocketState};
 use crate::report::{Check, Report, Status};
+use crate::safe_mode::{
+    counter_path_in, inspect_counter, inspect_journal, journal_path_in, workbench_home_dir,
+    CounterInspection,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -40,6 +44,7 @@ pub fn run_doctor(options: DoctorOptions) -> Report {
         cognate_sdk_check(&root),
         tailscale_check(&root),
         provider_keys_check(&server),
+        outer_safe_mode_check(&root),
     ];
     Report::new(root.display().to_string(), checks)
 }
@@ -987,6 +992,186 @@ fn provider_keys_check(server: &Loaded<ServerFile>) -> Check {
             "credentials": credentials,
             "missing": missing,
             "present_count": distinct.len(),
+        }),
+    )
+}
+
+/// Metadata inspected for one outer safe-mode root (Cell root or
+/// Workbench home). Carries counter fields and the journal line count
+/// only — never a `last_failure` value, never journal entries.
+struct SafeModeLocationFacts {
+    source: &'static str,
+    root: PathBuf,
+    counter_path: PathBuf,
+    journal_path: PathBuf,
+    counter_status: &'static str,
+    count: Option<u64>,
+    last_attempt_at: Option<String>,
+    last_failure_present: bool,
+    counter_problem: Option<String>,
+    journal_present: bool,
+    journal_lines: Option<u64>,
+    journal_problem: Option<String>,
+}
+
+impl SafeModeLocationFacts {
+    fn inspect(source: &'static str, root: &Path) -> Self {
+        let counter_path = counter_path_in(root);
+        let journal_path = journal_path_in(root);
+        let (counter_status, count, last_attempt_at, last_failure_present, counter_problem) =
+            match inspect_counter(&counter_path) {
+                CounterInspection::Missing => ("missing", None, None, false, None),
+                CounterInspection::Present(record) => (
+                    "ok",
+                    Some(record.count),
+                    Some(record.last_attempt_at),
+                    !record.last_failure.is_empty(),
+                    None,
+                ),
+                CounterInspection::Malformed { reason } => {
+                    ("malformed", None, None, false, Some(reason.to_owned()))
+                }
+                CounterInspection::Io(error) => (
+                    "malformed",
+                    None,
+                    None,
+                    false,
+                    Some(format!("cannot be read: {error}")),
+                ),
+            };
+        let journal = inspect_journal(&journal_path);
+        Self {
+            source,
+            root: root.to_path_buf(),
+            counter_path,
+            journal_path,
+            counter_status,
+            count,
+            last_attempt_at,
+            last_failure_present,
+            counter_problem,
+            journal_present: journal.present,
+            journal_lines: journal.lines,
+            journal_problem: journal.problem.map(str::to_owned),
+        }
+    }
+
+    /// The first malformation at this location as `(path, reason)`,
+    /// counter before journal.
+    fn problem(&self) -> Option<(PathBuf, String)> {
+        if let Some(reason) = &self.counter_problem {
+            return Some((self.counter_path.clone(), reason.clone()));
+        }
+        self.journal_problem
+            .as_ref()
+            .map(|reason| (self.journal_path.clone(), reason.clone()))
+    }
+
+    fn has_valid_counter(&self) -> bool {
+        matches!(self.counter_status, "ok")
+    }
+
+    fn details(&self) -> Value {
+        json!({
+            "source": self.source,
+            "root": self.root.display().to_string(),
+            "counter_path": self.counter_path.display().to_string(),
+            "counter_present": self.counter_status != "missing",
+            "counter_status": self.counter_status,
+            "count": self.count,
+            "last_attempt_at": self.last_attempt_at,
+            "last_failure_present": self.last_failure_present,
+            "counter_problem": self.counter_problem,
+            "journal_path": self.journal_path.display().to_string(),
+            "journal_present": self.journal_present,
+            "journal_lines": self.journal_lines,
+            "journal_problem": self.journal_problem,
+        })
+    }
+}
+
+/// `outer-safe-mode` (#147 slice 4, R5/R9): both doctors are kept, and
+/// this check reads outer safe-mode metadata only — the counter's
+/// `count`/`last_attempt_at` (and `last_failure` presence, never its
+/// value) plus a streaming journal line count, never journal contents.
+/// The Cell root is always inspected; when `COGNATE_WORKBENCH_HOME`
+/// names a Workbench home, that home's counter/journal are reported too.
+///
+/// Statuses follow doctor's taxonomy: a present-but-malformed counter or
+/// journal is `broken` (path named); no valid counter anywhere is
+/// `degraded` (missing — the same treatment as an uninitialized store or
+/// an absent ingress binding); a valid counter in either location with
+/// nothing malformed is `ok`.
+fn outer_safe_mode_check(root: &Path) -> Check {
+    let workbench_home = workbench_home_dir().filter(|home| home != root);
+    let mut locations = vec![SafeModeLocationFacts::inspect("cell", root)];
+    if let Some(home) = &workbench_home {
+        locations.push(SafeModeLocationFacts::inspect("workbench", home));
+    }
+    let cell = &locations[0];
+
+    let broken = locations.iter().find_map(SafeModeLocationFacts::problem);
+    let valid = locations
+        .iter()
+        .find(|location| location.has_valid_counter());
+    let (status, summary) = if let Some((path, reason)) = &broken {
+        (
+            Status::Broken,
+            format!(
+                "outer safe-mode metadata is malformed at {}: {reason}",
+                path.display()
+            ),
+        )
+    } else if let Some(location) = valid {
+        let journal_suffix = match (location.journal_present, location.journal_lines) {
+            (true, Some(lines)) => format!(
+                "; audit journal {} has {lines} line(s)",
+                location.journal_path.display()
+            ),
+            (true, None) => String::new(),
+            (false, _) => format!("; no audit journal at {}", location.journal_path.display()),
+        };
+        (
+            Status::Ok,
+            format!(
+                "outer safe-mode counter at {} records {} attempt(s), last attempt {}{journal_suffix}",
+                location.counter_path.display(),
+                location.count.unwrap_or_default(),
+                location.last_attempt_at.as_deref().unwrap_or_default(),
+            ),
+        )
+    } else {
+        let missing: Vec<String> = locations
+            .iter()
+            .map(|location| location.counter_path.display().to_string())
+            .collect();
+        (
+            Status::Degraded,
+            format!(
+                "outer safe-mode counter missing at {}; no boot attempt recorded",
+                missing.join(", ")
+            ),
+        )
+    };
+
+    Check::new(
+        "outer-safe-mode",
+        status,
+        summary,
+        json!({
+            "counter_path": cell.counter_path.display().to_string(),
+            "counter_present": cell.counter_status != "missing",
+            "counter_status": cell.counter_status,
+            "count": cell.count,
+            "last_attempt_at": cell.last_attempt_at,
+            "last_failure_present": cell.last_failure_present,
+            "counter_problem": cell.counter_problem,
+            "journal_path": cell.journal_path.display().to_string(),
+            "journal_present": cell.journal_present,
+            "journal_lines": cell.journal_lines,
+            "journal_problem": cell.journal_problem,
+            "workbench_home": workbench_home.map(|home| home.display().to_string()),
+            "locations": locations.iter().map(SafeModeLocationFacts::details).collect::<Vec<_>>(),
         }),
     )
 }

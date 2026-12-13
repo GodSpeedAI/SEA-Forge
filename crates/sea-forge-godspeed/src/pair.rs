@@ -27,6 +27,7 @@ use crate::config::HorizonBootstrapFile;
 use crate::doctor::{
     absolutize, non_empty_env, raw_ingress_binding, resolve_root, validate_ingress_binding,
 };
+use crate::file_lock::{DirLock, FileLockError};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -153,7 +154,11 @@ pub fn run_pair_bootstrap(options: PairOptions) -> Result<PairOutcome, PairError
         .ok_or_else(|| PairError::Internal("bootstrap expiry overflowed".to_owned()))?;
     // Serialize expiry-check + commit per file: a second process waits, then re-reads
     // under the lock and sees the first mint's live record instead of replacing it.
-    let _lock = BootstrapLock::acquire(&path)?;
+    let _lock = DirLock::acquire(&path).map_err(|error| match error {
+        FileLockError::Io { path, error } => PairError::Io { path, error },
+        FileLockError::Internal(message) => PairError::Internal(message),
+        FileLockError::Contended { path } => PairError::BootstrapFileRace { path },
+    })?;
     let replace_expired = check_existing_bootstrap(&path, now)?;
 
     let mut token = [0_u8; BOOTSTRAP_TOKEN_BYTES];
@@ -381,80 +386,6 @@ fn create_tmp(tmp: &Path) -> Result<fs::File, PairError> {
             open_create_new(tmp).map_err(io_error)
         }
         Err(error) => Err(io_error(error)),
-    }
-}
-
-/// Per-file lock serializing the expiry check and the commit (#142 review): without it,
-/// two processes can both observe an expired record and the second rename would replace
-/// the first's live record, stranding its printed token. Directory-create is the atomic
-/// primitive (no new dependency); a lock dir older than 30s is stolen as crashed-holder
-/// residue. The guard removes the directory on drop.
-struct BootstrapLock {
-    dir: PathBuf,
-}
-
-impl BootstrapLock {
-    fn acquire(path: &Path) -> Result<BootstrapLock, PairError> {
-        let io_error = |error: io::Error| PairError::Io {
-            path: path.to_path_buf(),
-            error,
-        };
-        let parent = path.parent().ok_or_else(|| {
-            PairError::Internal(format!(
-                "bootstrap file path {} has no parent directory",
-                path.display()
-            ))
-        })?;
-        fs::create_dir_all(parent).map_err(|error| PairError::Io {
-            path: parent.to_path_buf(),
-            error,
-        })?;
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| HorizonBootstrapFile::FILE_NAME.to_owned());
-        let dir = path.with_file_name(format!("{file_name}.lock"));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match fs::create_dir(&dir) {
-                Ok(()) => return Ok(BootstrapLock { dir }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    // Steal a stale lock (holder crashed mid-mint), else wait bounded.
-                    // Removal is NON-recursive and errors propagate: lock dirs this code
-                    // creates are empty, so a non-empty/non-directory entry is foreign
-                    // data we must never delete — fail closed instead.
-                    let stale = fs::metadata(&dir).ok().is_some_and(|m| {
-                        m.is_dir()
-                            && m.modified().ok().is_some_and(|modified| {
-                                modified
-                                    .elapsed()
-                                    .is_ok_and(|age| age > std::time::Duration::from_secs(30))
-                            })
-                    });
-                    if stale {
-                        fs::remove_dir(&dir).map_err(|error| PairError::Io {
-                            path: dir.clone(),
-                            error,
-                        })?;
-                        continue;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(PairError::BootstrapFileRace {
-                            path: path.to_path_buf(),
-                        });
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(error) => return Err(io_error(error)),
-            }
-        }
-    }
-}
-
-impl Drop for BootstrapLock {
-    fn drop(&mut self) {
-        // Non-recursive: our lock dirs are empty; never delete foreign contents.
-        let _ = fs::remove_dir(&self.dir);
     }
 }
 

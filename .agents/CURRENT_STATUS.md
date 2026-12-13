@@ -1,14 +1,17 @@
 # Current status
 
-**Status revision:** 521
+**Status revision:** 522
 
-**Stage:** godspeed pair lock hardening (#141 PR #244): non-recursive stale-lock removal, fail-closed; clippy map_or
+**Stage:** godspeed safe-mode + outer-safe-mode doctor check (#147 slice 4): boot-attempt counter file seam
 
-**Summary:** Review fixes: stale-lock steal now uses non-recursive remove_dir only (lock dirs this code creates are empty) and propagates removal failure as a typed Io error — a non-empty or non-directory .lock entry older than 30s is refused fail-closed with its contents preserved, never recursively deleted; Drop cleanup likewise non-recursive. Deadline checked on every retry path (no unbounded loop). Clippy unnecessary_map_or in the stale check simplified (is_ok_and). Regression test: backdated non-empty lock dir with sentinel survives refused mint, no bootstrap file written.
+**Summary:** Implemented SEA-Forge#147 slice 4 (sea-rs half, R1/R5/R9): new `godspeed safe-mode [--root PATH] [--failure TEXT] [--json]` records one outer safe-mode boot attempt into <root>/safe-mode-counter.json (root via --root/SEA_FORGE_ROOT/./.sea-forge, create_dir_all, DirLock-serialized read-increment-write, 0600 atomic tmp+link/rename, count+1, last_attempt_at=now RFC3339, --failure sets last_failure else preserved; malformed existing counter refused untouched; typed errors exit 2, success exit 0 human lines or godspeed.safe-mode.v1 JSON; last_failure value never echoed). New doctor check outer-safe-mode reports metadata only for cell root and, when COGNATE_WORKBENCH_HOME is set, the Workbench home: ok = valid counter in either location with nothing malformed, degraded = no valid counter anywhere (missing), broken = present-but-malformed counter/journal (path named); journal counted by streaming lines, contents and last_failure value never read into output. Pair's BootstrapLock extracted unchanged to file_lock::DirLock and shared. No sea-forge-server change; no new dependencies.
 
 **Verified:**
 
-- Remote rb.sh job 20261212-184524-13e230 exit 0: clippy -D warnings clean + cargo test -p sea-forge-godspeed green (incl. nonempty_stale_lock_directory_is_refused_and_preserved).
+- TDD red first: remote rb.sh job 20261213-010324-ac22d9 exit 101 (doctor_cli 15 passed / 9 failed: outer-safe-mode check absent) before implementation.
+- Remote green: job 20261213-010557-9dda4e exit 0 - cargo test -p sea-forge-godspeed --locked: 50 passed, 0 failed (doctor_cli 24 incl. 6 new outer-safe-mode cases, pair_cli 17, safe_mode_cli 9 new); job 20261213-010615-f3cc92 exit 0 - cargo clippy -p sea-forge-godspeed --all-targets --locked -- -D warnings clean, and --check-current fresh=true on the submitted code tree (this status append is the pre-commit-hook-required companion change in the same commit, per the #141 precedent).
+- cargo fmt -p sea-forge-godspeed -- --check clean (local rustfmt only; no local compilation). graft build completed (14957 nodes); graft/ is a git-ignored local cache.
+- Contract for the WB lane (config.rs SafeModeCounter + safe_mode.rs module doc): counter safe-mode-counter.json schema {count:number, last_attempt_at:RFC3339 string, last_failure:string} 0600 atomic under lock; journal safe-mode-audit.jsonl entries carry id/recorded_at/kind (WB-owned); WB home env is exactly COGNATE_WORKBENCH_HOME; doctor reads metadata only (count, last_attempt_at, last_failure_present bool, journal line count) and never journal contents or the last_failure value.
 
 **Limits:**
 
@@ -41,10 +44,23 @@
 - Live tailnet leg NOT_RUN: no real tailscale serve origin or real passkey was exercised; pair_cli tests use tempdir Cells with env/horizon.yaml fixtures on the remote-build worker only.
 - Operator/tenant provenance: godspeed pair records --operator/--tenant (or GODSPEED_BOOTSTRAP_OPERATOR/GODSPEED_BOOTSTRAP_TENANT env) verbatim; Horizon must verify them against its configured desktopOperator/tenant mapping and refuse mismatches (R5) - that verification is Horizon-lane work, not done here.
 - Not run: full-workspace just ci / just proof gates; only the sea-forge-godspeed suite plus clippy ran remotely (job below). The 0600 bootstrap-file mode is Unix-only (pair_cli is cfg(unix)); non-Unix writes use default permissions.
+- Slice 4 is the sea-rs godspeed half only: the WB outer shell (its journal writer/replay, slice 2) and the offline gate (slice 3) are separate parallel lanes; the WB outer shell itself and the live legs are NOT_RUN in this lane. End-to-end outer safe mode is not claimed until they land together.
+- godspeed safe-mode records the counter only; it writes no audit-journal entry and performs no repair (R3 queue-only execution is WB-lane work).
+- Doctor outer-safe-mode missing counter is degraded, not ok, by design: doctor's taxonomy has no info tier and absent subsystems (store, ingress, provider keys) are degraded, so a Cell that never recorded an outer safe-mode attempt reports degraded until a valid counter exists in the cell root or COGNATE_WORKBENCH_HOME.
+- Counter reads tolerate unknown JSON fields (forward compatibility, the pair-file precedent); a rewrite by godspeed safe-mode emits exactly {count, last_attempt_at, last_failure}.
+- The 0600 counter mode is Unix-only (safe_mode_cli is cfg(unix)); non-Unix writes use default permissions.
+- Not run: full-workspace just ci / just proof gates and other-platform tests; only the sea-forge-godspeed suite plus clippy ran remotely (jobs below) with tempdir fixtures.
 
-**Next:** Coordinator: merge PR #244 when CI clear.
+**Next:** Coordinator: review ticket/147-godspeed-safemode (local commit, unpushed, no PR). WB slice 2 lane must match the config.rs SafeModeCounter contract verbatim (paths, schema, COGNATE_WORKBENCH_HOME).
 
 **Evidence:**
 
-- crates/sea-forge-godspeed/src/pair.rs (BootstrapLock non-recursive steal, error propagation)
-- crates/sea-forge-godspeed/tests/pair_cli.rs (stale-lock sentinel test)
+- crates/sea-forge-godspeed/src/safe_mode.rs (run_safe_mode, counter/journal inspection, rendering)
+- crates/sea-forge-godspeed/src/file_lock.rs (DirLock extracted from pair)
+- crates/sea-forge-godspeed/src/config.rs (SafeModeCounter contract, COGNATE_WORKBENCH_HOME)
+- crates/sea-forge-godspeed/src/doctor.rs (outer-safe-mode check)
+- crates/sea-forge-godspeed/src/main.rs (Command::SafeMode)
+- crates/sea-forge-godspeed/src/pair.rs (DirLock adoption)
+- crates/sea-forge-godspeed/tests/safe_mode_cli.rs
+- crates/sea-forge-godspeed/tests/doctor_cli.rs (outer-safe-mode cases)
+- remote-build jobs 20261213-010324-ac22d9 (red), 20261213-010557-9dda4e (green tests), 20261213-010615-f3cc92 (green clippy, fresh=true)
