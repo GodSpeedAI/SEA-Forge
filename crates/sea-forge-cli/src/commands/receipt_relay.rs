@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[cfg(target_os = "linux")]
 pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
@@ -46,7 +46,7 @@ pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
     let operation_id = object["operation_id"]
         .as_str()
         .expect("validated operation id");
-    let mut stream = UnixStream::connect(socket)
+    let stream = UnixStream::connect(socket)
         .map_err(|e| ForgeError::io("connect to sea-forge-server", e))?;
     let peer = rustix::net::sockopt::socket_peercred(&stream)
         .map_err(|e| ForgeError::io("read server peer identity", e.into()))?;
@@ -61,6 +61,47 @@ pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
     stream
         .set_write_timeout(Some(Duration::from_secs(120)))
         .map_err(|e| ForgeError::io("configure server timeout", e))?;
+    let line = canonical_request(object)?;
+    let output = exchange_over(stream, &line, operation_id)?;
+    std::io::stdout()
+        .lock()
+        .write_all(&output)
+        .map_err(|_| ambiguous())?;
+    Ok(())
+}
+
+/// The request line sent to the server, rebuilt from the validated fields only: nothing the caller
+/// added (extra top-level keys, extra `actor` fields) reaches the server.
+#[cfg(target_os = "linux")]
+fn canonical_request(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, ForgeError> {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| ForgeError::Input("invalid receipt request".into()))
+    };
+    let actor = &object["actor"];
+    let rebuilt = serde_json::json!({
+        "verb": "authority_settle_receipt",
+        "operation_id": text(&serde_json::Value::Object(object.clone()), "operation_id")?,
+        "request_id": text(&serde_json::Value::Object(object.clone()), "request_id")?,
+        "actor": {"actor_id": text(actor, "actor_id")?, "role": text(actor, "role")?},
+    });
+    Ok(format!("{}\n", serde_json::to_string(&rebuilt)?))
+}
+
+/// Send the one request over an already peer-verified stream and return the one allowlisted output line.
+#[cfg(target_os = "linux")]
+fn exchange_over(
+    mut stream: std::os::unix::net::UnixStream,
+    input: &str,
+    operation_id: &str,
+) -> Result<Vec<u8>, ForgeError> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    const LIMIT: u64 = 1024 * 1024;
     stream
         .write_all(input.as_bytes())
         .map_err(|_| ambiguous())?;
@@ -77,16 +118,14 @@ pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
     }
     let response_value: serde_json::Value =
         serde_json::from_str(&response).map_err(|_| ambiguous())?;
-    if !valid_projection(&response_value, operation_id) {
-        return Err(ambiguous());
-    }
-    let mut output = serde_json::to_vec(&response_value).map_err(|_| ambiguous())?;
+    let relayed = if valid_projection(&response_value, operation_id) {
+        response_value
+    } else {
+        refusal(&response_value).ok_or_else(ambiguous)?
+    };
+    let mut output = serde_json::to_vec(&relayed).map_err(|_| ambiguous())?;
     output.push(b'\n');
-    std::io::stdout()
-        .lock()
-        .write_all(&output)
-        .map_err(|_| ambiguous())?;
-    Ok(())
+    Ok(output)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -99,6 +138,31 @@ pub fn run(_socket: &Path, _server_uid: u32) -> Result<(), ForgeError> {
 #[cfg(target_os = "linux")]
 fn ambiguous() -> ForgeError {
     ForgeError::Input("receipt exchange failed; settlement outcome may be committed and must not be retried automatically".into())
+}
+
+/// A server refusal carries a stable class and a truthful `no_side_effect`. Only those (and the reason code)
+/// cross; the server's own sentence and any other field are dropped. Without a boolean `no_side_effect`
+/// the outcome stays ambiguous.
+#[cfg(target_os = "linux")]
+fn refusal(response: &serde_json::Value) -> Option<serde_json::Value> {
+    let object = response.as_object()?;
+    let code = |key: &str| {
+        object.get(key).and_then(|v| v.as_str()).filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        })
+    };
+    let class = code("error_class")?;
+    let reason = code("reason_code").unwrap_or(class);
+    let no_side_effect = object.get("no_side_effect")?.as_bool()?;
+    if object.contains_key("ok") || object.contains_key("receipt") {
+        return None;
+    }
+    Some(
+        serde_json::json!({"ok": false, "error_class": class, "reason_code": reason, "no_side_effect": no_side_effect}),
+    )
 }
 
 // Match the server's receipt-only projection, never relay extra payload fields.
@@ -131,7 +195,11 @@ fn valid_projection(response: &serde_json::Value, operation_id: &str) -> bool {
     if receipt.get("authority_profile").and_then(Value::as_str) == Some("rootless_dev") {
         return false;
     }
-    if receipt.len() != KEYS.len() || !KEYS.iter().all(|key| receipt.contains_key(*key)) {
+    // An improvement settlement adds exactly one key, the residue digest.
+    let residue = receipt.contains_key("residue_sha256");
+    if receipt.len() != KEYS.len() + usize::from(residue)
+        || !KEYS.iter().all(|key| receipt.contains_key(*key))
+    {
         return false;
     }
     let field = |key: &str| {
@@ -168,10 +236,20 @@ fn valid_projection(response: &serde_json::Value, operation_id: &str) -> bool {
         && payload_ok
         && field("authority_decision_ref") == Some(decision.as_str())
         && field("envelope_id").is_some_and(|s| {
-            s.starts_with(&packet_prefix)
-                && s.len() > packet_prefix.len()
-                && s.bytes().all(|c| c.is_ascii_graphic())
+            // `env-settlement_packet-<operation_id>-<12 hex set hash | "obligation">`, as the server builds it.
+            s.strip_prefix(&packet_prefix).is_some_and(|tail| {
+                tail == "obligation"
+                    || (tail.len() == 12
+                        && tail
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+            })
         })
+        && (!residue
+            || receipt
+                .get("residue_sha256")
+                .and_then(Value::as_str)
+                .is_some_and(hash))
         && field("issuer") == Some("sea-forge-authority")
         && matches!(field("status"), Some("settled" | "rejected"))
         && receipt.get("final") == Some(&Value::Bool(true))
@@ -186,7 +264,7 @@ mod tests {
 
     #[test]
     fn accepts_only_final_correlated_allowlisted_receipts() {
-        let valid = json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-1"}});
+        let valid = json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-0123456789ab"}});
         assert!(valid_projection(&valid, "op"));
         let mut rejected = valid.clone();
         rejected["receipt"]["status"] = json!("rejected");
@@ -216,5 +294,94 @@ mod tests {
             .remove("ledger_entry");
         assert!(!valid_projection(&missing, "op"));
         assert!(!valid_projection(&json!({"error":"refused"}), "op"));
+    }
+
+    fn valid_receipt() -> serde_json::Value {
+        json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-0123456789ab"}})
+    }
+
+    /// Serve one canned line on the far end of a socketpair; return what the relay sent.
+    fn serve(
+        reply: &str,
+    ) -> (
+        std::os::unix::net::UnixStream,
+        std::thread::JoinHandle<String>,
+    ) {
+        use std::io::{BufRead, BufReader, Write};
+        let (near, far) = std::os::unix::net::UnixStream::pair().unwrap();
+        let reply = format!("{reply}\n");
+        let handle = std::thread::spawn(move || {
+            let mut line = String::new();
+            let mut reader = BufReader::new(far.try_clone().unwrap());
+            reader.read_line(&mut line).unwrap();
+            (&far).write_all(reply.as_bytes()).unwrap();
+            line
+        });
+        (near, handle)
+    }
+
+    #[test]
+    fn residue_digest_of_an_improvement_receipt_is_relayed() {
+        let mut receipt = valid_receipt();
+        receipt["receipt"]["residue_sha256"] = json!("c".repeat(64));
+        assert!(valid_projection(&receipt, "op"));
+        receipt["receipt"]["residue_sha256"] = json!("not-a-digest");
+        assert!(!valid_projection(&receipt, "op"));
+    }
+
+    #[test]
+    fn envelope_of_a_longer_operation_id_is_not_accepted() {
+        let mut bad = valid_receipt();
+        bad["receipt"]["envelope_id"] = json!("env-settlement_packet-op-extra-0123456789ab");
+        assert!(!valid_projection(&bad, "op"));
+        bad["receipt"]["envelope_id"] = json!("env-settlement_packet-op-obligation");
+        assert!(valid_projection(&bad, "op"));
+    }
+
+    #[test]
+    fn success_path_returns_the_validated_projection_and_sends_only_the_request() {
+        let (near, server) = serve(&valid_receipt().to_string());
+        let out =
+            super::exchange_over(near, "{\"verb\":\"authority_settle_receipt\"}\n", "op").unwrap();
+        assert_eq!(
+            server.join().unwrap(),
+            "{\"verb\":\"authority_settle_receipt\"}\n"
+        );
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed, valid_receipt());
+    }
+
+    #[test]
+    fn server_refusal_is_relayed_as_an_allowlisted_refusal_not_as_ambiguous() {
+        let reply = json!({"error":"stored payload text must not cross","error_class":"cep_evidence_refused","reason_code":"cep_evidence_refused","no_side_effect":true,"detail":"secret"});
+        let (near, server) = serve(&reply.to_string());
+        let out = super::exchange_over(near, "{}\n", "op").unwrap();
+        server.join().unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            parsed,
+            json!({"ok":false,"error_class":"cep_evidence_refused","reason_code":"cep_evidence_refused","no_side_effect":true})
+        );
+    }
+
+    #[test]
+    fn refusal_without_a_boolean_no_side_effect_stays_ambiguous() {
+        let reply = json!({"error_class":"cep_evidence_refused"});
+        let (near, server) = serve(&reply.to_string());
+        assert!(super::exchange_over(near, "{}\n", "op").is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn request_is_reserialized_from_the_validated_fields_only() {
+        let raw = r#"{"verb":"authority_settle_receipt","operation_id":"op","request_id":"r","actor":{"actor_id":"a","role":"service","extra":"x"}}"#;
+        let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let line = super::canonical_request(v.as_object().unwrap()).unwrap();
+        let back: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(
+            back,
+            json!({"verb":"authority_settle_receipt","operation_id":"op","request_id":"r","actor":{"actor_id":"a","role":"service"}})
+        );
+        assert!(line.ends_with('\n'));
     }
 }

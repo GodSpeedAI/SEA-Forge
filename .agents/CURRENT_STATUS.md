@@ -1,33 +1,28 @@
 # Current status
 
-**Status revision:** 528
+**Status revision:** 529
 
-**Stage:** Installer and acceptance hardening from PR #247 review (#149)
+**Stage:** #117 hardening PR #249: receipt relay and uid probe fixes
 
-**Summary:** Resolved CodeRabbit findings on the prebuilt installer: relative GODSPEED_PREFIX/GODSPEED_BIN_DIR are made absolute so links resolve; lazy shims shell-quote every embedded path; an expected binary must resolve inside the extraction directory (symlinked file or parent that escapes is refused before chmod or linking); a nonempty prefix without the install stamp is refused (exit 6) so uninstall can never delete foreign files; clean-host-acceptance now rejects a host where rustc, cargo or uv is visible and fails when godspeed doctor exits 2 (Broken). Each has a regression case in scripts/install/test-install.sh. This snapshot carries forward the still-open facts from revisions 525 and 526.
+**Summary:** Independent hardening review (pass 1, fresh Claude opus session; codex hit its usage limit) of the merged #117 identity boundary found 2 high, 7 medium, 10 low. This branch fixes the relay findings: improvement receipts carrying residue_sha256 are accepted, the envelope suffix check is exact, server refusals cross as an allowlisted refusal with truthful no_side_effect, the relay request is rebuilt from validated fields, the success path is tested over a socketpair, and the uid probe no longer adopts a planted file. Follow-up: the first uid-probe fix used one probe path per pid, so concurrent current_uid calls in one process collided and hosted tests (case_templates_live, cell_security_profiles) failed with 'invoking uid must be readable'. The probe name is now unique per call (pid, counter, nanos), still created exclusively.
 
 **Verified:**
 
-- sh scripts/install/test-install.sh: 43 passed, 0 failed locally in a scratch HOME (11 of the new or strengthened cases fail against the pre-fix scripts)
-- scripts/install/clean-host-acceptance.sh in a scratch HOME/prefix on WSL2 x86_64: verdict PASS, install 2.1 s, setup 0.3 s, returning launch 0.2 s; shellcheck -S warning clean
+- TDD red: remote jobs 20261213-033830-dfa07c (4 of 7 relay unit tests failed), 20261213-040422-0127e9 (uid probe test failed on the old code); hosted run 49114771088 was the red for the concurrent-probe collision
+- Green: remote job 20261213-035809-5fe008 (10 passed), 20261213-132137-e54d7e (7 relay unit passed, no clippy findings in receipt_relay.rs), 20261213-185046-5bc067 (12 passed: current_uid_probe incl. 16-thread test, case_templates_live, cell_security_profiles)
 
 **Limits:**
 
-- The full A/A (about 12.5 h, about 17.9M tokens) was not started
-- Both pilot oracle runs recorded passed=false in about 40 s: the oracle (testcmd.sh bun install + bun test) outcome needs inspection before the full run
-- Cognate Workbench rounds scheduler (#229) is a separate repo and was not wired; decide() uses evaluate_comparison with arm-run lineage, not settle_comparison (which needs criterion_decision lineage)
-- Candidate arm commit does not exist yet; the candidate comparison needs the toolprune-applied branch
-- sxr and swe-seed have no prebuilt Linux assets (gaps in manifest.tsv); never built from source silently
-- Lazy tier uses an installer shim, not mise
-- Cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks are NOT_RUN (need a real tailnet and browser); godspeed doctor reports degraded on a fresh Cell (socket-peers, cognate-sdks, tailscale-origin, provider-keys)
-- Hosted CI for the hardening commit is checked after push; PR #247 is not merged
+- Open, not fixed here: H2 uid 997 also runs server-spawned workloads (a receipt signature or a separate workload uid needs an owner decision); M3 Horizon installer does not verify COGNATE_SEA_FORGE_SERVER_UID against id -u of the gateway account; M4 request-id namespace is global (claim is recorded before authorization); M5 audit-granted actors read stored settlement packets by design
+- H1 residual: a receipt is first-call only by owner-approved design; Cognate now waits 125 s instead of 5 s so a slow settlement is not cut off, but a crash after send still loses the receipt
+- Full workspace gates not run
+- Hosted-CI-only gates not run locally; the owner has since ruled on the open findings and another lane implements them
 
-**Next:** Hosted CI on PR #247, then merge when green. Carried forward: inspect the #166 pilot oracle failure and obtain owner go-ahead for the billed full A/A; bump installer manifest pins on each release; supply sxr and swe-seed release assets.
+**Next:** Review pass 2 and owner decisions on the open items; no PR opened.
 
 **Evidence:**
 
-- scripts/install/install.sh
-- scripts/install/manifest.tsv
-- scripts/install/test-install.sh
-- scripts/install/clean-host-acceptance.sh
-- .github/workflows/clean-host-acceptance.yml
+- crates/sea-forge-cli/src/commands/receipt_relay.rs
+- crates/sea-forge-server/src/identity.rs
+- crates/sea-forge-server/tests/current_uid_probe.rs
+- /home/sprime01/projects/_overnight-20261213/notes/report-117-hardening.md
