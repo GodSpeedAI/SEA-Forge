@@ -361,19 +361,45 @@ async fn a_preview_response_is_not_accepted_as_authority_input() {
     assert!(as_request.get("envelope").is_none(), "{as_request}");
     assert!(as_request.get("error").is_some(), "{as_request}");
     let as_settle = c
-        .call(json!({"verb": "authority_settle", "envelope": preview, "request_id": "op-forged-settle",
-                     "actor": {"actor_id": "cognate-service", "role": "service"}}))
+        .call(
+            json!({"verb": "authority_settle", "operation_id": "op-allow",
+                     "criterion_evidence": preview.clone(), "comparison_evidence": preview,
+                     "request_id": "op-forged-settle",
+                     "actor": {"actor_id": "cognate-service", "role": "service"}}),
+        )
         .await;
+    // A well-formed settle frame: it reaches settlement, which refuses the preview-derived evidence (no allow, no policy).
     assert!(as_settle.get("error").is_some(), "{as_settle}");
+    assert_eq!(
+        as_settle["error_class"], "cep_evidence_refused",
+        "settlement must refuse on its own authority checks, not on frame shape: {as_settle}"
+    );
     assert!(as_settle.get("envelope").is_none(), "{as_settle}");
     // Refusal is not enough: the refused calls must also have left storage as they found it.
-    assert_eq!(
-        snapshot(&authority),
-        before,
-        "a refused call wrote a decision"
-    );
+    // Settlement audits its own refusal as a deny decision, so the ledger may grow; it must never gain
+    // an allow or a settlement outcome from a preview body.
+    let written = std::fs::read_to_string(authority.join("entries.jsonl")).unwrap_or_default();
     assert!(
-        !authority.exists(),
-        "no authority ledger may exist: nothing was ever decided"
+        !written.contains("\"verdict\":\"allow\"") && !written.contains("settlement_packet"),
+        "a refused call recorded an allow or a settlement: {written}"
+    );
+    assert!(before.is_empty(), "nothing had been decided before");
+}
+
+#[tokio::test]
+async fn a_stray_request_id_on_a_preview_binds_nothing() {
+    let (root, cell) = boot(true).await;
+    let mut c = cell.connect().await;
+    let before = snapshot(root.path());
+    let mut frame = preview_verb(request(&world_ref(), "op-rid", "action", "run.start"));
+    frame["request_id"] = json!("rid-1");
+    let first = c.call(frame.clone()).await;
+    assert_eq!(outcome(&first), "would_allow", "{first}");
+    let second = c.call(frame).await;
+    assert_eq!(outcome(&second), "would_allow", "{second}");
+    assert_eq!(
+        snapshot(root.path()),
+        before,
+        "a preview with a request_id wrote"
     );
 }

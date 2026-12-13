@@ -1144,17 +1144,36 @@ fn approval_id_for(operation_id: &str) -> String {
 }
 
 /// The action a request asks for, as the decision records it. It is also what a retry is compared against.
+/// What a decision means to a preview. Only an unconditional allow is `WouldAllow`: a boundary or degraded
+/// disposition carries constraints a preview cannot show the caller, so it is `Indeterminate`.
+fn preview_outcome_of(decision: &AuthorityDecision) -> PreviewOutcome {
+    match decision.verdict {
+        Verdict::Allow if decision.normalized_disposition == NormalizedDisposition::Allow => {
+            PreviewOutcome::WouldAllow
+        }
+        Verdict::Allow => PreviewOutcome::Indeterminate,
+        Verdict::Deny => PreviewOutcome::WouldDeny,
+        Verdict::Escalate if approvable(decision) => PreviewOutcome::RequiresApproval,
+        Verdict::Escalate => PreviewOutcome::Indeterminate,
+    }
+}
+
 /// `lineage_refs`, every member a string. An absent field is empty; a non-array or a non-string member is
 /// refused, never dropped: a dropped member would skip the cross-world check it exists to feed (#111).
 fn lineage_refs_of(envelope: &Value) -> Result<Vec<String>, CepAuthorityError> {
     match envelope.get("lineage_refs") {
-        None | Some(Value::Null) => Ok(Vec::new()),
+        None => Ok(Vec::new()),
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| {
-                v.as_str().map(str::to_string).ok_or_else(|| {
-                    CepAuthorityError::Malformed("lineage_refs members must be strings")
-                })
+                v.as_str()
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        CepAuthorityError::Malformed(
+                            "lineage_refs members must be non-empty strings",
+                        )
+                    })
             })
             .collect(),
         Some(_) => Err(CepAuthorityError::Malformed(
@@ -2357,23 +2376,9 @@ impl CepAuthorityService<'_> {
     /// stream lock, without creating anything. A stream that does not exist yet is empty history; a stream
     /// that exists but cannot be inspected, locked or verified is an error.
     fn preview_snapshot(&self) -> Result<Vec<LedgerEntry>, CepAuthorityError> {
-        let ledger = LedgerStream::open_existing(self.root, LEDGER_ID, "sea-forge-cep-authority")?;
-        match std::fs::symlink_metadata(ledger.entries_path()) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Absent entries are only "empty" if the parent is itself readable.
-                let parent = ledger.entries_path();
-                let parent = parent.parent().unwrap_or(self.root);
-                match std::fs::symlink_metadata(parent) {
-                    Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(ForgeError::io("inspect ledger stream", e).into()),
-                }
-                return Ok(Vec::new());
-            }
-            Err(error) => return Err(ForgeError::io("inspect ledger entries", error).into()),
-        }
-        Ok(ledger.verified_snapshot_locked()?)
+        Ok(crate::decision_holds::verified_entries_or_empty(
+            self.root, LEDGER_ID,
+        )?)
     }
 
     fn preview_inner(
@@ -2391,11 +2396,24 @@ impl CepAuthorityService<'_> {
         let entries = self.preview_snapshot()?;
         self.check_lineage_worlds(&request, &entries)?;
         let key = escalation_key(&request.operation_id);
+        // Always evaluate now: a preview never reports more than a fresh evaluation supports, so an
+        // allow recorded earlier cannot outlive a role, scope or policy change that would now refuse it.
+        let engine = PolicyAuthorityEngine::new(self.bundle.clone())?;
+        let (mut fresh, _) = self.read_phase(&engine, &request, caller, &entries, &|| {
+            crate::decision_holds::active_read_only(self.root)
+        })?;
+        self.bind_criteria(&mut fresh);
+        self.precheck_envelope(envelope, &request, &fresh, &ApprovalNote::default())?;
+        // The commit also redaction-checks the serialized decision, which carries the claims.
+        sea_forge_ledger::types::check_redaction(
+            &serde_json::to_value(&fresh).map_err(ForgeError::from)?,
+        )?;
         let decision = if let Some(entry) = entries.iter().find(|e| {
             e.record_kind == "authority_decision"
                 && e.idempotency_key.as_deref() == Some(key.as_str())
         }) {
-            // A retry returns the recorded decision; preview says the same, but only to the actor that asked.
+            // A retry returns the recorded decision; preview says the same, but only to the actor that
+            // asked, and only while a fresh evaluation still agrees with it.
             let stored: AuthorityDecision =
                 serde_json::from_value(entry.payload.clone()).map_err(|e| {
                     CepAuthorityError::Internal(format!("stored decision unreadable: {e}"))
@@ -2406,28 +2424,15 @@ impl CepAuthorityService<'_> {
             if text_at(&entry.payload, "/action_request/actor/actor_id") != caller.actor_id {
                 return Ok(CepPreview::indeterminate("recorded_for_another_actor"));
             }
+            if preview_outcome_of(&stored) != preview_outcome_of(&fresh) {
+                return Ok(CepPreview::indeterminate("recorded_decision_diverges"));
+            }
             stored
         } else {
-            let engine = PolicyAuthorityEngine::new(self.bundle.clone())?;
-            let (mut decision, _) =
-                self.read_phase(&engine, &request, caller, &entries, &|| {
-                    crate::decision_holds::active_read_only(self.root)
-                })?;
-            self.bind_criteria(&mut decision);
-            self.precheck_envelope(envelope, &request, &decision, &ApprovalNote::default())?;
-            // The commit also redaction-checks the serialized decision, which carries the claims.
-            sea_forge_ledger::types::check_redaction(
-                &serde_json::to_value(&decision).map_err(ForgeError::from)?,
-            )?;
-            decision
+            fresh
         };
         let reasons = decision.reason_codes.clone();
-        let outcome = match decision.verdict {
-            Verdict::Allow => PreviewOutcome::WouldAllow,
-            Verdict::Deny => PreviewOutcome::WouldDeny,
-            Verdict::Escalate if approvable(&decision) => PreviewOutcome::RequiresApproval,
-            Verdict::Escalate => PreviewOutcome::Indeterminate,
-        };
+        let outcome = preview_outcome_of(&decision);
         Ok(CepPreview { outcome, reasons })
     }
 

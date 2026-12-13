@@ -410,3 +410,60 @@ fn a_decision_the_commit_would_refuse_is_never_previewed_as_allow() {
         before.len()
     );
 }
+
+// ---- hardening pass 2 (#111) ----
+
+#[test]
+fn a_constrained_allow_is_not_previewed_as_would_allow() {
+    // A boundary disposition is an allow with constraints a preview cannot show: indeterminate.
+    let f = fixture(&rule(
+        "bounded",
+        "cognate_action",
+        "    disposition: boundary\n    boundary_constraints:\n      timeout_secs: [\"30\"]\n",
+    ));
+    let req = request(&f.world, "op-b", "action", "run.start", "a");
+    let p = f.service().preview(&req, &caller());
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+    let real = f.service().decide(&req, &caller()).unwrap();
+    assert_eq!(decision_of(&real), "boundary");
+}
+
+#[test]
+fn a_recorded_allow_is_not_replayed_once_a_fresh_evaluation_would_refuse() {
+    // Same actor id, weaker role: the recorded allow must not be reported.
+    let f = fixture(&rules());
+    let req = request(&f.world, "op-r", "action", "run.start", "a");
+    f.service().decide(&req, &caller()).unwrap();
+    let weaker = Actor {
+        actor_id: caller().actor_id,
+        role: ActorRole::Operator,
+    };
+    let p = f.service().preview(&req, &weaker);
+    assert_ne!(p.outcome, PreviewOutcome::WouldAllow, "{p:?}");
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+}
+
+#[test]
+fn a_stream_whose_entries_vanished_is_not_pristine_history() {
+    let f = fixture(&rules());
+    let req = request(&f.world, "op-v", "action", "run.start", "a");
+    f.service().decide(&req, &caller()).unwrap();
+    let dir = f.root.path().join("ledgers").join("cognate-authority");
+    std::fs::remove_file(dir.join("entries.jsonl")).unwrap();
+    let p = f.service().preview(
+        &request(&f.world, "op-v2", "action", "run.start", "a"),
+        &caller(),
+    );
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+}
+
+#[test]
+fn null_or_empty_lineage_members_are_refused() {
+    let f = fixture(&rules());
+    for bad in [json!(null), json!([""]), json!(["a\nb"])] {
+        let mut req = request(&f.world, "op-nl", "action", "run.start", "a");
+        req["lineage_refs"] = bad.clone();
+        let p = f.service().preview(&req, &caller());
+        assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{bad}: {p:?}");
+    }
+}

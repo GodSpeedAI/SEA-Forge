@@ -929,7 +929,10 @@ pub enum Request {
     /// Read-only preview of what `authority_request` would decide for the same envelope as the same
     /// verified caller. **Not an authority claim**: nothing is recorded (no ledger entry, no directory,
     /// no approval use), the reply says `authority_claim: false, committed: false`, and no verb accepts
-    /// it as authority input. No `request_id`: there is nothing to replay. An older server answers
+    /// it as authority input. No `request_id`: there is nothing to replay (a stray one binds nothing).
+    /// "Nothing recorded" is about the authority ledger. Transport authentication is audited for every
+    /// protected verb as before, so a delegated or workload-authenticated preview still appends its
+    /// authentication audit record; a preview over a direct verified socket writes nothing. An older server answers
     /// `unknown verb`; clients treat that as `indeterminate`, never as allow.
     AuthorityPreview {
         envelope: serde_json::Value,
@@ -3024,6 +3027,11 @@ fn dedupe_key(request: &Request, raw_line: &str) -> Option<(String, String, Stri
     // variant, never on a raw `dry_run` field: other verbs ignore that field,
     // so trusting the raw JSON would let any of them skip replay protection.
     if matches!(request, Request::CaseAddItem { dry_run: true, .. }) {
+        return None;
+    }
+    // A preview records nothing, so it has nothing to replay: a stray `request_id` must not bind a claim
+    // (an admission ledger entry that no handler would ever complete). Decided on the parsed variant.
+    if matches!(request, Request::AuthorityPreview { .. }) {
         return None;
     }
     let mut value: serde_json::Value = serde_json::from_str(raw_line).ok()?;

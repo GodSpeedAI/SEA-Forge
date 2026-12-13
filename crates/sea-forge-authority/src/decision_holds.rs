@@ -25,11 +25,45 @@ fn stream(root: &Path) -> Result<LedgerStream, sea_forge_core::errors::ForgeErro
 }
 
 /// [`active`] without creating the stream: a missing stream holds nothing. For read-only previews.
+/// The read is verified (chain and MMR) under the stream lock; a stream that exists but cannot be
+/// inspected or verified is an error, never "no holds" (holds only raise, so the caller fails closed).
 pub fn active_read_only(
     root: &Path,
 ) -> Result<BTreeSet<String>, sea_forge_core::errors::ForgeError> {
-    let stream = LedgerStream::open_existing(root, STREAM, "sea-forge-cep-authority")?;
-    Ok(held_in(&stream.read_entries()?))
+    Ok(held_in(&verified_entries_or_empty(root, STREAM)?))
+}
+
+/// Entries of the stream `ledger_id` under `root`, read without creating anything. Only a stream that is
+/// genuinely absent (no directory), or whose directory holds nothing but its lock file, is empty history.
+/// Anything else that cannot be inspected, locked or verified is an error: surviving MMR or checkpoint
+/// files beside missing entries are a damaged stream, not a pristine one.
+pub fn verified_entries_or_empty(
+    root: &Path,
+    ledger_id: &str,
+) -> Result<Vec<LedgerEntry>, sea_forge_core::errors::ForgeError> {
+    use sea_forge_core::errors::ForgeError;
+    let stream = LedgerStream::open_existing(root, ledger_id, "sea-forge-cep-authority")?;
+    let dir = root.join("ledgers").join(ledger_id);
+    match std::fs::symlink_metadata(stream.entries_path()) {
+        Ok(_) => return stream.verified_snapshot_locked(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ForgeError::io("inspect ledger entries", e)),
+    }
+    match std::fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(ForgeError::io("inspect ledger stream", e)),
+        Ok(listing) => {
+            for item in listing {
+                let item = item.map_err(|e| ForgeError::io("inspect ledger stream", e))?;
+                if item.file_name() != "stream.lock" {
+                    return Err(ForgeError::Internal(
+                        "ledger_integrity_error: stream has artifacts but no entries".into(),
+                    ));
+                }
+            }
+            Ok(Vec::new())
+        }
+    }
 }
 
 fn held_in(entries: &[LedgerEntry]) -> BTreeSet<String> {
