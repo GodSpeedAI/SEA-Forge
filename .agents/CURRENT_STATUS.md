@@ -1,17 +1,15 @@
 # Current status
 
-**Status revision:** 525
+**Status revision:** 528
 
-**Stage:** Loop 1 as an experiment Task on the converged path (#166): entry point, contract mapping, fail-closed arm ceilings, pilot
+**Stage:** Installer and acceptance hardening from PR #247 review (#149)
 
-**Summary:** Added sea_forge_settlement::experiment_task (legacy cognate-toolprune-1a to cge.experiment-declaration.v1 keeping contract:7572d5e1..., ArmLedger with per-run/arm/experiment fail-closed ceilings and sticky recorded stop, run_arm with ledger resume, decide over the six-rule evaluator), `sea-forge experiment freeze|run-arm|decide`, and scripts/improvement/arm_run_once.py reusing the legacy one_run usage accounting. 2-run pilot executed on a throwaway cell root.
+**Summary:** Resolved CodeRabbit findings on the prebuilt installer: relative GODSPEED_PREFIX/GODSPEED_BIN_DIR are made absolute so links resolve; lazy shims shell-quote every embedded path; an expected binary must resolve inside the extraction directory (symlinked file or parent that escapes is refused before chmod or linking); a nonempty prefix without the install stamp is refused (exit 6) so uninstall can never delete foreign files; clean-host-acceptance now rejects a host where rustc, cargo or uv is visible and fails when godspeed doctor exits 2 (Broken). Each has a regression case in scripts/install/test-install.sh. This snapshot carries forward the still-open facts from revisions 525 and 526.
 
 **Verified:**
 
-- Remote cargo test -p sea-forge-settlement --locked: 102 passed, 0 failed (14 new in tests/experiment_task.rs: mapping, round trip, tamper/short/missing refusals, ceilings, restart-sticky stop, unknown usage, decision, freeze immutability)
-- Remote clippy (no -D warnings; sea-forge-sandbox has pre-existing dead-code errors under -D on the aarch64 worker): no warnings in the new files
-- Local debug build of sea-forge-cli; `experiment freeze` against the real /var/lib/godspeed contract printed contract:7572d5e1c5b98d30b306e56f416da056023842e93978d09d983dbd08fa6fb6e0
-- Pilot: 2 runs (arm A and B, task T001 repeat 1, status ok), 50,732 + 39,562 = 90,294 counted tokens under a 300,000 cap
+- sh scripts/install/test-install.sh: 43 passed, 0 failed locally in a scratch HOME (11 of the new or strengthened cases fail against the pre-fix scripts)
+- scripts/install/clean-host-acceptance.sh in a scratch HOME/prefix on WSL2 x86_64: verdict PASS, install 2.1 s, setup 0.3 s, returning launch 0.2 s; shellcheck -S warning clean
 
 **Limits:**
 
@@ -19,16 +17,17 @@
 - Both pilot oracle runs recorded passed=false in about 40 s: the oracle (testcmd.sh bun install + bun test) outcome needs inspection before the full run
 - Cognate Workbench rounds scheduler (#229) is a separate repo and was not wired; decide() uses evaluate_comparison with arm-run lineage, not settle_comparison (which needs criterion_decision lineage)
 - Candidate arm commit does not exist yet; the candidate comparison needs the toolprune-applied branch
+- sxr and swe-seed have no prebuilt Linux assets (gaps in manifest.tsv); never built from source silently
+- Lazy tier uses an installer shim, not mise
+- Cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks are NOT_RUN (need a real tailnet and browser); godspeed doctor reports degraded on a fresh Cell (socket-peers, cognate-sdks, tailscale-origin, provider-keys)
+- Hosted CI for the hardening commit is checked after push; PR #247 is not merged
 
-**Next:** Inspect the pilot oracle failure, then run the full A/A per the PR description; owner go-ahead needed for the billed batch.
+**Next:** Hosted CI on PR #247, then merge when green. Carried forward: inspect the #166 pilot oracle failure and obtain owner go-ahead for the billed full A/A; bump installer manifest pins on each release; supply sxr and swe-seed release assets.
 
 **Evidence:**
 
-- crates/sea-forge-settlement/src/experiment_task.rs
-- crates/sea-forge-settlement/tests/experiment_task.rs
-- crates/sea-forge-cli/src/commands/experiment.rs
-- scripts/improvement/arm_run_once.py
-
-**Spec:** GodSpeedAI/SEA-Forge#166
-
-**Ledger:** .agents/OBSERVED_DEBT.md
+- scripts/install/install.sh
+- scripts/install/manifest.tsv
+- scripts/install/test-install.sh
+- scripts/install/clean-host-acceptance.sh
+- .github/workflows/clean-host-acceptance.yml

@@ -1,0 +1,62 @@
+name: clean-host-acceptance
+
+# Timed clean-host acceptance for the prebuilt installer (#149, AC3). Runs the
+# sudo-free installer cold on a fresh hosted runner per architecture with no
+# rustc/cargo/uv on PATH, then a first launch plus `godspeed doctor` and a
+# returning launch, and uploads the timing JSON. Budgets: cold install <= 10
+# min, active setup <= 3 min, returning launch <= 60 s. Jetson and WSL2 runs are
+# recorded by hand with the same script (see scripts/install/README.md).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/install/**"
+      - ".github/workflows/clean-host-acceptance.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-host-acceptance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  acceptance:
+    name: acceptance (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Installer shell tests
+        run: sh scripts/install/test-install.sh
+      - name: Cold install, launch, doctor (scratch HOME)
+        run: |
+          scratch=$(mktemp -d)
+          mkdir -p "$scratch/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch/tmp" \
+            XDG_DATA_HOME="$scratch/.local/share" \
+            sh scripts/install/clean-host-acceptance.sh \
+              --out "$RUNNER_TEMP/clean-host-${{ matrix.arch }}.json" \
+              --label "github-${{ matrix.runner }}-${{ matrix.arch }}"
+      - name: Uninstall leaves nothing behind
+        run: |
+          scratch=$(mktemp -d)
+          env -i PATH=/usr/bin:/bin HOME="$scratch" sh scripts/install/install.sh
+          env -i PATH=/usr/bin:/bin HOME="$scratch" sh scripts/install/install.sh --uninstall
+          test -z "$(find "$scratch" -mindepth 1 ! -path "$scratch/.local" ! -path "$scratch/.local/bin" ! -path "$scratch/.local/share" -print)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clean-host-${{ matrix.arch }}
+          path: ${{ runner.temp }}/clean-host-${{ matrix.arch }}.json
+          if-no-files-found: warn

@@ -139,6 +139,12 @@ check:
     just security
     echo "[check] all gates green"
 
+# Shell tests for the prebuilt installer (#149); hermetic, no network.
+[group('quality')]
+install-test:
+    sh scripts/install/test-install.sh
+    shellcheck -S warning scripts/install/*.sh
+
 # Show the latest complete agent status without reading its history
 [group('quality')]
 status:
