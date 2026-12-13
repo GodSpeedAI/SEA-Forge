@@ -1,0 +1,13 @@
+# GodSpeed prebuilt installer manifest (#149). Tab-separated; verified fail-closed by install.sh.
+# asset: tool tier repo tag arch asset sha256 bins   (bins = comma list of paths inside the archive, after stripping the top directory)
+# gap:   gap tool arch reason
+asset	sea-forge	core	GodSpeedAI/SEA-Forge	v0.7.0	x86_64	sea-forge-0.7.0-x86_64-unknown-linux-gnu.tar.gz	b8dc612e25b22c97b024efecb571c88c11d674612e16c8f66019e4e964993262	sea-forge,sea-forge-server,godspeed,sea-forge-mcp-connect,sea-forge-workload-exec
+asset	domainforge	core	GodSpeedAI/DomainForge	v0.23.0	x86_64	domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz	d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114	domainforge
+asset	gauntlet	lazy	GodSpeedAI/Gauntlet	gauntlet-v0.1.3	x86_64	gauntlet-0.1.3-x86_64-unknown-linux-gnu.tar.gz	b204096f0147745eb2ddcce915a1c30e3be3bbc6f133dcee5e5e65e35defac92	gauntlet,gauntlet-workbench
+asset	context-kernel	lazy	GodSpeedAI/Context-Kernel	v0.1.0	x86_64	context-kernel-0.1.0-linux-x86_64.tar.gz	ba4b4a5b217c2828a4eff286f5f08514abe6f59cf0447ee44a63a310a9b0ff30	bin/context-kernel
+asset	sea-forge	core	GodSpeedAI/SEA-Forge	v0.7.0	aarch64	sea-forge-0.7.0-aarch64-unknown-linux-gnu.tar.gz	52339fd2b26c3d8168c89aa07f41d4c215f2c9a00847f258d1a406b14efcd1ce	sea-forge,sea-forge-server,godspeed,sea-forge-mcp-connect,sea-forge-workload-exec
+asset	domainforge	core	GodSpeedAI/DomainForge	v0.23.0	aarch64	domainforge-0.23.0-aarch64-unknown-linux-gnu.tar.gz	bd156dc1de710321213b190b94cfcd4b2a7f4575a8f8b25e642ff7bc20e63f3d	domainforge
+asset	gauntlet	lazy	GodSpeedAI/Gauntlet	gauntlet-v0.1.3	aarch64	gauntlet-0.1.3-aarch64-unknown-linux-gnu.tar.gz	fb238524b635e7dd905255f8873bd1261ed4483432faa1f55bd95f6468ba6453	gauntlet,gauntlet-workbench
+asset	context-kernel	lazy	GodSpeedAI/Context-Kernel	v0.1.0	aarch64	context-kernel-0.1.0-linux-aarch64.tar.gz	b2c6a7463551e3a8a55cbfa840318c973df0e350e49c14c94cd260fdad873ce8	bin/context-kernel
+gap	sxr	all	no prebuilt asset: RealityTrace/sxr-core releases publish no linux sxr binary (realitytrace-* ships a different CLI)
+gap	swe-seed	all	no prebuilt asset: GodSpeedAI/swe_seed has no GitHub releases

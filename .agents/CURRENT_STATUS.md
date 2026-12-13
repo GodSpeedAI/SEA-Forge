@@ -1,34 +1,29 @@
 # Current status
 
-**Status revision:** 525
+**Status revision:** 526
 
-**Stage:** Loop 1 as an experiment Task on the converged path (#166): entry point, contract mapping, fail-closed arm ceilings, pilot
+**Stage:** Prebuilt sudo-free installer and clean-host acceptance (#149)
 
-**Summary:** Added sea_forge_settlement::experiment_task (legacy cognate-toolprune-1a to cge.experiment-declaration.v1 keeping contract:7572d5e1..., ArmLedger with per-run/arm/experiment fail-closed ceilings and sticky recorded stop, run_arm with ledger resume, decide over the six-rule evaluator), `sea-forge experiment freeze|run-arm|decide`, and scripts/improvement/arm_run_once.py reusing the legacy one_run usage accounting. 2-run pilot executed on a throwaway cell root.
+**Summary:** Added scripts/install: a POSIX installer driven by a checksum-pinned manifest (SEA-Forge v0.7.0 core incl. godspeed, DomainForge v0.23.0; Gauntlet 0.1.3 and Context-Kernel 0.1.0 lazy via shim) for linux x86_64/aarch64, user-prefix, idempotent, --uninstall, fail-closed on sha256 mismatch and unsafe archives; 29 hermetic shell tests (just install-test); clean-host-acceptance.sh timing script and workflow. sxr and swe-seed have no prebuilt release assets and are recorded as gaps. No Rust change.
 
 **Verified:**
 
-- Remote cargo test -p sea-forge-settlement --locked: 102 passed, 0 failed (14 new in tests/experiment_task.rs: mapping, round trip, tamper/short/missing refusals, ceilings, restart-sticky stop, unknown usage, decision, freeze immutability)
-- Remote clippy (no -D warnings; sea-forge-sandbox has pre-existing dead-code errors under -D on the aarch64 worker): no warnings in the new files
-- Local debug build of sea-forge-cli; `experiment freeze` against the real /var/lib/godspeed contract printed contract:7572d5e1c5b98d30b306e56f416da056023842e93978d09d983dbd08fa6fb6e0
-- Pilot: 2 runs (arm A and B, task T001 repeat 1, status ok), 50,732 + 39,562 = 90,294 counted tokens under a 300,000 cap
+- sh scripts/install/test-install.sh: 29 passed, 0 failed; shellcheck -S warning clean
+- Real cold installs from GitHub release assets in scratch HOMEs with rustc/cargo/uv off PATH: WSL2 x86_64 and Jetson aarch64 (ssh jetson, scratch dir removed afterwards) both PASS the 600/180/60 s budgets; evidence JSON in the overnight notes dir
 
 **Limits:**
 
-- The full A/A (about 12.5 h, about 17.9M tokens) was not started
-- Both pilot oracle runs recorded passed=false in about 40 s: the oracle (testcmd.sh bun install + bun test) outcome needs inspection before the full run
-- Cognate Workbench rounds scheduler (#229) is a separate repo and was not wired; decide() uses evaluate_comparison with arm-run lineage, not settle_comparison (which needs criterion_decision lineage)
-- Candidate arm commit does not exist yet; the candidate comparison needs the toolprune-applied branch
+- sxr and swe-seed have no prebuilt Linux assets (gaps in manifest.tsv); never built from source silently
+- Lazy tier uses an installer shim, not mise
+- Cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks are NOT_RUN (need a real tailnet and browser); godspeed doctor reports degraded on a fresh Cell (socket-peers, cognate-sdks, tailscale-origin, provider-keys)
+- Hosted CI run of clean-host-acceptance pending at commit time
 
-**Next:** Inspect the pilot oracle failure, then run the full A/A per the PR description; owner go-ahead needed for the billed batch.
+**Next:** Review PR for #149; bump manifest pins on each release; supply sxr and swe-seed release assets to close the gaps.
 
 **Evidence:**
 
-- crates/sea-forge-settlement/src/experiment_task.rs
-- crates/sea-forge-settlement/tests/experiment_task.rs
-- crates/sea-forge-cli/src/commands/experiment.rs
-- scripts/improvement/arm_run_once.py
-
-**Spec:** GodSpeedAI/SEA-Forge#166
-
-**Ledger:** .agents/OBSERVED_DEBT.md
+- scripts/install/install.sh
+- scripts/install/manifest.tsv
+- scripts/install/test-install.sh
+- scripts/install/clean-host-acceptance.sh
+- .github/workflows/clean-host-acceptance.yml
