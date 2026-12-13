@@ -37,8 +37,13 @@ HOME_DIR=${HOME:-}
 PREFIX=${GODSPEED_PREFIX:-${XDG_DATA_HOME:-$HOME_DIR/.local/share}/godspeed}
 BIN_DIR=${GODSPEED_BIN_DIR:-$HOME_DIR/.local/bin}
 MANIFEST=${GODSPEED_MANIFEST:-$here/manifest.tsv}
-STAMP=$PREFIX/.godspeed-install
 TAB=$(printf '\t')
+
+# Symbolic links resolve relative targets from the link's own directory, so
+# every derived path must be absolute.
+case $PREFIX in /*|"") ;; *) PREFIX=$(pwd)/${PREFIX#./} ;; esac
+case $BIN_DIR in /*|"") ;; *) BIN_DIR=$(pwd)/${BIN_DIR#./} ;; esac
+STAMP=$PREFIX/.godspeed-install
 
 case $PREFIX in /|""|"$HOME_DIR"|"$HOME_DIR"/) die 2 "refusing unsafe prefix '$PREFIX'" ;; esac
 
@@ -146,16 +151,22 @@ link_cmd() { # target base
     ln -s "$PREFIX/bin/$base" "$cmd"
 }
 
+# Quote a value for safe embedding in a POSIX shell script: 'a'\''b'.
+shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 write_shim() { # tool base
     shim=$PREFIX/bin/$2
     rm -f "$shim"
+    q_prefix=$(shq "$PREFIX"); q_bindir=$(shq "$BIN_DIR"); q_tool=$(shq "$1")
+    q_mf=$(shq "$PREFIX/libexec/manifest.tsv"); q_inst=$(shq "$PREFIX/libexec/install.sh")
+    q_link=$(shq "$PREFIX/bin/$2"); q_msg=$(shq "godspeed: lazy install of $1 did not provide $2")
     cat > "$shim" <<EOF
 #!/bin/sh
-# GodSpeed lazy shim: fetches '$1' (checksum-verified) on first use.
-GODSPEED_PREFIX='$PREFIX' GODSPEED_BIN_DIR='$BIN_DIR' GODSPEED_MANIFEST='$PREFIX/libexec/manifest.tsv' \\
-    '$PREFIX/libexec/install.sh' --lazy '$1' >&2 || exit 1
-[ -L '$PREFIX/bin/$2' ] || { echo "godspeed: lazy install of $1 did not provide $2" >&2; exit 1; }
-exec '$PREFIX/bin/$2' "\$@"
+# GodSpeed lazy shim: fetches a lazy tool (checksum-verified) on first use.
+GODSPEED_PREFIX=$q_prefix GODSPEED_BIN_DIR=$q_bindir GODSPEED_MANIFEST=$q_mf \\
+    $q_inst --lazy $q_tool >&2 || exit 1
+[ -L $q_link ] || { echo $q_msg >&2; exit 1; }
+exec $q_link "\$@"
 EOF
     chmod 755 "$shim"
     cmd=$BIN_DIR/$2
@@ -194,6 +205,12 @@ install_tool() { # tool tier repo tag asset sha bins
         oldifs=$IFS; IFS=,
         for b in $bins; do
             [ -f "$work/x/$b" ] || { IFS=$oldifs; rm -rf "$work"; die 5 "$asset is missing expected binary '$b'"; }
+            # Confinement: links inside the archive are fine, but the binary's
+            # fully resolved path (symlinked parents included) must stay inside
+            # the extraction dir, or chmod/linking would touch an outside file.
+            root_real=$(cd "$work/x" && pwd -P)
+            bin_real=$(readlink -f "$work/x/$b" 2>/dev/null) || bin_real=
+            case $bin_real in "$root_real"/*) ;; *) IFS=$oldifs; rm -rf "$work"; die 5 "$asset binary '$b' resolves outside the archive" ;; esac
             chmod 755 "$work/x/$b"
         done
         IFS=$oldifs
@@ -209,6 +226,9 @@ install_tool() { # tool tier repo tag asset sha bins
 }
 
 # ---- install ----------------------------------------------------------------
+if [ ! -f "$STAMP" ] && [ -d "$PREFIX" ] && [ -n "$(ls -A "$PREFIX")" ]; then
+    die 6 "'$PREFIX' is not empty and was not created by this installer; refusing to claim it"
+fi
 mkdir -p "$PREFIX/libexec"
 [ -f "$STAMP" ] || printf 'godspeed installer prefix\n' > "$STAMP"
 [ "$0" -ef "$PREFIX/libexec/install.sh" ] || cp "$0" "$PREFIX/libexec/install.sh"

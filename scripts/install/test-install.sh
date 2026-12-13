@@ -7,7 +7,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 installer=$here/install.sh
 TAB=$(printf '\t')
 T=$(mktemp -d "${TMPDIR:-/tmp}/godspeed-install-test.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()   { pass=$((pass + 1)); echo "ok   - $1"; }
 nok()  { fail=$((fail + 1)); echo "FAIL - $1"; }
@@ -24,6 +24,7 @@ printf '#!/bin/sh\necho lazy-ok\n' > "$T/b/lazy-1/bin/gamma"
 chmod +x "$T/b/core-1/alpha" "$T/b/core-1/beta" "$T/b/lazy-1/bin/gamma"
 tar -czf "$srv/core.tar.gz" -C "$T/b" core-1
 tar -czf "$srv/lazy.tar.gz" -C "$T/b" lazy-1
+cp "$srv/core.tar.gz" "$T/core.orig.tgz"; cp "$srv/lazy.tar.gz" "$T/lazy.orig.tgz"
 core_sha=$(sha "$srv/core.tar.gz"); lazy_sha=$(sha "$srv/lazy.tar.gz")
 mk_manifest() { # file core_sha
     : > "$1"
@@ -115,6 +116,86 @@ done
 H=$T/h9; mkdir -p "$H"
 GODSPEED_MANIFEST=$m HOME=$H GODSPEED_PREFIX=$H/p GODSPEED_BIN_DIR=$H/b GODSPEED_UNAME_S=Linux GODSPEED_UNAME_M=aarch64 sh "$installer" --list 2>&1 | grep -q "GAP: sxr" \
     && ok "real manifest --list reports sxr gap" || nok "real manifest --list reports sxr gap"
+
+# 10. review hardening (#149 / PR #247)
+cp "$T/core.orig.tgz" "$srv/core.tar.gz"; cp "$T/lazy.orig.tgz" "$srv/lazy.tar.gz"
+# 10a. relative GODSPEED_PREFIX is absolutised: links must resolve
+H=$T/h10a; mkdir -p "$H/cwd"
+( cd "$H/cwd" && HOME=$H GODSPEED_PREFIX=./rel GODSPEED_BIN_DIR=$H/bin GODSPEED_MANIFEST=$T/good.tsv GODSPEED_BASE_URL=file://$srv \
+    GODSPEED_UNAME_S=Linux GODSPEED_UNAME_M=x86_64 sh "$installer" >"$T/o10a" 2>&1 )
+[ "$("$H/bin/alpha" 2>/dev/null)" = core-ok ] && ok "relative prefix yields working command links" || nok "relative prefix yields working command links"
+
+# 10b. lazy shim is valid shell and runs when the prefix contains an apostrophe
+H="$T/h10b/O'Brien"; mkdir -p "$H"
+HOME=$H GODSPEED_PREFIX="$H/prefix" GODSPEED_BIN_DIR="$H/bin" GODSPEED_MANIFEST=$T/good.tsv GODSPEED_BASE_URL=file://$srv \
+    GODSPEED_UNAME_S=Linux GODSPEED_UNAME_M=x86_64 sh "$installer" >"$T/o10b" 2>&1
+sh -n "$H/prefix/bin/gamma" 2>/dev/null && ok "shim with apostrophe prefix parses" || nok "shim with apostrophe prefix parses"
+[ "$(GODSPEED_BASE_URL=file://$srv "$H/bin/gamma" 2>/dev/null)" = lazy-ok ] && ok "shim with apostrophe prefix runs" || nok "shim with apostrophe prefix runs"
+
+# 10c. an expected binary that is a symlink to an outside file is refused, and the outside file is untouched
+H=$T/h10c; mkdir -p "$H" "$T/c/core-1"
+echo outside > "$T/outside.txt"; chmod 644 "$T/outside.txt"
+ln -s "$T/outside.txt" "$T/c/core-1/alpha"; cp "$T/b/core-1/beta" "$T/c/core-1/beta"
+tar -czf "$srv/core.tar.gz" -C "$T/c" core-1
+mk_manifest "$T/c.tsv" "$(sha "$srv/core.tar.gz")"
+run "$T/c.tsv" >"$T/o10c" 2>&1; rc=$?
+[ $rc -eq 5 ] && ok "symlinked expected binary refused" || nok "symlinked expected binary refused (rc=$rc)"
+[ "$(stat -c %a "$T/outside.txt")" = 644 ] && ok "outside file mode untouched" || nok "outside file mode untouched"
+# symlinked parent directory escaping the extraction dir
+rm -rf "$T/c"; mkdir -p "$T/c/core-1" "$T/outdir"
+printf '#!/bin/sh\n' > "$T/outdir/gamma"; chmod 644 "$T/outdir/gamma"
+ln -s "$T/outdir" "$T/c/core-1/bin"; cp "$T/b/core-1/beta" "$T/c/core-1/alpha"
+tar -czf "$srv/lazy.tar.gz" -C "$T/c" core-1
+printf 'asset\tgamma\tlazy\to/r\tv1\tx86_64\tlazy.tar.gz\t%s\tbin/gamma\n' "$(sha "$srv/lazy.tar.gz")" > "$T/c2.tsv"
+H=$T/h10c2; mkdir -p "$H"
+run "$T/c2.tsv" --lazy gamma >"$T/o10c2" 2>&1; rc=$?
+[ $rc -eq 5 ] && ok "binary behind symlinked parent refused" || nok "binary behind symlinked parent refused (rc=$rc)"
+[ "$(stat -c %a "$T/outdir/gamma")" = 644 ] && ok "outside dir file mode untouched" || nok "outside dir file mode untouched"
+cp "$T/core.orig.tgz" "$srv/core.tar.gz"; cp "$T/lazy.orig.tgz" "$srv/lazy.tar.gz"
+
+# 10d. a nonempty, unstamped prefix is not claimed; empty and stamped prefixes still work
+H=$T/h10d; mkdir -p "$H/prefix"; echo mine > "$H/prefix/notes.txt"
+run "$T/good.tsv" >"$T/o10d" 2>&1; rc=$?
+[ $rc -eq 6 ] && ok "nonempty unstamped prefix refused (exit 6)" || nok "nonempty unstamped prefix refused (rc=$rc)"
+check "foreign prefix has no stamp and keeps its file" sh -c "[ ! -e '$H/prefix/.godspeed-install' ] && [ -f '$H/prefix/notes.txt' ]"
+run "$T/good.tsv" --uninstall >/dev/null 2>&1; [ -f "$H/prefix/notes.txt" ] && ok "uninstall leaves unstamped prefix alone" || nok "uninstall leaves unstamped prefix alone"
+H=$T/h10d2; mkdir -p "$H/prefix"
+run "$T/good.tsv" >/dev/null 2>&1 && run "$T/good.tsv" >/dev/null 2>&1 && ok "empty prefix installs and stamped rerun works" || nok "empty prefix installs and stamped rerun works"
+
+# 11. clean-host acceptance enforcement (fake server + doctor, hermetic)
+acc=$here/clean-host-acceptance.sh
+fk=$T/fk; mkdir -p "$fk/p/s-1"
+cat > "$fk/p/s-1/sea-forge-server" <<'EOS'
+#!/bin/sh
+exec python3 -c 'import socket,os,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(os.path.join(os.environ["SEA_FORGE_ROOT"],"a.sock")); s.listen(1); time.sleep(30)'
+EOS
+cat > "$fk/p/s-1/godspeed" <<'EOS'
+#!/bin/sh
+echo '{"checks":[]}'; exit "${FAKE_DOCTOR_RC:-1}"
+EOS
+chmod +x "$fk/p/s-1/sea-forge-server" "$fk/p/s-1/godspeed"
+tar -czf "$srv/fake.tar.gz" -C "$fk/p" s-1
+fsha=$(sha "$srv/fake.tar.gz")
+for a in x86_64 aarch64; do
+    printf 'asset\tfake\tcore\to/r\tv1\t%s\tfake.tar.gz\t%s\tsea-forge-server,godspeed\n' "$a" "$fsha"
+done > "$T/fake.tsv"
+acc_run() { # doctor_rc extra_system_path
+    H=$T/acc$1$$; rm -rf "$H"; mkdir -p "$H"
+    HOME=$H GODSPEED_PREFIX=$H/prefix GODSPEED_BIN_DIR=$H/bin GODSPEED_MANIFEST=$T/fake.tsv GODSPEED_BASE_URL=file://$srv \
+        GODSPEED_ACCEPT_SYSTEM_PATH=/usr/bin:/bin${2:+:$2} FAKE_DOCTOR_RC=$1 \
+        sh "$acc" --skip-lazy --out "$H/ev.json" >"$H/out" 2>&1
+}
+if command -v python3 >/dev/null 2>&1; then
+    acc_run 1; rc=$?
+    [ $rc -eq 0 ] && ok "acceptance passes with degraded doctor (exit 1)" || { nok "acceptance passes with degraded doctor (rc=$rc)"; cat "$H/out"; }
+    acc_run 2; rc=$?
+    [ $rc -ne 0 ] && grep -q 'doctor_failed(rc=2)' "$H/ev.json" && ok "acceptance fails on broken doctor (exit 2)" || nok "acceptance fails on broken doctor (rc=$rc)"
+else
+    echo "skip - python3 missing, acceptance fakes not run"
+fi
+mkdir -p "$T/fakerust"; printf '#!/bin/sh\n' > "$T/fakerust/rustc"; chmod +x "$T/fakerust/rustc"
+acc_run 1 "$T/fakerust"; rc=$?
+[ $rc -eq 2 ] && grep -q 'not a clean host' "$H/out" && [ ! -e "$H/prefix" ] && ok "acceptance rejects a host where rustc is visible" || nok "acceptance rejects a host where rustc is visible (rc=$rc)"
 
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

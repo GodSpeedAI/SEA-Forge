@@ -34,17 +34,25 @@ HOME_DIR=${HOME:?}
 BIN_DIR=${GODSPEED_BIN_DIR:-$HOME_DIR/.local/bin}
 work=$(mktemp -d "${TMPDIR:-/tmp}/godspeed-accept.XXXXXX")
 server_pid=
+cell=
 cleanup() { [ -z "$server_pid" ] || { kill "$server_pid" 2>/dev/null; wait "$server_pid" 2>/dev/null; }; rm -rf "$work" "$cell"; }
 trap cleanup EXIT INT TERM
 failures=
-cell=
 
 # Toolchain-free: run everything with a PATH that has no cargo/rustup dirs.
 clean_path=$BIN_DIR
-for d in /usr/bin /bin; do clean_path=$clean_path:$d; done
+clean_path=$clean_path:${GODSPEED_ACCEPT_SYSTEM_PATH:-/usr/bin:/bin}
 tools_visible=
 for t in rustc cargo uv sudo; do
     p=$(PATH=$clean_path command -v "$t" 2>/dev/null) && tools_visible="$tools_visible $t=$p"
+done
+# Enforce the toolchain-free precondition: sudo is merely recorded, but a
+# visible compiler/uv means this is not a clean host and cannot PASS.
+for t in rustc cargo uv; do
+    if p=$(PATH=$clean_path command -v "$t" 2>/dev/null); then
+        echo "clean-host-acceptance: not a clean host: $t is visible on the constructed PATH ($p)" >&2
+        exit 2
+    fi
 done
 
 # 1. cold install
@@ -97,7 +105,8 @@ if [ -n "$server_pid" ]; then
     stop_server
 fi
 a1=$(now); setup_s=$(elapsed "$a0" "$a1")
-if [ -s "$work/doctor.json" ] && [ "$doctor_rc" -le 2 ]; then
+# doctor exits 0 (healthy) or 1 (degraded, expected on a fresh Cell); 2 is Broken.
+if [ -s "$work/doctor.json" ] && [ "$doctor_rc" -le 1 ]; then
     doctor_json=$(tr -d '\n' < "$work/doctor.json")
 else
     failures="$failures doctor_failed(rc=$doctor_rc)"
