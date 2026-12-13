@@ -50,11 +50,11 @@ run "$T/good.tsv" >"$T/o1" 2>&1; rc=$?
 [ "$("$H/bin/alpha")" = core-ok ] && ok "core binary runs through bin link" || nok "core binary runs through bin link"
 check "bin link points into prefix" sh -c "readlink '$H/bin/alpha' | grep -q '$H/prefix/bin/'"
 grep -q "GAP: delta" "$T/o1" && ok "gap is reported" || nok "gap is reported"
-check "lazy shim installed, tool not yet fetched" sh -c "[ -x '$H/bin/gamma' ] && [ ! -d '$H/prefix/store/gamma-v1-x86_64' ]"
+check "lazy shim installed, tool not yet fetched" sh -c "[ -x '$H/bin/gamma' ] && [ ! -d '$H/prefix/store/gamma-v1-'* ]"
 
 # 2. lazy fetch on first use
 [ "$(GODSPEED_BASE_URL=file://$srv "$H/bin/gamma" 2>/dev/null)" = lazy-ok ] && ok "lazy tool fetched and run on first use" || nok "lazy tool fetched and run on first use"
-check "lazy tool now a real link" sh -c "[ -d '$H/prefix/store/gamma-v1-x86_64' ] && [ -L '$H/prefix/bin/gamma' ]"
+check "lazy tool now a real link" sh -c "[ -d '$H/prefix/store/gamma-v1-'* ] && [ -L '$H/prefix/bin/gamma' ]"
 
 # 3. idempotent re-run (and offline: server gone, verified store reused)
 mv "$srv" "$T/srv.gone"
