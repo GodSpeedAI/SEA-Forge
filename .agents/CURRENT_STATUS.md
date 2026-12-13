@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 537
+**Status revision:** 538
 
-**Stage:** #111 SEA slice: authority_preview hardening pass 3 (limit reached)
+**Stage:** #111 SEA slice: clippy fix after hosted lint
 
-**Summary:** Third independent review (Codex gpt-6.3-astra) found 6 high, 9 medium, 3 low; the three-pass limit is reached with findings open. Fixed: a hold stream carrying another ledger's chain is refused. Open and recorded on PR 248: transport authentication audit for delegated and workload previews, reused-service opaque constraints, inherited decide replay not actor-bound, path-based ledger containment.
+**Summary:** Hosted lint failed on clippy::unnecessary_lazy_evaluations in the lineage_refs parser; replaced ok_or_else with ok_or. No behaviour change. Hardening review three-pass limit reached with findings open, recorded on PR 248.
 
 **Verified:**
-- Remote jobs after rebase on main: cep_preview 18/18, conformance_authority_preview 8/8
+- Remote clippy -D warnings stops first on pre-existing dead-code errors in sea-forge-sandbox socket_policy.rs on aarch64; no diagnostics remain in sea-forge-authority
+- Hosted x86_64 CI is authoritative
 
 **Limits:**
 - Three-pass limit reached with high findings open (see PR 248 comment)
-- Inherited and unchanged: decide replay not actor-bound; malformed on_behalf_of falls back to direct identity; path-based ledger containment

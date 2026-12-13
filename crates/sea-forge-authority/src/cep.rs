@@ -1169,11 +1169,9 @@ fn lineage_refs_of(envelope: &Value) -> Result<Vec<String>, CepAuthorityError> {
                 v.as_str()
                     .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
                     .map(str::to_string)
-                    .ok_or_else(|| {
-                        CepAuthorityError::Malformed(
-                            "lineage_refs members must be non-empty strings",
-                        )
-                    })
+                    .ok_or(CepAuthorityError::Malformed(
+                        "lineage_refs members must be non-empty strings",
+                    ))
             })
             .collect(),
         Some(_) => Err(CepAuthorityError::Malformed(
