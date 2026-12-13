@@ -13,6 +13,11 @@
 
 **Limits:**
 
+- The full A/A (about 12.5 h, about 17.9M tokens) was not started
+- Both pilot oracle runs recorded passed=false in about 40 s: the oracle (testcmd.sh bun install + bun test) outcome needs inspection before the full run
+- Cognate Workbench rounds scheduler (#229) is a separate repo and was not wired; decide() uses evaluate_comparison with arm-run lineage, not settle_comparison (which needs criterion_decision lineage)
+- Candidate arm commit does not exist yet; the candidate comparison needs the toolprune-applied branch
+- With no RealityTrace source configured on a SEA cell, observation verification is skipped (pre-#213 path) and SEA judges the caller-presented chain (cep_authority.rs); the RealityTrace-configured cell is the qualified path.
 - Open, not fixed here: H2 uid 997 also runs server-spawned workloads (a receipt signature or a separate workload uid needs an owner decision); M3 Horizon installer does not verify COGNATE_SEA_FORGE_SERVER_UID against id -u of the gateway account; M4 request-id namespace is global (claim is recorded before authorization); M5 audit-granted actors read stored settlement packets by design
 - H1 residual: a receipt is first-call only by owner-approved design; Cognate now waits 125 s instead of 5 s so a slow settlement is not cut off, but a crash after send still loses the receipt
 - Full workspace gates not run
@@ -25,4 +30,4 @@
 - crates/sea-forge-cli/src/commands/receipt_relay.rs
 - crates/sea-forge-server/src/identity.rs
 - crates/sea-forge-server/tests/current_uid_probe.rs
-- /home/sprime01/projects/_overnight-20261213/notes/report-117-hardening.md
+- .agents/reports/117-hardening-review.md

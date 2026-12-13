@@ -1,17 +1,25 @@
 //! #117 hardening: the uid probe must not trust a file another local user planted at its predictable path.
 #![cfg(target_os = "linux")]
 
+/// Removes the planted link even when an assertion panics.
+struct Cleanup(std::path::PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[test]
 fn a_planted_probe_file_is_never_adopted() {
-    let probe = std::env::temp_dir().join(format!("sea-forge-uid-probe-{}", std::process::id()));
-    // Stand-in for another user's pre-created file: it exists as a symlink the probe must not follow or reuse.
-    let target = std::env::temp_dir().join(format!("uid-probe-target-{}", std::process::id()));
+    // The write target lives in an isolated temporary directory, never at a predictable path.
+    let sandbox = tempfile::tempdir().unwrap();
+    let target = sandbox.path().join("target");
     std::fs::write(&target, b"x").unwrap();
+    // The legacy probe path, planted as a symlink the probe must not follow or reuse.
+    let probe = std::env::temp_dir().join(format!("sea-forge-uid-probe-{}", std::process::id()));
     let _ = std::fs::remove_file(&probe);
     std::os::unix::fs::symlink(&target, &probe).unwrap();
-    // Reads the symlink target's metadata only if the probe opened it; the probe must instead refuse or
-    // replace it without ever touching the planted target's ownership. Either way the answer is the
-    // process's own uid, and the planted target is left untouched.
+    let _cleanup = Cleanup(probe);
     let uid = sea_forge_server::identity::current_uid();
     let own = std::fs::metadata("/proc/self").map(|m| {
         use std::os::unix::fs::MetadataExt;
@@ -23,8 +31,6 @@ fn a_planted_probe_file_is_never_adopted() {
         "the planted target must not be written through"
     );
     assert_eq!(uid, own.ok());
-    let _ = std::fs::remove_file(&probe);
-    let _ = std::fs::remove_file(&target);
 }
 
 #[test]
