@@ -280,3 +280,133 @@ fn a_preview_does_not_change_what_decide_does_next() {
     assert_eq!(decision_of(&da), decision_of(&db));
     assert_eq!(da.decision.reason_codes, db.decision.reason_codes);
 }
+
+// ---- hardening pass 1 (#111) ----
+
+#[test]
+fn preview_with_lineage_on_an_empty_root_creates_nothing() {
+    // H1: lineage validation used the directory-creating ledger open.
+    let f = fixture(&rules());
+    let mut req = request(&f.world, "op-l", "action", "run.start", "a");
+    req["lineage_refs"] = json!(["env-authority_request-op-other"]);
+    let before = snapshot(f.root.path());
+    let p = f.service().preview(&req, &caller());
+    assert_eq!(p.outcome, PreviewOutcome::WouldAllow, "{p:?}");
+    assert_eq!(snapshot(f.root.path()), before);
+    assert!(!f.root.path().join("ledgers").exists());
+    // And an approval-bearing (rejected) request with lineage also creates nothing.
+    let mut ap = req.clone();
+    ap["extensions"]["godspeed.authority_request"]["approval_id"] = json!("apr-op-x");
+    assert_eq!(
+        f.service().preview(&ap, &caller()).outcome,
+        PreviewOutcome::Indeterminate
+    );
+    assert_eq!(snapshot(f.root.path()), before);
+}
+
+#[test]
+fn malformed_lineage_is_never_previewed_as_allow_and_decide_refuses_it() {
+    // H5: a non-array container or a non-string member was silently dropped.
+    let f = fixture(&rules());
+    for bad in [json!("not-an-array"), json!([1]), json!(["ok", null])] {
+        let mut req = request(&f.world, "op-ml", "action", "run.start", "a");
+        req["lineage_refs"] = bad.clone();
+        let p = f.service().preview(&req, &caller());
+        assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{bad}: {p:?}");
+        assert!(f.service().decide(&req, &caller()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_recorded_decision_is_not_previewed_for_a_different_actor() {
+    // H2: the replayed outcome belongs to the actor that asked.
+    let f = fixture(&rules());
+    let req = request(&f.world, "op-a", "action", "run.start", "a");
+    f.service().decide(&req, &caller()).unwrap();
+    assert_eq!(
+        f.service().preview(&req, &caller()).outcome,
+        PreviewOutcome::WouldAllow
+    );
+    let other = Actor {
+        actor_id: "someone-else".into(),
+        role: ActorRole::Service,
+    };
+    let p = f.service().preview(&req, &other);
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+}
+
+#[test]
+fn a_tampered_ledger_never_previews_an_allow() {
+    // H4: history that fails its hash chain cannot establish an outcome.
+    let f = fixture(&rules());
+    let req = request(&f.world, "op-t", "action", "run.start", "a");
+    f.service().decide(&req, &caller()).unwrap();
+    let entries = f.root.path().join("ledgers").join("cognate-authority");
+    let path = walk(&entries)
+        .into_iter()
+        .find(|p| p.ends_with("entries.jsonl"))
+        .expect("entries file");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("run.start"));
+    std::fs::write(&path, text.replacen("run.start", "run.stArt", 1)).unwrap();
+    let p = f.service().preview(&req, &caller());
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_ledger_never_previews_an_allow() {
+    // H3: an inaccessible stream must not read as "no history".
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(&rules());
+    let req = request(&f.world, "op-u", "action", "run.start", "a");
+    f.service().decide(&req, &caller()).unwrap();
+    let dir = f.root.path().join("ledgers").join("cognate-authority");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let other = request(&f.world, "op-u2", "action", "run.start", "a");
+    let p = f.service().preview(&other, &caller());
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+}
+
+#[test]
+fn previews_leave_the_live_engines_issued_decisions_untouched() {
+    // M4: observable state, not just the next verdict.
+    let f = fixture(&rules());
+    let before = f.engine.issued_decision_count();
+    for _ in 0..3 {
+        f.service().preview(
+            &request(&f.world, "op-i", "action", "run.start", "a"),
+            &caller(),
+        );
+    }
+    assert_eq!(f.engine.issued_decision_count(), before);
+    f.service()
+        .decide(
+            &request(&f.world, "op-i", "action", "run.start", "a"),
+            &caller(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_decision_the_commit_would_refuse_is_never_previewed_as_allow() {
+    // M1: the commit redaction-checks the serialized decision (it carries the claims), not only the envelope.
+    let f = fixture(&rules());
+    let mut req = request(&f.world, "op-rd", "action", "run.start", "a");
+    req["extensions"]["godspeed.authority_request"]["claims"] =
+        json!({"note": "the password is hunter2"});
+    let before = snapshot(f.root.path());
+    let p = f.service().preview(&req, &caller());
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+    assert!(f.service().decide(&req, &caller()).is_err());
+    assert_eq!(
+        snapshot(f.root.path())
+            .iter()
+            .filter(|(p, _)| p.ends_with("entries.jsonl"))
+            .count(),
+        0,
+        "no entry appended by the refused decide; before had {}",
+        before.len()
+    );
+}

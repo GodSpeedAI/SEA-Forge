@@ -316,8 +316,9 @@ async fn preview_agrees_with_a_denial() {
 
 #[tokio::test]
 async fn unknown_or_malformed_requests_are_never_would_allow() {
-    let (_root, cell) = boot(true).await;
+    let (root, cell) = boot(true).await;
     let mut c = cell.connect().await;
+    let before = snapshot(root.path());
     let ghost = format!("world:demo@sha256:{}", "d".repeat(64));
     let mut malformed = request(&world_ref(), "op-m", "action", "run.start");
     malformed["extensions"]["godspeed.authority_request"]["operation_kind"] = json!("bogus");
@@ -334,6 +335,7 @@ async fn unknown_or_malformed_requests_are_never_would_allow() {
             "{response}"
         );
         assert_ne!(response["authority_preview"]["authority_claim"], true);
+        assert_eq!(snapshot(root.path()), before, "a refused preview wrote");
     }
 }
 
@@ -341,7 +343,7 @@ async fn unknown_or_malformed_requests_are_never_would_allow() {
 async fn a_preview_response_is_not_accepted_as_authority_input() {
     // No verb takes a preview as input: a preview body offered as an authority_request envelope is
     // refused as malformed, and offered to settle/evidence it is refused, never allowed.
-    let (_root, cell) = boot(true).await;
+    let (root, cell) = boot(true).await;
     let mut c = cell.connect().await;
     let preview = c
         .call(preview_verb(request(
@@ -352,6 +354,9 @@ async fn a_preview_response_is_not_accepted_as_authority_input() {
         )))
         .await;
     assert_eq!(outcome(&preview), "would_allow");
+    // The authority ledger (not request admission, which the real verb legitimately records).
+    let authority = root.path().join("ledgers").join("cognate-authority");
+    let before = snapshot(&authority);
     let as_request = c.call(verb(preview.clone(), "op-forged")).await;
     assert!(as_request.get("envelope").is_none(), "{as_request}");
     assert!(as_request.get("error").is_some(), "{as_request}");
@@ -361,4 +366,14 @@ async fn a_preview_response_is_not_accepted_as_authority_input() {
         .await;
     assert!(as_settle.get("error").is_some(), "{as_settle}");
     assert!(as_settle.get("envelope").is_none(), "{as_settle}");
+    // Refusal is not enough: the refused calls must also have left storage as they found it.
+    assert_eq!(
+        snapshot(&authority),
+        before,
+        "a refused call wrote a decision"
+    );
+    assert!(
+        !authority.exists(),
+        "no authority ledger may exist: nothing was ever decided"
+    );
 }

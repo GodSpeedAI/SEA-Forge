@@ -876,16 +876,7 @@ pub fn parse_request(
                 Some(text(envelope, &format!("{ns}/approval_id"), "approval_id")?.to_string())
             }
         },
-        lineage_refs: envelope
-            .get("lineage_refs")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        lineage_refs: lineage_refs_of(envelope)?,
         transition_ref: match envelope.pointer(&format!("{ns}/transition_ref")) {
             None | Some(Value::Null) => None,
             Some(_) => {
@@ -1153,6 +1144,25 @@ fn approval_id_for(operation_id: &str) -> String {
 }
 
 /// The action a request asks for, as the decision records it. It is also what a retry is compared against.
+/// `lineage_refs`, every member a string. An absent field is empty; a non-array or a non-string member is
+/// refused, never dropped: a dropped member would skip the cross-world check it exists to feed (#111).
+fn lineage_refs_of(envelope: &Value) -> Result<Vec<String>, CepAuthorityError> {
+    match envelope.get("lineage_refs") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str().map(str::to_string).ok_or_else(|| {
+                    CepAuthorityError::Malformed("lineage_refs members must be strings")
+                })
+            })
+            .collect(),
+        Some(_) => Err(CepAuthorityError::Malformed(
+            "lineage_refs must be an array of strings",
+        )),
+    }
+}
+
 fn request_action(request: &ParsedRequest) -> AuthorityAction {
     let mut parameters = json!({
         "operation_name": request.operation_name,
@@ -1428,8 +1438,16 @@ impl CepAuthorityService<'_> {
     /// A transition exists exactly when its allow decision does: there is no second fact to drift from it.
     pub fn transitions(&self) -> Result<Vec<TransitionFact>, CepAuthorityError> {
         let entries = self.ledger()?.read_entries()?;
+        Ok(transitions_in(&entries))
+    }
+}
+
+/// [`CepAuthorityService::transitions`] over entries already read, so a read-only caller never opens a
+/// writable ledger.
+fn transitions_in(entries: &[LedgerEntry]) -> Vec<TransitionFact> {
+    {
         let mut out = Vec::new();
-        for entry in &entries {
+        for entry in entries {
             let Some(key) = entry.idempotency_key.as_deref() else {
                 continue;
             };
@@ -1471,20 +1489,28 @@ impl CepAuthorityService<'_> {
                 record,
             });
         }
-        Ok(out)
+        out
     }
+}
 
+impl CepAuthorityService<'_> {
     /// A lineage stays in one world. If a request cites an envelope this authority decided in another world, the
     /// only thing that licenses that is an allowed transition from that world to this one, cited as
     /// `transition_ref`. Work already decided stays pinned to its world and is never re-pinned; a request in the
     /// new world carries it forward explicitly. Cited ids this ledger never decided are not judged here.
-    fn check_lineage_worlds(&self, request: &ParsedRequest) -> Result<(), CepAuthorityError> {
+    ///
+    /// Takes the ledger `entries` it judges against (read once by the caller), so a read-only preview never
+    /// opens a writable ledger here.
+    fn check_lineage_worlds(
+        &self,
+        request: &ParsedRequest,
+        entries: &[LedgerEntry],
+    ) -> Result<(), CepAuthorityError> {
         if request.lineage_refs.is_empty() {
             return Ok(());
         }
-        let entries = self.ledger()?.read_entries()?;
         let mut crossed: Vec<String> = Vec::new();
-        for entry in &entries {
+        for entry in entries {
             let Ok(decision) = serde_json::from_value::<AuthorityDecision>(entry.payload.clone())
             else {
                 continue;
@@ -1513,7 +1539,7 @@ impl CepAuthorityService<'_> {
                 crossed.join(", ")
             )));
         };
-        let transitions = self.transitions()?;
+        let transitions = transitions_in(entries);
         let licensed = transitions
             .iter()
             .find(|t| &t.ledger_entry == transition_ref)
@@ -2123,21 +2149,15 @@ impl CepAuthorityService<'_> {
         engine: &PolicyAuthorityEngine,
         request: &ParsedRequest,
         caller: &Actor,
-        ledger: &LedgerStream,
+        entries: &[LedgerEntry],
         holds: &dyn Fn() -> Result<std::collections::BTreeSet<String>, ForgeError>,
     ) -> Result<(AuthorityDecision, bool), CepAuthorityError> {
         let mut decision = self.evaluate_with(engine, request, caller)?;
         self.bind_contract(request, &mut decision);
         // Bind the approved criterion before any other allow path can run, so a bad binding denies the
         // operation and is never overridden (an approval branch only acts on an escalation or floor allow).
-        {
-            let entries = ledger.read_entries()?;
-            self.bind_criterion(request, caller, &entries, &mut decision);
-        }
-        {
-            let entries = ledger.read_entries()?;
-            self.check_scope(request, &entries, &mut decision);
-        }
+        self.bind_criterion(request, caller, entries, &mut decision);
+        self.check_scope(request, entries, &mut decision);
 
         // Floor: a move across a semantic change needs a human whatever policy says. A policy allow becomes an
         // approvable escalation; a deny stays a deny.
@@ -2161,10 +2181,7 @@ impl CepAuthorityService<'_> {
                 .push("floor:semantic_closure_differs".into());
         }
 
-        {
-            let entries = ledger.read_entries()?;
-            self.triage(request, &entries, holds, &mut decision);
-        }
+        self.triage(request, entries, holds, &mut decision);
         Ok((decision, floor_allow))
     }
 
@@ -2178,8 +2195,10 @@ impl CepAuthorityService<'_> {
         caller: &Actor,
     ) -> Result<CepDecision, CepAuthorityError> {
         let request = parse_request(envelope, self.worlds)?;
-        self.check_lineage_worlds(&request)?;
         let ledger = self.ledger()?;
+        if !request.lineage_refs.is_empty() {
+            self.check_lineage_worlds(&request, &ledger.read_entries()?)?;
+        }
         if request.approval_ref.is_none() {
             if let Some(replay) = self.replay_decision(&ledger, envelope, &request)? {
                 return Ok(replay);
@@ -2192,8 +2211,9 @@ impl CepAuthorityService<'_> {
                 return Ok(recovered);
             }
         }
+        let phase_entries = ledger.read_entries()?;
         let (mut decision, floor_allow) =
-            self.read_phase(self.engine, &request, caller, &ledger, &|| {
+            self.read_phase(self.engine, &request, caller, &phase_entries, &|| {
                 crate::decision_holds::active(self.root)
             })?;
         let mut note = ApprovalNote::default();
@@ -2333,25 +2353,49 @@ impl CepAuthorityService<'_> {
         }
     }
 
+    /// The decision ledger's entries for a preview: verified against their chain and read under the shared
+    /// stream lock, without creating anything. A stream that does not exist yet is empty history; a stream
+    /// that exists but cannot be inspected, locked or verified is an error.
+    fn preview_snapshot(&self) -> Result<Vec<LedgerEntry>, CepAuthorityError> {
+        let ledger = LedgerStream::open_existing(self.root, LEDGER_ID, "sea-forge-cep-authority")?;
+        match std::fs::symlink_metadata(ledger.entries_path()) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Absent entries are only "empty" if the parent is itself readable.
+                let parent = ledger.entries_path();
+                let parent = parent.parent().unwrap_or(self.root);
+                match std::fs::symlink_metadata(parent) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(ForgeError::io("inspect ledger stream", e).into()),
+                }
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(ForgeError::io("inspect ledger entries", error).into()),
+        }
+        Ok(ledger.verified_snapshot_locked()?)
+    }
+
     fn preview_inner(
         &self,
         envelope: &Value,
         caller: &Actor,
     ) -> Result<CepPreview, CepAuthorityError> {
         let request = parse_request(envelope, self.worlds)?;
-        self.check_lineage_worlds(&request)?;
         if request.approval_ref.is_some() {
             // Spending an approval is a commit; its outcome is not previewable.
             return Ok(CepPreview::indeterminate("approval_use_not_previewable"));
         }
-        let ledger = LedgerStream::open_existing(self.root, LEDGER_ID, "sea-forge-cep-authority")?;
+        // One verified, non-creating snapshot for the whole read phase: history that cannot be read or
+        // fails its chain is an error (never "no history"), and every check sees the same generation.
+        let entries = self.preview_snapshot()?;
+        self.check_lineage_worlds(&request, &entries)?;
         let key = escalation_key(&request.operation_id);
-        let entries = ledger.read_entries()?;
         let decision = if let Some(entry) = entries.iter().find(|e| {
             e.record_kind == "authority_decision"
                 && e.idempotency_key.as_deref() == Some(key.as_str())
         }) {
-            // A retry returns the recorded decision; preview says the same.
+            // A retry returns the recorded decision; preview says the same, but only to the actor that asked.
             let stored: AuthorityDecision =
                 serde_json::from_value(entry.payload.clone()).map_err(|e| {
                     CepAuthorityError::Internal(format!("stored decision unreadable: {e}"))
@@ -2359,14 +2403,22 @@ impl CepAuthorityService<'_> {
             if stored.operation != request_action(&request) {
                 return Ok(CepPreview::indeterminate("ledger_integrity_error"));
             }
+            if text_at(&entry.payload, "/action_request/actor/actor_id") != caller.actor_id {
+                return Ok(CepPreview::indeterminate("recorded_for_another_actor"));
+            }
             stored
         } else {
             let engine = PolicyAuthorityEngine::new(self.bundle.clone())?;
-            let (mut decision, _) = self.read_phase(&engine, &request, caller, &ledger, &|| {
-                crate::decision_holds::active_read_only(self.root)
-            })?;
+            let (mut decision, _) =
+                self.read_phase(&engine, &request, caller, &entries, &|| {
+                    crate::decision_holds::active_read_only(self.root)
+                })?;
             self.bind_criteria(&mut decision);
             self.precheck_envelope(envelope, &request, &decision, &ApprovalNote::default())?;
+            // The commit also redaction-checks the serialized decision, which carries the claims.
+            sea_forge_ledger::types::check_redaction(
+                &serde_json::to_value(&decision).map_err(ForgeError::from)?,
+            )?;
             decision
         };
         let reasons = decision.reason_codes.clone();
