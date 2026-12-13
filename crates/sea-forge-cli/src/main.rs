@@ -325,6 +325,21 @@ enum Command {
         #[arg(long)]
         world: String,
     },
+    /// Run a frozen legacy contract (Loop 1, #166) as an experiment Task on the converged path.
+    Experiment {
+        #[command(subcommand)]
+        action: ExperimentCommand,
+        #[arg(long, default_value = ".sea-forge")]
+        root: PathBuf,
+        #[arg(long, default_value = "owner")]
+        scope: String,
+        /// Legacy contract id (read from the protected contracts root, verified against its manifest).
+        #[arg(long)]
+        contract: String,
+        /// `aa` (baseline against baseline) or `candidate`.
+        #[arg(long)]
+        kind: String,
+    },
     /// Read improvement settlements back: one card per operation, one digest per ISO week.
     Disposition {
         #[command(subcommand)]
@@ -338,6 +353,45 @@ enum Command {
         action: AgentCommand,
         #[arg(long, default_value = ".sea-forge")]
         root: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExperimentCommand {
+    /// Map the contract to a declaration and freeze it (idempotent; a substitution is refused).
+    Freeze,
+    /// Run one arm: each run is admitted against the frozen ceilings and committed; stops are recorded.
+    RunArm {
+        #[arg(long)]
+        arm: String,
+        /// `<arm>=<full commit>`; repeatable.
+        #[arg(long = "arm-commit")]
+        arm_commit: Vec<String>,
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        scratch: PathBuf,
+        #[arg(long, default_value = "scripts/improvement/arm_run_once.py")]
+        script: PathBuf,
+        /// Agent command (the legacy one is `bash <abs>/claude-agent.sh`).
+        #[arg(long)]
+        agent_cmd: String,
+        /// Oracle command (the legacy one is `bash <abs>/testcmd.sh`).
+        #[arg(long)]
+        test_cmd: String,
+        /// Bound this call to N runs (a pilot).
+        #[arg(long)]
+        max_runs: Option<usize>,
+        /// Lower (never raise) the declared token ceilings, for a pilot.
+        #[arg(long)]
+        max_experiment_tokens: Option<u64>,
+    },
+    /// Feed the arm results to the frozen rule and commit the comparison settlement.
+    Decide {
+        #[arg(long)]
+        arm_a: String,
+        #[arg(long)]
+        arm_b: String,
     },
 }
 
@@ -1189,6 +1243,52 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             }
             .map_err(|e| (1, e))
         }
+        Command::Experiment {
+            action,
+            root,
+            scope,
+            contract,
+            kind,
+        } => match action {
+            ExperimentCommand::Freeze => {
+                commands::experiment::freeze(&root, &contract, &scope, &kind)
+                    .map(|()| 0)
+                    .map_err(|e| (1, e))
+            }
+            ExperimentCommand::RunArm {
+                arm,
+                arm_commit,
+                repo,
+                scratch,
+                script,
+                agent_cmd,
+                test_cmd,
+                max_runs,
+                max_experiment_tokens,
+            } => commands::experiment::run(
+                &root,
+                &commands::experiment::RunArmOptions {
+                    id: &contract,
+                    scope: &scope,
+                    kind: &kind,
+                    arm: &arm,
+                    arm_commits: &arm_commit,
+                    repo: &repo,
+                    scratch: &scratch,
+                    script: &script,
+                    agent_cmd: &agent_cmd,
+                    test_cmd: &test_cmd,
+                    max_runs,
+                    max_experiment_tokens,
+                },
+            )
+            .map_err(|e| (1, e)),
+            ExperimentCommand::Decide { arm_a, arm_b } => {
+                commands::experiment::decision(&root, &contract, &scope, &kind, &arm_a, &arm_b)
+                    .map(|()| 0)
+                    .map_err(|e| (1, e))
+            }
+        },
         Command::Disposition { action, root } => match action {
             DispositionCommand::Card { operation } => {
                 commands::disposition::card(&root, &operation).map(|()| 0)

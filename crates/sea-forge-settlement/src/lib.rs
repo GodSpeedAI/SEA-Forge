@@ -7,6 +7,7 @@ pub mod comparison;
 pub mod criterion;
 pub mod declaration;
 pub mod experiment_rules;
+pub mod experiment_task;
 
 pub use criterion::{
     commit_criterion_decision, committed_criterion_decision, evaluate_criterion, settle_criterion,

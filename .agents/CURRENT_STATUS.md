@@ -1,24 +1,34 @@
 # Current status
 
-**Status revision:** 524
+**Status revision:** 525
 
-**Stage:** #118 criterion 4 slice 1: blocking settlement negatives at the authority boundary
+**Stage:** Loop 1 as an experiment Task on the converged path (#166): entry point, contract mapping, fail-closed arm ceilings, pilot
 
-**Summary:** Added crates/sea-forge-authority/tests/cep_118_settlement_negatives.rs: 9 tests proving wrong lineage, unsupported profile, unknown and mismatched world, changed criteria on the receipt path, inadequate corroboration and an interrupted operation without outcome each prevent settlement. No production code changed; no gap found.
+**Summary:** Added sea_forge_settlement::experiment_task (legacy cognate-toolprune-1a to cge.experiment-declaration.v1 keeping contract:7572d5e1..., ArmLedger with per-run/arm/experiment fail-closed ceilings and sticky recorded stop, run_arm with ledger resume, decide over the six-rule evaluator), `sea-forge experiment freeze|run-arm|decide`, and scripts/improvement/arm_run_once.py reusing the legacy one_run usage accounting. 2-run pilot executed on a throwaway cell root.
 
 **Verified:**
 
-- Remote job 20261213-031841-8d02eb exit 0: cargo test -p sea-forge-authority --locked --test cep_118_settlement_negatives --test cep_m0_ordinary_case: 15 passed, 0 failed (9 new, 6 M0)
-- Remote job 20261213-032329-57df1c exit 0: cargo clippy -p sea-forge-authority --all-targets --locked -- -D warnings -A dead_code
+- Remote cargo test -p sea-forge-settlement --locked: 102 passed, 0 failed (14 new in tests/experiment_task.rs: mapping, round trip, tamper/short/missing refusals, ceilings, restart-sticky stop, unknown usage, decision, freeze immutability)
+- Remote clippy (no -D warnings; sea-forge-sandbox has pre-existing dead-code errors under -D on the aarch64 worker): no warnings in the new files
+- Local debug build of sea-forge-cli; `experiment freeze` against the real /var/lib/godspeed contract printed contract:7572d5e1c5b98d30b306e56f416da056023842e93978d09d983dbd08fa6fb6e0
+- Pilot: 2 runs (arm A and B, task T001 repeat 1, status ok), 50,732 + 39,562 = 90,294 counted tokens under a 300,000 cap
 
 **Limits:**
 
-- Plain clippy -D warnings fails remotely on pre-existing dead-code errors in sea-forge-sandbox socket_policy.rs (job 20261213-032116-32a97f); verified with -A dead_code
-- Interrupted-operation retry across a server restart is proven by the existing sea-forge-server correlation test, not re-run here
-- #118 criteria 1-3, 5, 6 remain open
+- The full A/A (about 12.5 h, about 17.9M tokens) was not started
+- Both pilot oracle runs recorded passed=false in about 40 s: the oracle (testcmd.sh bun install + bun test) outcome needs inspection before the full run
+- Cognate Workbench rounds scheduler (#229) is a separate repo and was not wired; decide() uses evaluate_comparison with arm-run lineage, not settle_comparison (which needs criterion_decision lineage)
+- Candidate arm commit does not exist yet; the candidate comparison needs the toolprune-applied branch
 
-**Next:** Coordinator integrates ticket/118-settlement-negatives; slice 2 covers the remaining #118 criteria.
+**Next:** Inspect the pilot oracle failure, then run the full A/A per the PR description; owner go-ahead needed for the billed batch.
 
 **Evidence:**
 
-- crates/sea-forge-authority/tests/cep_118_settlement_negatives.rs
+- crates/sea-forge-settlement/src/experiment_task.rs
+- crates/sea-forge-settlement/tests/experiment_task.rs
+- crates/sea-forge-cli/src/commands/experiment.rs
+- scripts/improvement/arm_run_once.py
+
+**Spec:** GodSpeedAI/SEA-Forge#166
+
+**Ledger:** .agents/OBSERVED_DEBT.md

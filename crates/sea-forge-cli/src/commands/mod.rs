@@ -6,6 +6,7 @@ pub mod case;
 pub mod contract;
 pub mod disposition;
 pub mod env;
+pub mod experiment;
 pub mod federation;
 pub mod improve;
 pub mod inspect;
