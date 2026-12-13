@@ -24,10 +24,17 @@ fn stream(root: &Path) -> Result<LedgerStream, sea_forge_core::errors::ForgeErro
     LedgerStream::open(root, STREAM, "sea-forge-cep-authority")
 }
 
-/// Operation types under a standing hold: every hold not cleared by a later clear, in stream order.
-pub fn active(root: &Path) -> Result<BTreeSet<String>, sea_forge_core::errors::ForgeError> {
+/// [`active`] without creating the stream: a missing stream holds nothing. For read-only previews.
+pub fn active_read_only(
+    root: &Path,
+) -> Result<BTreeSet<String>, sea_forge_core::errors::ForgeError> {
+    let stream = LedgerStream::open_existing(root, STREAM, "sea-forge-cep-authority")?;
+    Ok(held_in(&stream.read_entries()?))
+}
+
+fn held_in(entries: &[LedgerEntry]) -> BTreeSet<String> {
     let mut held = BTreeSet::new();
-    for entry in stream(root)?.read_entries()? {
+    for entry in entries {
         let Some(ty) = entry.payload.get("operation_type").and_then(Value::as_str) else {
             continue;
         };
@@ -41,7 +48,12 @@ pub fn active(root: &Path) -> Result<BTreeSet<String>, sea_forge_core::errors::F
             _ => {}
         }
     }
-    Ok(held)
+    held
+}
+
+/// Operation types under a standing hold: every hold not cleared by a later clear, in stream order.
+pub fn active(root: &Path) -> Result<BTreeSet<String>, sea_forge_core::errors::ForgeError> {
+    Ok(held_in(&stream(root)?.read_entries()?))
 }
 
 /// The operation type of `reverted`'s allow decision when that decision was automatic.

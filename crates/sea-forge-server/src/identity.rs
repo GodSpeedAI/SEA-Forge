@@ -1055,6 +1055,8 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::Ask { .. }
         | Request::AgentProbe { .. }
         | Request::AuthorityRequest { .. }
+        // Reveals the policy outcome for the verified caller only; commits nothing.
+        | Request::AuthorityPreview { .. }
         | Request::AuthorityApproval { .. }
         | Request::AuthorityPromote { .. }
         | Request::AuthorityRepin { .. }

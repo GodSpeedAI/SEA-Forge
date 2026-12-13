@@ -410,6 +410,37 @@ pub fn transitions(config: &ServerConfig, root: &Path) -> Value {
     })
 }
 
+/// `authority_preview`: what [`respond`] would decide for `envelope` as `caller`, with nothing recorded.
+///
+/// # What this is not
+///
+/// It is **not** an authority decision and no authority claim: the answer has no ledger entry behind it, so
+/// there is nothing to verify it against, and no verb (`authority_request`, `authority_settle`, ...) reads
+/// it. `would_allow` means only "policy evaluated now would allow"; the real decision is still made, and
+/// recorded, by `authority_request`. Any failure is `indeterminate`, never `would_allow`.
+pub fn preview(config: &ServerConfig, root: &Path, envelope: &Value, caller: &Actor) -> Value {
+    with_service(config, root, |service| {
+        let result = service.preview(envelope, caller);
+        preview_body(result.outcome.as_str(), &result.reasons)
+    })
+}
+
+/// A fail-closed preview body for a failure outside the service.
+pub fn preview_indeterminate(reason: &str) -> Value {
+    preview_body("indeterminate", &[reason.to_string()])
+}
+
+fn preview_body(outcome: &str, reasons: &[String]) -> Value {
+    json!({
+        "authority_preview": {
+            "outcome": outcome,
+            "reasons": reasons,
+            "authority_claim": false,
+            "committed": false,
+        }
+    })
+}
+
 pub fn respond(config: &ServerConfig, root: &Path, envelope: &Value, caller: &Actor) -> Value {
     with_service(config, root, |service| {
         match service.decide(envelope, caller) {

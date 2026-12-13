@@ -163,6 +163,8 @@ Before execution, the CLI commits:
 2. `authority_decision`, carrying the verdict, matched rule, reasons, policy bundle hash, action hash, and identity binding hash.
 3. `authority_evidence`, when evidence is prepared for the decision.
 
+The server verb `authority_preview` (#111) answers what `authority_request` would decide for the same envelope and the same verified caller, with no ledger entry, no directory and no approval use: `{"authority_preview": {"outcome": "would_allow" | "would_deny" | "requires_approval" | "indeterminate", "reasons": [...], "authority_claim": false, "committed": false}}`. It is not an authority decision and no verb accepts it as authority input. Any failure is `indeterminate`; clients of an older server treat `unknown verb` as `indeterminate`.
+
 `authority.json` is a materialized view of the run's committed decisions. `authority/decisions.jsonl` and `authority/active-policy.json` are rebuildable mirrors, not source truth.
 
 ---

@@ -926,6 +926,16 @@ pub enum Request {
         #[serde(default)]
         require_hardened: bool,
     },
+    /// Read-only preview of what `authority_request` would decide for the same envelope as the same
+    /// verified caller. **Not an authority claim**: nothing is recorded (no ledger entry, no directory,
+    /// no approval use), the reply says `authority_claim: false, committed: false`, and no verb accepts
+    /// it as authority input. No `request_id`: there is nothing to replay. An older server answers
+    /// `unknown verb`; clients treat that as `indeterminate`, never as allow.
+    AuthorityPreview {
+        envelope: serde_json::Value,
+        #[serde(default)]
+        require_hardened: bool,
+    },
     /// Resolve a Cognate escalation (migration Stage 7). `resolution` is `approved` or `rejected`;
     /// policy decides whether the verified actor may. `request_id` makes the resolution replayable.
     AuthorityApproval {
@@ -3485,6 +3495,36 @@ pub async fn handle_request_as(
             record_outcome(state, request_id.as_deref(), "authority.request", &response);
             response
         }
+        Request::AuthorityPreview {
+            envelope,
+            require_hardened,
+        } => match verified {
+            Some(actor) => {
+                let config = state.config();
+                if let Some(refusal) = require_hardened
+                    .then(|| cep_authority::require_hardened_profile(&config))
+                    .flatten()
+                {
+                    refusal
+                } else {
+                    let caller = sea_forge_core::types::Actor {
+                        actor_id: actor.actor_id().to_string(),
+                        role: verified_role.clone(),
+                    };
+                    let root = state.root.clone();
+                    tokio::task::spawn_blocking(move || {
+                        cep_authority::preview(&config, &root, &envelope, &caller)
+                    })
+                    .await
+                    .unwrap_or_else(|_| cep_authority::preview_indeterminate("preview_task_failed"))
+                }
+            }
+            // Same as authority_request: the outcome is revealed to a verified actor only.
+            None => serde_json::json!({
+                "error": "authority_preview requires a verified socket identity",
+                "error_class": "identity_required",
+            }),
+        },
         Request::AuthorityApproval {
             approval_id,
             resolution,
