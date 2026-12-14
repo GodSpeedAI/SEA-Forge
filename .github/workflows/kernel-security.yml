@@ -270,6 +270,14 @@ jobs:
           grep . /etc/subuid /etc/subgid
           ls -l /usr/bin/newuidmap /usr/bin/newgidmap
           python3 --version
+          # The workload child maps one uid, so every host identity is unmapped and only the
+          # 'other' bits decide traversal to the helper binary under the checkout (disposable VM).
+          for dir in /home/runner /home/runner/work "$(pwd)"; do
+            if [ "$(stat -c '%A' "$dir" | cut -c8)" != x ]; then
+              sudo chmod o+rx "$dir"
+            fi
+            ls -ld "$dir"
+          done
 
       - name: Install Devbox
         uses: jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e # v0.16.0

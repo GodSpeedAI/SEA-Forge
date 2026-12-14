@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 542
+**Status revision:** 543
 
-**Stage:** #117 hosted real-kernel key isolation job
+**Stage:** #117 hosted key isolation job: helper traversal
 
-**Summary:** Adds the hosted job workload-key-isolation (linux) to kernel-security.yml: installs uidmap, ensures subuid/subgid ranges for the runner, and runs the ignored workload_key_isolation test with SEA_FORGE_REQUIRE_WORKLOAD_ISOLATION=1 so a skip fails. Settlement receipts now carry the same ledger proof a decision does: CepAuthorityService::prove_settlement proves the settlement's committed entry and refuses to vouch for a receipt whose ledger id, entry ulid, payload hash or envelope id do not match it; settle_receipt attaches `proof` or `proof_unavailable`, and the receipt relay accepts exactly those keys. When ledger_signing is configured the server refuses (workload_shares_signing_uid) any workload class that runs as the server uid (local, jail, unknown), at the case-dispatch and ACP delegation launch points; isolated and openshell stay allowed and no-signing dev is unchanged. A source-scan test pins the signing surface. The real-kernel key/socket isolation test is ignored and needs /etc/subuid and newuidmap.
+**Summary:** The hosted workload-key-isolation job failed at setup (the unmapped workload cannot traverse the checkout to the helper binary), not on the isolation claim; the job now grants other-x on the checkout path like the socket-gate job. Adds the hosted job workload-key-isolation (linux) to kernel-security.yml: installs uidmap, ensures subuid/subgid ranges for the runner, and runs the ignored workload_key_isolation test with SEA_FORGE_REQUIRE_WORKLOAD_ISOLATION=1 so a skip fails. Settlement receipts now carry the same ledger proof a decision does: CepAuthorityService::prove_settlement proves the settlement's committed entry and refuses to vouch for a receipt whose ledger id, entry ulid, payload hash or envelope id do not match it; settle_receipt attaches `proof` or `proof_unavailable`, and the receipt relay accepts exactly those keys. When ledger_signing is configured the server refuses (workload_shares_signing_uid) any workload class that runs as the server uid (local, jail, unknown), at the case-dispatch and ACP delegation launch points; isolated and openshell stay allowed and no-signing dev is unchanged. A source-scan test pins the signing surface. The real-kernel key/socket isolation test is ignored and needs /etc/subuid and newuidmap.
 
 **Verified:**
 
