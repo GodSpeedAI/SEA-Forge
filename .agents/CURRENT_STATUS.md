@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 541
+**Status revision:** 542
 
-**Stage:** #117 receipt proof and signing-uid isolation (D1, D2)
+**Stage:** #117 hosted real-kernel key isolation job
 
-**Summary:** Settlement receipts now carry the same ledger proof a decision does: CepAuthorityService::prove_settlement proves the settlement's committed entry and refuses to vouch for a receipt whose ledger id, entry ulid, payload hash or envelope id do not match it; settle_receipt attaches `proof` or `proof_unavailable`, and the receipt relay accepts exactly those keys. When ledger_signing is configured the server refuses (workload_shares_signing_uid) any workload class that runs as the server uid (local, jail, unknown), at the case-dispatch and ACP delegation launch points; isolated and openshell stay allowed and no-signing dev is unchanged. A source-scan test pins the signing surface. The real-kernel key/socket isolation test is ignored and needs /etc/subuid and newuidmap.
+**Summary:** Adds the hosted job workload-key-isolation (linux) to kernel-security.yml: installs uidmap, ensures subuid/subgid ranges for the runner, and runs the ignored workload_key_isolation test with SEA_FORGE_REQUIRE_WORKLOAD_ISOLATION=1 so a skip fails. Settlement receipts now carry the same ledger proof a decision does: CepAuthorityService::prove_settlement proves the settlement's committed entry and refuses to vouch for a receipt whose ledger id, entry ulid, payload hash or envelope id do not match it; settle_receipt attaches `proof` or `proof_unavailable`, and the receipt relay accepts exactly those keys. When ledger_signing is configured the server refuses (workload_shares_signing_uid) any workload class that runs as the server uid (local, jail, unknown), at the case-dispatch and ACP delegation launch points; isolated and openshell stay allowed and no-signing dev is unchanged. A source-scan test pins the signing surface. The real-kernel key/socket isolation test is ignored and needs /etc/subuid and newuidmap.
 
 **Verified:**
 
@@ -25,7 +25,7 @@
 - Hosted-CI-only gates not run locally; the owner has since ruled on the open findings and another lane implements them
 - Real-kernel isolated-workload key/socket test (workload_key_isolation.rs) is #[ignore]d and needs /etc/subuid + newuidmap; NOT_RUN until executed with --ignored
 
-**Next:** Hosted CI and CodeRabbit on the #117 receipt-proof PR; Lane B calls prove_settlement.
+**Next:** Get the hosted job green; if it shows the isolated class can read the key or reach the socket, stop and report.
 
 **Evidence:**
 

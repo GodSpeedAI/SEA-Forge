@@ -14,6 +14,7 @@ on:
     paths:
       - "crates/sea-forge-sandbox/**"
       - "crates/sea-forge-server/src/delegation.rs"
+      - "crates/sea-forge-server/src/workload_uid_guard.rs"
       - "crates/sea-forge-server/tests/postgres_*.rs"
       - "scripts/security/round4-socket-gates.sh"
       - ".github/workflows/kernel-security.yml"
@@ -241,3 +242,50 @@ jobs:
           path: .agents/evidence/security-v2/round4-20261018/gates/
           retention-days: 14
           if-no-files-found: error
+
+  workload-key-isolation:
+    name: workload-key-isolation (linux)
+    # #117 D2 real-kernel proof: an isolated workload (subordinate uid) cannot read the
+    # ledger signing key directory or connect to the server socket. REQUIRE=1 turns a
+    # skipped (NOT-EXECUTABLE) run into a failure, so a pass means the probe really ran.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the exact commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Workload identity prerequisites
+        run: |
+          set -euo pipefail
+          command -v newuidmap newgidmap || sudo apt-get install -y uidmap
+          # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor.
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          user=$(id -un)
+          grep -q "^${user}:" /etc/subuid 2>/dev/null || sudo usermod --add-subuids 100000-165535 "$user"
+          grep -q "^${user}:" /etc/subgid 2>/dev/null || sudo usermod --add-subgids 100000-165535 "$user"
+          grep . /etc/subuid /etc/subgid
+          ls -l /usr/bin/newuidmap /usr/bin/newgidmap
+          python3 --version
+
+      - name: Install Devbox
+        uses: jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e # v0.16.0
+        with:
+          enable-cache: true
+
+      - name: Setup pinned toolchain
+        run: devbox run -- just setup
+
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: workload-key-isolation
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Isolated workload cannot reach the signing key or server socket
+        run: |
+          SEA_FORGE_REQUIRE_WORKLOAD_ISOLATION=1 devbox run -- \
+            cargo test -p sea-forge-sandbox --test workload_key_isolation -- --ignored --nocapture
