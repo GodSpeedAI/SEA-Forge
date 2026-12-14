@@ -1,24 +1,23 @@
 # Current status
 
-**Status revision:** 551
+**Status revision:** 552
 
-**Stage:** #117 #253 second hardening pass: bind recovery to the packet's declared_by, unambiguous audit resource
+**Stage:** #117 #253: Go live tests read the actor-scoped correlation record
 
-**Summary:** recover_settlement_receipt now requires the winning settlement packet's own declared_by (written by both the evidence and the obligation settlement) to equal the caller, instead of inferring the settler from the nearest preceding ALLOW decision, which a concurrent settle could misattribute. An owner actor id containing ':' is never granted an audit, since the owner:request resource would be ambiguous; a collision test covers it.
+**Summary:** Hosted go live tests failed because they read requests/<request_id>.json; the kernel now stores requests/<sha256(actor 0x00 request_id)>.json. The livetest harness and the sfwp adapter live tests compute that file name for the live cells' admitting actor (operator_local).
 
 **Verified:**
 
-- Pending remote job for this commit
+- go vet of internal/livetest and internal/adapters/sfwp; remote cargo job 20261214 (352 passed) for the Rust changes; hosted go tests re-run pending
 
 **Limits:**
 
-- Postgres-gated tests not run (hosted CI)
+- Go live tests need the hosted stack; verified by CI only
 
-**Next:** Rebase onto main, hosted CI, CodeRabbit.
+**Next:** Hosted CI green, CodeRabbit.
 
 **Evidence:**
 
-- crates/sea-forge-authority/src/cep.rs
-- crates/sea-forge-authority/src/lib.rs
-- crates/sea-forge-authority/tests/request_status_audit.rs
-- crates/sea-forge-authority/tests/cep_m0_ordinary_case.rs
+- apps/godspeed-casework-go/internal/livetest/harness.go
+- apps/godspeed-casework-go/internal/adapters/sfwp/live_test.go
+- apps/godspeed-casework-go/internal/adapters/sfwp/live_recovery_test.go
