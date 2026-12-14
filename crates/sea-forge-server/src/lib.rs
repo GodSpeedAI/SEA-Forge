@@ -332,6 +332,9 @@ impl ServerState {
         swe_seed_reconciliation::reconcile_all_cases(&config.root)?;
         let max = config.max_concurrent_runs;
         let correlation = RequestCorrelationStore::open(&config.root)?;
+        // #117 D4: admission identity is actor-scoped. Re-key any older ledger and correlation
+        // record from the actor it recorded, or refuse to start; there is no dual-read path.
+        request_admission_claim::migrate(&config.root, &correlation)?;
         // A process crash can leave a correlation record pending after it was
         // lawfully admitted. Settle that request as interrupted before serving
         // retries; otherwise the same id is either a duplicate risk or a
@@ -1149,6 +1152,10 @@ pub enum Request {
     /// Recover the status/outcome of a prior correlated request.
     RequestGetStatus {
         request_id: String,
+        /// An audit lookup names the actor that admitted the request (#117 D4). Absent: the caller's own
+        /// request. The audit grant is evaluated for the caller; the answer is the disclosure allowlist only.
+        #[serde(default)]
+        owner_actor_id: Option<String>,
     },
     /// Subscribe to live events; optionally replay from a durable cursor first.
     EventsSubscribe {
@@ -2320,6 +2327,43 @@ fn request_id(request: &Request) -> Option<&str> {
     }
 }
 
+/// Rewrite the caller-supplied `request_id` of `request` into its actor-scoped correlation key
+/// ([`sfwp::correlation::request_scope_key`]). Exhaustive with [`request_id`] on purpose.
+fn scope_request_id(request: &mut Request, actor_id: &str) {
+    match request {
+        Request::Submit { request_id, .. }
+        | Request::Approve { request_id, .. }
+        | Request::Reject { request_id, .. }
+        | Request::AgentProbe { request_id, .. }
+        | Request::AuthorityRequest { request_id, .. }
+        | Request::AuthorityApproval { request_id, .. }
+        | Request::AuthorityPromote { request_id, .. }
+        | Request::AuthorityRepin { request_id, .. }
+        | Request::AuthorityEvidence { request_id, .. }
+        | Request::AuthoritySettle { request_id, .. }
+        | Request::AuthoritySettleReceipt { request_id, .. }
+        | Request::AuthorityClosure { request_id, .. }
+        | Request::AuthorityQualificationLoss { request_id, .. }
+        | Request::Delegate { request_id, .. }
+        | Request::CancelDelegation { request_id, .. }
+        | Request::CaseCommit { request_id, .. }
+        | Request::ApprovalDecide { request_id, .. }
+        | Request::CaseAddItem { request_id, .. }
+        | Request::CaseReopen { request_id, .. }
+        | Request::CaseRecordAppend { request_id, .. }
+        | Request::CaseTerminate { request_id, .. }
+        | Request::CaseAdvance { request_id, .. }
+        | Request::ItemExecute { request_id, .. }
+        | Request::AssignmentDelegateAdmit { request_id, .. }
+        | Request::HumanTaskComplete { request_id, .. } => {
+            if let Some(id) = request_id.as_mut().filter(|id| !id.is_empty()) {
+                *id = sfwp::correlation::request_scope_key(actor_id, id);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Mutations with a durable governance boundary must be caller-correlated.
 ///
 /// We select the specification's fail-closed option rather than minting an
@@ -2381,7 +2425,10 @@ async fn gate_stored_outcome(
     operation_id: Option<String>,
     actor: &crate::identity::ResolvedActor,
 ) -> Result<(), serde_json::Value> {
-    if !matches!(method, "authority.settle" | "authority.closure") {
+    if !matches!(
+        method,
+        "authority.settle" | "authority.closure" | "authority.settle_receipt"
+    ) {
         return Ok(());
     }
     let config = state.config();
@@ -2412,12 +2459,14 @@ async fn gate_stored_outcome(
     })
 }
 
-/// `request.get_status`: the bound owner (still authorized, for settlement
-/// outcomes) or an audit-granted actor learns the stored status.
+/// `request.get_status`: the admitting actor (still authorized, for settlement outcomes) learns the stored
+/// status; an audit-granted actor learns only the disclosure allowlist (#117 D3). Requests are scoped to the
+/// admitting actor (#117 D4): a caller asks about its own `request_id`, an auditor names the owner.
 async fn request_status(
     state: &Arc<ServerState>,
     verified: Option<&crate::identity::ResolvedActor>,
     request_id: String,
+    owner_actor_id: Option<String>,
 ) -> serde_json::Value {
     let denied = || serde_json::json!({"error":"request status access cannot be verified", "error_class":"request_status_denied"});
     // Byte-for-byte what a never-seen id gets (apart from the id supplied).
@@ -2430,10 +2479,12 @@ async fn request_status(
     let Some(actor) = verified else {
         return denied();
     };
+    let target_actor = owner_actor_id.unwrap_or_else(|| actor.actor_id().to_owned());
     let lookup = {
         let root = state.root.clone();
         let id = request_id.clone();
-        tokio::task::spawn_blocking(move || request_admission_claim::lookup(&root, &id))
+        let target = target_actor.clone();
+        tokio::task::spawn_blocking(move || request_admission_claim::lookup(&root, &target, &id))
             .await
             .unwrap_or_else(|_| {
                 Err(sea_forge_core::errors::ForgeError::Internal(
@@ -2441,7 +2492,10 @@ async fn request_status(
                 ))
             })
     };
-    let record = state.correlation.get(&request_id);
+    let record = state.correlation.get(&sfwp::correlation::request_scope_key(
+        &target_actor,
+        &request_id,
+    ));
     // Without a readable claim nobody can prove ownership: a never-seen id, a record that predates claims,
     // and an unreadable claim ledger all get the never-seen reply, so none of them is an existence oracle.
     let claim = match lookup {
@@ -2456,10 +2510,11 @@ async fn request_status(
     if !is_owner {
         let config = state.config();
         let id = request_id.clone();
+        let owner = target_actor.clone();
         let granted = {
             let actor = actor.clone();
             tokio::task::spawn_blocking(move || {
-                request_admission_claim::authorize_audit(&config, &actor, &id)
+                request_admission_claim::authorize_audit(&config, &actor, &owner, &id)
             })
             .await
         };
@@ -2475,29 +2530,94 @@ async fn request_status(
     else {
         return denied();
     };
-    if is_owner {
-        if let Some(outcome) = &record.outcome {
-            if let Err(refused) =
-                gate_stored_outcome(state, &record.method, outcome, None, actor).await
-            {
-                return refused;
-            }
+    if !is_owner {
+        // An auditor sees that the request exists and how it ended, never what it said.
+        return request_admission_claim::audit_disclosure(&request_id, &claim, &record);
+    }
+    if let Some(outcome) = &record.outcome {
+        if let Err(refused) = gate_stored_outcome(state, &record.method, outcome, None, actor).await
+        {
+            return refused;
         }
     }
-    // A stored settlement receipt is never returned by status: it is the
-    // first-call response, and releasing it later would need the integrity
-    // verification and current authorization to be re-run.
-    let withheld = record.method == "authority.settle_receipt";
+    // A stored settlement receipt is never re-executed. The admitting actor recovers the stored first-call
+    // projection, with a FRESH proof over the same committed settlement entry (#117 D6); anything else a
+    // settle_receipt call stored (a refusal) stays withheld.
     let mut view = serde_json::json!({
-        "request_id": record.request_id,
+        "request_id": request_id,
         "status": record.status,
         "method": record.method,
-        "outcome": if withheld { None } else { record.outcome },
     });
-    if withheld {
-        view["outcome_withheld"] = serde_json::json!(true);
+    if record.method == "authority.settle_receipt" {
+        match record.outcome.as_ref().and_then(stored_receipt_projection) {
+            Some(receipt) => {
+                let config = state.config();
+                let root = state.root.clone();
+                let proven = tokio::task::spawn_blocking(move || {
+                    cep_authority::recovered_receipt(&config, &root, &receipt)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    serde_json::json!({"error":"the settlement receipt could not be recovered", "error_class":"cep_authority_internal"})
+                });
+                if proven.get("error").is_some() {
+                    return proven;
+                }
+                view["outcome"] = proven;
+            }
+            None => {
+                // The server may have died after the settlement committed and before the outcome was
+                // stored (#117 D6): find the committed settlement through the claim's operation, for the
+                // admitting actor only, and fail closed (withheld) if it is not exactly that.
+                let unstored = record.outcome.as_ref().is_none_or(|o| {
+                    o.get("error_class").and_then(|c| c.as_str()) == Some("request_interrupted")
+                });
+                let recovered = match (&claim.operation_id, unstored) {
+                    (Some(operation_id), true) => {
+                        let config = state.config();
+                        let root = state.root.clone();
+                        let operation_id = operation_id.clone();
+                        let admitted_profile = claim.authority_profile.clone();
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_owned(),
+                            role: actor.role().clone(),
+                        };
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::recovered_receipt_after_crash(
+                                &config,
+                                &root,
+                                &operation_id,
+                                &caller,
+                                admitted_profile.as_deref(),
+                            )
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                    _ => None,
+                };
+                match recovered {
+                    Some(envelope) => view["outcome"] = envelope,
+                    None => {
+                        view["outcome"] = serde_json::Value::Null;
+                        view["outcome_withheld"] = serde_json::json!(true);
+                    }
+                }
+            }
+        }
+        return view;
     }
+    view["outcome"] = serde_json::json!(record.outcome);
     view
+}
+
+/// The receipt projection of a stored, successful `authority.settle_receipt` outcome.
+fn stored_receipt_projection(outcome: &serde_json::Value) -> Option<serde_json::Value> {
+    if outcome.get("ok") != Some(&serde_json::Value::Bool(true)) {
+        return None;
+    }
+    outcome.get("receipt").filter(|r| r.is_object()).cloned()
 }
 
 /// Run the portions of a protected request that are lawful only after request
@@ -2534,21 +2654,28 @@ async fn dispatch_admitted(
         let claim = {
             let root = state.root.clone();
             let id = request_id.clone();
-            tokio::task::spawn_blocking(move || request_admission_claim::lookup(&root, &id))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(sea_forge_core::errors::ForgeError::Internal(
-                        "request admission lookup task failed".into(),
-                    ))
-                })
+            let actor_id = actor.actor_id().to_owned();
+            tokio::task::spawn_blocking(move || {
+                request_admission_claim::lookup(&root, &actor_id, &id)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err(sea_forge_core::errors::ForgeError::Internal(
+                    "request admission lookup task failed".into(),
+                ))
+            })
         };
-        let record = state.correlation.get(&request_id);
+        // The correlation record is scoped to the admitting actor exactly as the claim is.
+        let scope_key = sfwp::correlation::request_scope_key(actor.actor_id(), &request_id);
+        let record = state.correlation.get(&scope_key);
         match (claim, record) {
             (Ok(None), Ok(None)) => {
                 let claim = request_admission_claim::AdmissionClaim {
                     request_id: request_id.clone(),
                     payload_hash: hash.clone(),
                     owner,
+                    operation_id: request_admission_claim::operation_id_of(&raw_line),
+                    authority_profile: Some(cep_authority::profile_tag(&state.config()).to_owned()),
                 };
                 let root = state.root.clone();
                 let recorded = tokio::task::spawn_blocking(move || {
@@ -2581,7 +2708,7 @@ async fn dispatch_admitted(
                 return serde_json::json!({"error":"request admission cannot be verified", "error_class":"idempotency_unverifiable", "reason_code": reason_code, "no_side_effect":true});
             }
         }
-        match state.correlation.check(&request_id, &hash) {
+        match state.correlation.check(&scope_key, &hash) {
             Ok(crate::sfwp::correlation::DedupeVerdict::Replay(outcome)) => {
                 // A settlement receipt is the first-call response only. A same-id
                 // replay never returns the stored receipt: nothing is re-executed
@@ -2655,10 +2782,9 @@ async fn dispatch_admitted(
             Ok(crate::sfwp::correlation::DedupeVerdict::Proceed) => {
                 // Bind only after lawful admission. A busy refusal or a timeout
                 // while waiting therefore cannot leave a correlation artifact.
-                if let Err(error) =
-                    state
-                        .correlation
-                        .record_pending(&request_id, &verb, Some(&hash))
+                if let Err(error) = state
+                    .correlation
+                    .record_pending(&scope_key, &verb, Some(&hash))
                 {
                     tracing::warn!(
                         request_id,
@@ -3396,10 +3522,14 @@ pub async fn recover_field_case(
 }
 
 pub async fn handle_request_as(
-    request: Request,
+    mut request: Request,
     state: &Arc<ServerState>,
     verified: Option<&crate::identity::ResolvedActor>,
 ) -> serde_json::Value {
+    // #117 D4: from here on a request's `request_id` is its actor-scoped correlation key. The handlers
+    // below use it for nothing but the correlation store and the case locator, so scoping it once at
+    // this choke point keeps every record keyed exactly as dispatch admitted it.
+    scope_request_id(&mut request, verified.map_or("", |actor| actor.actor_id()));
     // F-08: the gate verified this principal *and* its role on the socket
     // peer, so every authority evaluation below must see both. A request that
     // never crossed the socket (`handle_request`) legitimately has no verified
@@ -4186,9 +4316,10 @@ pub async fn handle_request_as(
             serde_json::to_value(sfwp::get_schema(method.as_deref()))
                 .unwrap_or_else(|_| serde_json::json!({"error": "get_schema serialization failed"}))
         }
-        Request::RequestGetStatus { request_id } => {
-            request_status(state, verified, request_id).await
-        }
+        Request::RequestGetStatus {
+            request_id,
+            owner_actor_id,
+        } => request_status(state, verified, request_id, owner_actor_id).await,
         Request::EventsGetRange {
             from_cursor,
             to_cursor,

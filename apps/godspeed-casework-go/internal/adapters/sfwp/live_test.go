@@ -13,6 +13,8 @@ package sfwp
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -311,7 +313,7 @@ func (c *liveCell) countCaseCreated() int {
 
 // requestRecord reads the durable correlation record for one request id.
 func (c *liveCell) requestRecord(requestID string) map[string]any {
-	raw, err := os.ReadFile(filepath.Join(c.root, "requests", requestID+".json"))
+	raw, err := os.ReadFile(filepath.Join(c.root, "requests", requestRecordFile(requestID)))
 	if err != nil {
 		return nil
 	}
@@ -534,4 +536,14 @@ func repoRootForMain() string {
 		return "."
 	}
 	return root
+}
+
+// kernelRequestActor is the end-user actor the live cells admit requests as. The kernel scopes every
+// request id to its admitting actor (#117): the correlation record is requests/<sha256(actor 0x00 id)>.json.
+const kernelRequestActor = "operator_local"
+
+// requestRecordFile is the name of the kernel's correlation record for one request id.
+func requestRecordFile(requestID string) string {
+	sum := sha256.Sum256([]byte(kernelRequestActor + "\x00" + requestID))
+	return hex.EncodeToString(sum[:]) + ".json"
 }

@@ -491,7 +491,6 @@ fn attach_settlement_proof(
 
 /// Recovery entry point (#117 D6): the proof for a stored receipt projection, creating the missing
 /// attestation entry after a crash. Never re-executes the settlement or appends an authority decision.
-#[allow(dead_code)] // called by the status recovery path (#117 D6)
 pub(crate) fn attach_recovered_settlement_proof(
     response: &mut Value,
     config: &ServerConfig,
@@ -772,6 +771,59 @@ pub fn settle_receipt(
         response["no_side_effect"] = json!(!appended);
         return response;
     }
+    response
+}
+
+/// The receipt of the admitting caller's committed settlement when the server died before storing the
+/// outcome (#117 D6, owner ruling 5). `None` unless settlement authority still holds and the ledger shows
+/// exactly one final settlement for the operation that this caller's own settlement gate preceded.
+pub fn recovered_receipt_after_crash(
+    config: &ServerConfig,
+    root: &Path,
+    operation_id: &str,
+    caller: &Actor,
+    admitted_profile: Option<&str>,
+) -> Option<Value> {
+    // The receipt carries the cell's profile tag. It is rebuilt from the current configuration, so it is
+    // only faithful when the cell still runs the profile the request was admitted under.
+    if admitted_profile != Some(profile_tag(config)) {
+        return None;
+    }
+    let out = with_service(config, root, |service| {
+        if service
+            .require_settlement_authority(operation_id, caller)
+            .is_err()
+        {
+            return receipt_refusal(
+                "cep_evidence_refused",
+                "the settlement receipt request was refused",
+                false,
+            );
+        }
+        match service.recover_settlement_receipt(operation_id, caller) {
+            Ok(receipt) => json!({"ok": true, "receipt": receipt_json_for(config, &receipt)}),
+            Err(e) => {
+                let (class, message) = receipt_error(&e);
+                receipt_refusal(class, message, false)
+            }
+        }
+    });
+    if out.get("error").is_some() {
+        return None;
+    }
+    let mut out = out;
+    let projection = out["receipt"].clone();
+    attach_recovered_settlement_proof(&mut out, config, root, &projection);
+    Some(out)
+}
+
+/// Retrieval, not execution (#117 D6): the stored receipt projection with a FRESH proof over its
+/// `settlement_receipt` attestation entry (created idempotently if a crash left it missing). Nothing is
+/// settled and no authority decision is appended; the checkpoint may append a checkpoint record. A projection
+/// that does not bind the committed settlement gets no proof.
+pub fn recovered_receipt(config: &ServerConfig, root: &Path, stored: &Value) -> Value {
+    let mut response = json!({"ok": true, "receipt": stored});
+    attach_recovered_settlement_proof(&mut response, config, root, stored);
     response
 }
 
@@ -1115,19 +1167,31 @@ pub fn authorize_stored_outcome(
     operation_id: Option<&str>,
     caller: &Actor,
 ) -> Result<(), Value> {
-    if !matches!(method, "authority.settle" | "authority.closure")
-        || outcome.get("ok") != Some(&Value::Bool(true))
+    if !matches!(
+        method,
+        "authority.settle" | "authority.closure" | "authority.settle_receipt"
+    ) || outcome.get("ok") != Some(&Value::Bool(true))
     {
         return Ok(());
     }
-    let Some(operation_id) = operation_id.or_else(|| outcome["operation_id"].as_str()) else {
+    let Some(operation_id) = operation_id
+        .or_else(|| outcome["operation_id"].as_str())
+        .or_else(|| outcome["receipt"]["operation_id"].as_str())
+    else {
         return Err(refusal(
             "cep_evidence_refused",
             "the stored settlement outcome does not name its operation, so settlement authority cannot be re-checked",
         ));
     };
     let verdict = with_service(config, root, |service| {
-        match service.authorize_settlement_replay(operation_id, caller) {
+        // Retrieval of a receipt re-checks authority without recording an ALLOW (#117 D6): polling status must
+        // not grow the authority ledger. The replay gate used for stored settle/closure outcomes records one.
+        let checked = if method == "authority.settle_receipt" {
+            service.require_settlement_authority(operation_id, caller)
+        } else {
+            service.authorize_settlement_replay(operation_id, caller)
+        };
+        match checked {
             Ok(()) => json!({"ok": true}),
             Err(e) => refusal(e.class(), e),
         }

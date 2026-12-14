@@ -97,6 +97,16 @@ fn cases_committed(root: &Path) -> usize {
         .unwrap_or(0)
 }
 
+/// The correlation key the server stores a request under (#117 D4: scoped to the admitting actor).
+fn scope_key(actor_id: &str, request_id: &str) -> String {
+    sea_forge_server::sfwp::correlation::request_scope_key(actor_id, request_id)
+}
+
+fn correlation_file(root: &Path, actor_id: &str, request_id: &str) -> PathBuf {
+    root.join("requests")
+        .join(format!("{}.json", scope_key(actor_id, request_id)))
+}
+
 /// Entry counts of every request-admission claim ledger, by ledger id.
 fn claim_ledger_lengths(root: &Path) -> std::collections::BTreeMap<String, usize> {
     let mut lengths = std::collections::BTreeMap::new();
@@ -473,7 +483,12 @@ async fn request_status_requires_owner_or_exact_audit_authority_after_restart() 
     assert_eq!(own["status"], "completed");
     let orphan = success_submit(root.path(), Some("orphan-target"));
     assert!(owner.call(orphan.clone()).await.get("error").is_none());
-    std::fs::remove_file(root.path().join("requests/orphan-target.json")).unwrap();
+    std::fs::remove_file(correlation_file(
+        root.path(),
+        "operator_local",
+        "orphan-target",
+    ))
+    .unwrap();
     let case_count = cases_committed(root.path());
     let claims = claim_ledger_lengths(root.path());
     assert_eq!(claims.len(), 2);
@@ -489,32 +504,66 @@ async fn request_status_requires_owner_or_exact_audit_authority_after_restart() 
 
     let (socket, server) = boot_on_as(root.path(), Some(endpoint), "auditor").await;
     let mut auditor = Client::connect(&socket).await;
-    let mut foreign_retry = original;
-    foreign_retry["actor"]["actor_id"] = json!("auditor");
-    foreign_retry["entity"] = json!("auditor");
-    assert_eq!(
-        auditor.call(foreign_retry).await["error_class"],
-        "idempotency_unverifiable"
-    );
-    let status = || json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"audit-target"});
+    // #117 D4: the auditor's own request ids are its own. Asking about "audit-target" without naming the
+    // owner is a question about the auditor's request, which does not exist.
+    let own_unknown = auditor
+        .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"audit-target"}))
+        .await;
+    assert_eq!(own_unknown["status"], "unknown", "{own_unknown}");
+    drop(original);
+    // An audit lookup names the admitting actor and the request id.
+    let status = || json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"audit-target", "owner_actor_id":"operator_local"});
     // A non-owner without the grant learns nothing: the reply for an id that
     // exists is the reply for an id that never did.
     let existing = auditor.call(status()).await;
     assert_eq!(existing["status"], "unknown", "{existing}");
     let never = auditor
-        .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"never-seen-id"}))
+        .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"never-seen-id", "owner_actor_id":"operator_local"}))
         .await;
     let mut normalized = never.clone();
     normalized["request_id"] = json!("audit-target");
     assert_eq!(existing.to_string(), normalized.to_string());
     let orphan_probe = auditor
-        .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"orphan-target"}))
+        .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"orphan-target", "owner_actor_id":"operator_local"}))
         .await;
     let mut orphan_normalized = orphan_probe.clone();
     orphan_normalized["request_id"] = json!("audit-target");
     assert_eq!(existing.to_string(), orphan_normalized.to_string());
-    std::fs::write(root.path().join("sea-forge-policy.yaml"), "version: '0.1'\nrules:\n  - name: audit\n    verdict: allow\n    actor_role: operator\n    operation_kind: request_status_audit\n    resources: [audit-target]\n").unwrap();
-    assert_eq!(auditor.call(status()).await["status"], "completed");
+    std::fs::write(root.path().join("sea-forge-policy.yaml"), "version: '0.1'\nrules:\n  - name: audit\n    verdict: allow\n    actor_role: operator\n    operation_kind: request_status_audit\n    resources: ['operator_local:audit-target']\n").unwrap();
+    // #117 D3: the grant discloses the allowlist and nothing of the stored outcome.
+    let granted = auditor.call(status()).await;
+    let keys: std::collections::BTreeSet<&str> = granted
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "actor_id",
+            "committed_at",
+            "disposition",
+            "final",
+            "integrity",
+            "ledger_entry",
+            "ledger_id",
+            "payload_hash",
+            "request_id",
+            "verb"
+        ]
+        .into_iter()
+        .collect(),
+        "{granted}"
+    );
+    assert_eq!(granted["request_id"], "audit-target");
+    assert_eq!(granted["actor_id"], "operator_local");
+    assert_eq!(granted["disposition"], "completed");
+    assert_eq!(granted["final"], true);
+    assert!(granted.get("outcome").is_none() && granted.get("status").is_none());
+    for leaked in ["state", "case_id", "run_id", "step complete"] {
+        assert!(!granted.to_string().contains(leaked), "{leaked}: {granted}");
+    }
     server.abort();
     stub.abort();
 }
@@ -540,7 +589,7 @@ async fn non_owner_status_polls_do_not_append_audit_decisions_unboundedly() {
     let mut auditor = Client::connect(&socket).await;
     for _ in 0..6 {
         let reply = auditor
-            .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"poll-target"}))
+            .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"poll-target", "owner_actor_id":"operator_local"}))
             .await;
         assert_eq!(reply["status"], "unknown", "{reply}");
     }
@@ -586,8 +635,8 @@ async fn a_legacy_record_without_a_claim_is_refused_with_a_distinct_reason() {
     );
     // An unreadable claim ledger is not an oracle either.
     let ambiguous = format!(
-        "request-admission-{}",
-        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"ambiguous-id"))
+        "request-admission-actor-{}",
+        scope_key("operator_local", "ambiguous-id")
     );
     std::fs::create_dir_all(root.path().join("ledgers").join(ambiguous)).unwrap();
     let broken = client.call(status("ambiguous-id")).await;
@@ -1064,7 +1113,7 @@ async fn request_admission_refuses_overflow_and_cancels_waiters_without_effects(
             !root
                 .path()
                 .join("requests")
-                .join(format!("{id}.json"))
+                .join(format!("{}.json", scope_key("operator_local", &id)))
                 .exists(),
             "busy request {id} created a correlation record: {response}"
         );
@@ -1096,7 +1145,10 @@ async fn request_admission_refuses_overflow_and_cancels_waiters_without_effects(
         !root
             .path()
             .join("requests")
-            .join("queued-timeout.json")
+            .join(format!(
+                "{}.json",
+                scope_key("operator_local", "queued-timeout")
+            ))
             .exists(),
         "pre-admission timeout created a correlation record"
     );
@@ -1564,4 +1616,109 @@ async fn plan_digest_match_commits() {
     assert!(commit.get("error").is_none(), "{commit}");
     assert!(commit["case_id"].as_str().is_some(), "{commit}");
     assert_eq!(cases_committed(root.path()), 1);
+}
+
+/// #117 D4: the same `request_id` from two actors names two unrelated requests.
+#[tokio::test]
+async fn two_actors_use_the_same_request_id_independently() {
+    let (endpoint, stub) = stub_endpoint(
+        r#"{"choices":[{"message":{"content":"step complete"}}],"usage":{"total_tokens":1}}"#,
+    );
+    let root = tempfile::tempdir().unwrap();
+    let (socket, server) = boot_on(root.path(), Some(endpoint.clone())).await;
+    let mut owner = Client::connect(&socket).await;
+    let original = success_submit(root.path(), Some("shared-id"));
+    assert!(owner.call(original.clone()).await.get("error").is_none());
+    assert_eq!(cases_committed(root.path()), 1);
+    drop(owner);
+    server.abort();
+    let _ = server.await;
+
+    let (socket, server) = boot_on_as(root.path(), Some(endpoint), "auditor").await;
+    let mut other = Client::connect(&socket).await;
+    let mut theirs = original.clone();
+    theirs["actor"]["actor_id"] = json!("auditor");
+    theirs["entity"] = json!("auditor");
+    // Not a replay of the first actor's outcome and not a refusal: an independent admission.
+    let admitted = other.call(theirs.clone()).await;
+    assert!(admitted.get("error").is_none(), "{admitted}");
+    assert_eq!(cases_committed(root.path()), 2, "{admitted}");
+    assert_eq!(claim_ledger_lengths(root.path()).len(), 2);
+    assert!(correlation_file(root.path(), "operator_local", "shared-id").exists());
+    assert!(correlation_file(root.path(), "auditor", "shared-id").exists());
+    // Within one actor the id still replays: nothing runs twice.
+    let replayed = other.call(theirs.clone()).await;
+    assert_eq!(replayed, admitted);
+    assert_eq!(cases_committed(root.path()), 2);
+    // And the payload binding holds per actor.
+    let mut different = theirs;
+    different["process"] = json!("another-process");
+    assert_eq!(
+        other.call(different).await["error_class"],
+        "request_id_reused"
+    );
+    assert_eq!(cases_committed(root.path()), 2);
+    // Each actor reads only its own request under the shared id.
+    let own = other
+        .call(json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"shared-id"}))
+        .await;
+    assert_eq!(own["status"], "completed", "{own}");
+    server.abort();
+    stub.abort();
+}
+
+/// #117 D4: a pre-actor-scoping store is re-keyed at startup from the recorded actor; one that cannot be
+/// attributed stops the server rather than reopening its request ids.
+#[tokio::test]
+async fn startup_migrates_legacy_admissions_and_refuses_an_unattributable_one() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = format!(
+        "request-admission-{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"legacy-id"))
+    );
+    std::fs::create_dir_all(root.path().join("ledgers").join(&legacy)).unwrap();
+    let config = |root: &Path| ServerConfig {
+        identity: sea_forge_server::identity::IdentityBindings::local_operator("operator_local"),
+        socket_path: root.join("sfwp.sock"),
+        root: root.to_path_buf(),
+        ..ServerConfig::default()
+    };
+    assert!(
+        run(config(root.path())).await.is_err(),
+        "an unattributable legacy admission must stop startup"
+    );
+    assert!(root.path().join("ledgers").join(&legacy).is_dir());
+}
+
+/// #117 D4: an audit grant names the admitting actor and the request. A grant for one actor's `shared-id`
+/// does not reach another actor's request with the same id.
+#[tokio::test]
+async fn an_audit_grant_is_scoped_to_the_admitting_actor_and_the_request() {
+    let (endpoint, stub) = stub_endpoint(
+        r#"{"choices":[{"message":{"content":"step complete"}}],"usage":{"total_tokens":1}}"#,
+    );
+    let root = tempfile::tempdir().unwrap();
+    for actor in ["operator_local", "second_owner"] {
+        let (socket, server) = boot_on_as(root.path(), Some(endpoint.clone()), actor).await;
+        let mut client = Client::connect(&socket).await;
+        let mut request = success_submit(root.path(), Some("shared-id"));
+        request["actor"]["actor_id"] = json!(actor);
+        request["entity"] = json!(actor);
+        let admitted = client.call(request).await;
+        assert!(admitted.get("error").is_none(), "{admitted}");
+        drop(client);
+        server.abort();
+        let _ = server.await;
+    }
+    let (socket, server) = boot_on_as(root.path(), Some(endpoint), "auditor").await;
+    std::fs::write(root.path().join("sea-forge-policy.yaml"), "version: '0.1'\nrules:\n  - name: audit\n    verdict: allow\n    actor_role: operator\n    operation_kind: request_status_audit\n    resources: ['operator_local:shared-id']\n").unwrap();
+    let mut auditor = Client::connect(&socket).await;
+    let status = |owner: &str| json!({"verb":"request_get_status", "actor":{"actor_id":"auditor", "role":"operator"}, "request_id":"shared-id", "owner_actor_id": owner});
+    let granted = auditor.call(status("operator_local")).await;
+    assert_eq!(granted["actor_id"], "operator_local", "{granted}");
+    assert_eq!(granted["disposition"], "completed", "{granted}");
+    let other = auditor.call(status("second_owner")).await;
+    assert_eq!(other["status"], "unknown", "{other}");
+    server.abort();
+    stub.abort();
 }

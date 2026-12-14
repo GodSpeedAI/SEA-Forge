@@ -3291,6 +3291,57 @@ impl CepAuthorityService<'_> {
         self.gate_settlement_declaration(&ledger, operation_id, &ingress)
     }
 
+    /// The receipt of an operation's committed final settlement, rebuilt from the ledger alone, for the
+    /// ADMITTING caller of a settle_receipt whose server died after the commit and before the response was
+    /// stored (#117 D6, owner ruling 5). Executes and appends nothing. Fails closed with
+    /// `ReferenceMismatch` unless ALL hold: exactly one final settlement exists for the operation, and the
+    /// settlement packet's own `declared_by` is `caller`. A settlement another actor made is never handed to this caller.
+    pub fn recover_settlement_receipt(
+        &self,
+        operation_id: &str,
+        caller: &Actor,
+    ) -> Result<SettlementReceipt, CepAuthorityError> {
+        let mismatch = || CepAuthorityError::Receipt(ReceiptRefusal::ReferenceMismatch);
+        let ledger = self.ledger()?;
+        let entries = ledger
+            .verified_snapshot_locked()
+            .map_err(|_| CepAuthorityError::Receipt(ReceiptRefusal::IntegrityFailed))?;
+        let key = format!("{SETTLE_SUFFIX_FINAL}{operation_id}");
+        let mut finals = entries.iter().filter(|e| {
+            e.record_kind == "settlement_packet"
+                && e.idempotency_key.as_deref() == Some(key.as_str())
+        });
+        let (Some(settlement), None) = (finals.next(), finals.next()) else {
+            return Err(mismatch());
+        };
+        // The packet names who declared it (both the evidence and the obligation settlement write
+        // `declared_by`). Under concurrent settles another actor's gate ALLOW can sit between the winner's
+        // gate and its packet, so the packet itself, not the ledger order, says who settled.
+        let declared_by = settlement
+            .payload
+            .pointer("/extensions/godspeed.settlement_packet/declared_by")
+            .and_then(Value::as_str);
+        if declared_by != Some(caller.actor_id.as_str()) {
+            return Err(mismatch());
+        }
+        // A server that stopped after the final packet committed but before `record_rollback` ran owes the
+        // circuit-breaker hold of a for-cause rollback. Completing it is idempotent (one hold per rollback
+        // operation) and appends nothing for any other settlement or once the hold exists.
+        if let Some(allowed) = allowed_operation(&entries, operation_id) {
+            self.record_rollback(&entries, operation_id, &allowed)?;
+        }
+        self.receipt_of(
+            operation_id,
+            &SettlementOutcome {
+                status: settlement_status_of(&settlement.payload),
+                final_status: true,
+                envelope: settlement.payload.clone(),
+                committed: committed_ref(settlement),
+                replayed: false,
+            },
+        )
+    }
+
     /// Refuse a caller without settlement authority (recording the denial) before anything about the
     /// operation is read. Callers that look at an operation before settling it call this first.
     pub fn require_settlement_authority(

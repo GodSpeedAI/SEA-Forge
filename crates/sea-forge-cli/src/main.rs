@@ -306,6 +306,14 @@ enum Command {
         socket: PathBuf,
         #[arg(long)]
         server_uid: u32,
+        /// Recover the receipt of an earlier, ambiguous call instead of settling: stdin is a
+        /// `request_get_status` for this request id. Never settles.
+        #[arg(long)]
+        recover: Option<String>,
+        /// The operation the recovered receipt must belong to. Required for a request id that is not of
+        /// the form `settle:<operation>:<uuid>`; otherwise taken from that form.
+        #[arg(long, requires = "recover")]
+        operation: Option<String>,
     },
     /// Freeze and inspect improvement contracts in the protected contract directory.
     Contract {
@@ -1382,11 +1390,19 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             &actor,
         )
         .map_err(|e| (1, e)),
-        Command::ReceiptRelay { socket, server_uid } => {
-            commands::receipt_relay::run(&socket, server_uid)
-                .map(|_| 0)
-                .map_err(|e| (1, e))
-        }
+        Command::ReceiptRelay {
+            socket,
+            server_uid,
+            recover,
+            operation,
+        } => commands::receipt_relay::run(
+            &socket,
+            server_uid,
+            recover.as_deref(),
+            operation.as_deref(),
+        )
+        .map(|_| 0)
+        .map_err(|e| (1, e)),
         Command::Agent { action, root } => match action {
             AgentCommand::List => commands::agent::list(&root).map(|_| 0),
             AgentCommand::Probe {

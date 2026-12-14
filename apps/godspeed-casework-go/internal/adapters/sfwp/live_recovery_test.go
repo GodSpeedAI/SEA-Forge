@@ -103,7 +103,7 @@ func TestLiveKillMidCommitRecovery(t *testing.T) {
 		entries, _ := os.ReadDir(filepath.Join(cell.root, "requests"))
 		same := 0
 		for _, e := range entries {
-			if e.Name() == requestID+".json" {
+			if e.Name() == requestRecordFile(requestID) {
 				same++
 			}
 		}

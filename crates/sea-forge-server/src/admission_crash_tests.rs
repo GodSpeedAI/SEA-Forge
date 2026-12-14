@@ -86,8 +86,13 @@ fn entries_in(dir: PathBuf) -> usize {
     std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
 }
 
+/// The correlation key the server stores a request under (the admitting actor is `operator_local`).
+fn scope_key(request_id: &str) -> String {
+    crate::sfwp::correlation::request_scope_key("operator_local", request_id)
+}
+
 fn claim_ledger_len(root: &Path, request_id: &str) -> usize {
-    let id = request_admission_claim::ledger_id(request_id);
+    let id = request_admission_claim::ledger_id("operator_local", request_id);
     sea_forge_ledger::LedgerStream::open(root, id, "test")
         .unwrap()
         .read_entries()
@@ -181,14 +186,14 @@ async fn killed_after_claim_before_projection_refuses_retry_after_restart() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let claim = request_admission_claim::lookup(root.path(), REQUEST_ID)
+    let claim = request_admission_claim::lookup(root.path(), "operator_local", REQUEST_ID)
         .unwrap()
         .unwrap();
     let parsed: Request = serde_json::from_value(original.clone()).unwrap();
     let (_, _, expected_hash) = dedupe_key(&parsed, &original.to_string()).unwrap();
     assert_eq!(claim.payload_hash, expected_hash);
     let correlation = RequestCorrelationStore::open(root.path()).unwrap();
-    assert!(correlation.get(REQUEST_ID).unwrap().is_none());
+    assert!(correlation.get(&scope_key(REQUEST_ID)).unwrap().is_none());
     assert_eq!(entries_in(root.path().join("cases")), 0);
     assert_eq!(entries_in(root.path().join("runs")), 0);
     assert_eq!(claim_ledger_len(root.path(), REQUEST_ID), 1);
@@ -211,10 +216,10 @@ async fn killed_after_claim_before_projection_refuses_retry_after_restart() {
         "{response}"
     );
     assert_eq!(
-        request_admission_claim::lookup(root.path(), REQUEST_ID).unwrap(),
+        request_admission_claim::lookup(root.path(), "operator_local", REQUEST_ID).unwrap(),
         Some(claim)
     );
-    assert!(correlation.get(REQUEST_ID).unwrap().is_none());
+    assert!(correlation.get(&scope_key(REQUEST_ID)).unwrap().is_none());
     assert_eq!(
         entries_in(root.path().join("cases")),
         0,
@@ -257,7 +262,10 @@ async fn unwritable_correlation_after_claim_says_request_id_is_spent() {
     drop(connect(&socket).await);
     // Deterministic injection that does not depend on the user's privileges: the correlation record is
     // written through `<id>.json.tmp`, and a directory sitting there makes that write fail for everyone.
-    let blocker = root.path().join("requests").join("spent-request.json.tmp");
+    let blocker = root
+        .path()
+        .join("requests")
+        .join(format!("{}.json.tmp", scope_key("spent-request")));
     std::fs::create_dir_all(&blocker).unwrap();
     assert!(
         std::fs::write(&blocker, b"x").is_err(),

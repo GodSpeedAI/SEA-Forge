@@ -3064,11 +3064,21 @@ fn matches_rule_inner(
                         matches_settlement_authority_class(rule, parameters)
                     }
                     "request_status_audit" => {
-                        parameter_str(parameters, "request_id") == Some(resource_id.as_str())
-                            && rule
-                                .resources
-                                .as_ref()
-                                .is_some_and(|allowed| allowed.iter().any(|id| id == resource_id))
+                        // The grant names the admitting actor and the request (#117 D4).
+                        matches!(
+                            (
+                                parameter_str(parameters, "owner_actor_id"),
+                                parameter_str(parameters, "request_id")
+                            ),
+                            (Some(owner), Some(request))
+                                // `:` separates owner from request id, so an owner id containing one could
+                                // collide with a different (owner, request) pair; it is never granted.
+                                if !owner.contains(':')
+                                    && format!("{owner}:{request}") == *resource_id
+                        ) && rule
+                            .resources
+                            .as_ref()
+                            .is_some_and(|allowed| allowed.iter().any(|id| id == resource_id))
                     }
                     "recall_memory" => matches_memory_scope(rule, parameters),
                     "cognate_action" | "cognate_capability" => {

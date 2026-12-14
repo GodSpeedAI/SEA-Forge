@@ -9,6 +9,8 @@
 package livetest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -367,7 +369,14 @@ func (c *Cell) CountTraceKinds(caseID, kind string) int {
 // RequestRecord reads the durable correlation record for one request id (nil when absent) - the
 // proof surface for "the kernel received no call".
 func (c *Cell) RequestRecord(requestID string) map[string]any {
-	raw, err := os.ReadFile(filepath.Join(c.root, "requests", requestID+".json"))
+	return c.RequestRecordAs(KernelRequestActor, requestID)
+}
+
+// RequestRecordAs reads the correlation record the kernel keeps for a request id admitted as actorID.
+// Request ids are scoped to their admitting actor, so a negative check about another actor's session
+// must look in that actor's namespace.
+func (c *Cell) RequestRecordAs(actorID, requestID string) map[string]any {
+	raw, err := os.ReadFile(filepath.Join(c.root, "requests", requestRecordFile(actorID, requestID)))
 	if err != nil {
 		return nil
 	}
@@ -496,3 +505,13 @@ func trimSpace(s string) string {
 // jsonUnmarshal is a tiny indirection so the harness does not need the encoding/json import in
 // every helper signature.
 func jsonUnmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
+
+// KernelRequestActor is the operator actor the live cells admit requests as. The kernel scopes every
+// request id to its admitting actor (#117): the correlation record is requests/<sha256(actor 0x00 id)>.json.
+const KernelRequestActor = "operator_local"
+
+// requestRecordFile is the name of the kernel's correlation record for one request id of one actor.
+func requestRecordFile(actorID, requestID string) string {
+	sum := sha256.Sum256([]byte(actorID + "\x00" + requestID))
+	return hex.EncodeToString(sum[:]) + ".json"
+}

@@ -110,7 +110,7 @@ func TestLiveTeethDSessionCannotActAsAnotherActor(t *testing.T) {
 		t.Fatalf("the forged intent must be refused on the SESSION's role (R-SO is offered no execution), got %+v", refused)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if rec := cell.RequestRecord(in.IntentID); rec != nil {
+	if rec := cell.RequestRecordAs("rso_local", in.IntentID); rec != nil {
 		t.Fatalf("a role-refused intent must never reach the kernel, got record %v", rec)
 	}
 
