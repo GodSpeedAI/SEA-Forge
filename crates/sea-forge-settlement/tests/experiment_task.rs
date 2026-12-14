@@ -1513,17 +1513,34 @@ fn under_failed_run_cap_hits_count_as_fails_in_the_decision_inputs() {
         ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passed, Some(false)),
         _ => unreachable!(),
     }
+    // A cap hit never counts toward min_pass, even if an injected observation claims passed=true.
+    let claimed = vec![obs("A", task, 1, true, None, RunStatus::TimeCeiling)];
+    match paired_inputs_under(
+        &contract.tasks[..1],
+        1,
+        1,
+        &claimed,
+        "A",
+        "B",
+        &failed_run(),
+    ) {
+        ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passed, Some(false)),
+        _ => unreachable!(),
+    }
 }
 
 #[test]
 fn an_over_cap_ok_run_with_oracle_exit_zero_is_not_a_pass_in_the_stored_record_or_in_verify() {
     // The one predicate: ok, exit 0, usage known and within the cap.
-    assert!(run_passed(true, Some(0), Some(10), Some(10)));
-    assert!(!run_passed(true, Some(0), Some(11), Some(10)));
-    assert!(!run_passed(true, Some(0), None, Some(10)));
-    assert!(!run_passed(true, Some(1), Some(1), Some(10)));
-    assert!(!run_passed(false, Some(0), Some(1), Some(10)));
-    assert!(run_passed(true, Some(0), None, None));
+    assert!(run_passed(true, Some(0), Some(10), Some(0), Some(10)));
+    assert!(!run_passed(true, Some(0), Some(11), Some(1), Some(10)));
+    assert!(!run_passed(true, Some(0), None, None, Some(10)));
+    assert!(!run_passed(true, Some(1), Some(1), Some(0), Some(10)));
+    assert!(!run_passed(false, Some(0), Some(1), Some(0), Some(10)));
+    assert!(run_passed(true, Some(0), None, None, None));
+    // Evidence-only verification: the recorded overshoot applies the cap without the contract.
+    assert!(!run_passed(true, Some(0), Some(11), Some(1), None));
+    assert!(run_passed(true, Some(0), Some(9), Some(0), None));
 
     // write_run stores tokens=10. Under a cap of 5 the run overshot: a recorded pass is tampering,
     // a recorded fail verifies, and the ledger agrees with the same derivation.

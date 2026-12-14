@@ -672,17 +672,21 @@ impl fmt::Display for ArmStop {
     }
 }
 
-/// The one pass rule: the run ended `ok`, its oracle exited 0, and its counted usage is known and
-/// within the per-run cap (`None` means no cap is known to the caller, so only the other conditions
-/// apply). A run that overshot the cap is never a pass, whatever its oracle said.
+/// The one pass rule: the run ended `ok`, its oracle exited 0, the bridge recorded no overshoot past
+/// its per-run cap, and, when the caller knows the cap, its counted usage is known and within it. The
+/// recorded overshoot (`max(0, tokens - cap)`, written by the bridge with the cap it enforced) lets
+/// evidence-only verification apply the cap without the contract. A run that overshot the cap is
+/// never a pass, whatever its oracle said.
 pub fn run_passed(
     status_ok: bool,
     oracle_exit: Option<i32>,
     tokens: Option<u64>,
+    overshoot_tokens: Option<u64>,
     per_run_tokens: Option<u64>,
 ) -> bool {
     status_ok
         && oracle_exit == Some(0)
+        && overshoot_tokens.unwrap_or(0) == 0
         && per_run_tokens.is_none_or(|cap| tokens.is_some_and(|t| t <= cap))
 }
 
@@ -1294,6 +1298,7 @@ impl CommandExecutor {
                     status == RunStatus::Ok,
                     record.oracle_exit,
                     record.tokens,
+                    record.overshoot_tokens,
                     Some(self.max_tokens),
                 ),
             tokens: record.tokens,
@@ -1386,6 +1391,8 @@ struct StoredRun {
     passed: bool,
     #[serde(default)]
     tokens: Option<u64>,
+    #[serde(default)]
+    overshoot_tokens: Option<u64>,
     status: String,
     #[serde(default)]
     oracle_exit: Option<i32>,
@@ -1528,6 +1535,7 @@ pub fn verify_evidence(
             record.status == "ok",
             derived_exit,
             record.tokens,
+            record.overshoot_tokens,
             per_run_tokens,
         );
         if record.passed != derived_pass {
@@ -1577,8 +1585,13 @@ pub fn verify_evidence(
                             r.arm, r.task, r.repeat
                         ));
                     }
-                    let derived_pass =
-                        run_passed(r.status == "ok", r.oracle_exit, r.tokens, per_run_tokens);
+                    let derived_pass = run_passed(
+                        r.status == "ok",
+                        r.oracle_exit,
+                        r.tokens,
+                        r.overshoot_tokens,
+                        per_run_tokens,
+                    );
                     if o.passed != derived_pass {
                         problems.push(format!(
                             "{label}: ledger passed={} but the evidence gives {derived_pass}",
@@ -1659,8 +1672,14 @@ pub fn paired_inputs_under(
                         || (failed_run && cap_hit(o, ceilings.per_run_tokens)))
             })
             .collect();
-        (runs.len() == repeats as usize)
-            .then(|| runs.iter().filter(|o| o.passed).count() >= min_pass as usize)
+        (runs.len() == repeats as usize).then(|| {
+            // A cap hit is a failed repeat under `failed_run` whatever `passed` says, so the rule
+            // does not rest on every caller storing `passed` through `run_passed`.
+            runs.iter()
+                .filter(|o| o.passed && !(failed_run && cap_hit(o, ceilings.per_run_tokens)))
+                .count()
+                >= min_pass as usize
+        })
     };
     ComparisonInputs::Paired {
         pairs: tasks

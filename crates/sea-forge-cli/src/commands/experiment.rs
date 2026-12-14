@@ -188,6 +188,9 @@ pub fn decision(
 
 /// `experiment verify-evidence <dir>`: recompute every stored run from its oracle log and fail on any
 /// mismatch. With the contract and kind, also match the settlement ledger's observations to the runs.
+/// A run passes only if it ended ok, its oracle exited 0 and it recorded no overshoot past the per-run
+/// cap; without a contract the recorded `overshoot_tokens` applies the cap, with one the contract's
+/// cap is also checked against the recorded tokens.
 pub fn verify(
     root: &Path,
     dir: &Path,
