@@ -7,7 +7,8 @@ use sea_forge_core::contract::contracts_root;
 use sea_forge_core::errors::ForgeError;
 use sea_forge_settlement::comparison::freeze_experiment_declaration;
 use sea_forge_settlement::experiment_task::{
-    decide, run_arm, ArmLedger, CommandExecutor, ExperimentKind, LegacyContract,
+    check_controls, decide, run_arm, tally, verify_evidence, ArmLedger, CommandExecutor,
+    ExperimentKind, LegacyContract,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -61,6 +62,12 @@ pub struct RunArmOptions<'a> {
     pub agent_cmd: &'a str,
     pub test_cmd: &'a str,
     pub max_runs: Option<usize>,
+    /// Run only this frozen task (a pilot or a qualification).
+    pub task: Option<&'a str>,
+    /// Where run records and oracle logs are stored (default `<scratch>/evidence`).
+    pub evidence_dir: Option<&'a Path>,
+    /// Run only the known-pass and known-fail controls (no agent, no tokens) and report.
+    pub controls_only: bool,
     /// Lowers (never raises) the declared experiment and arm token ceilings, for a pilot.
     pub max_experiment_tokens: Option<u64>,
 }
@@ -93,10 +100,22 @@ pub fn run(root: &Path, options: &RunArmOptions<'_>) -> Result<u8, ForgeError> {
             .ok_or_else(|| input("--arm-commit must be <arm>=<commit>"))?;
         arm_commits.insert(arm.to_string(), commit.to_string());
     }
+    let tasks: Vec<_> = contract
+        .tasks
+        .iter()
+        .filter(|t| options.task.is_none_or(|id| t.task_id == id))
+        .cloned()
+        .collect();
+    if tasks.is_empty() {
+        return Err(input("--task names no frozen task of the contract"));
+    }
     let mut executor = CommandExecutor {
         script: options.script.to_path_buf(),
         repo: options.repo.to_path_buf(),
         scratch: options.scratch.to_path_buf(),
+        evidence: options
+            .evidence_dir
+            .map_or_else(|| options.scratch.join("evidence"), Path::to_path_buf),
         model: contract.plan.model.clone(),
         agent_command: options.agent_cmd.to_string(),
         test_command: options.test_cmd.to_string(),
@@ -104,12 +123,28 @@ pub fn run(root: &Path, options: &RunArmOptions<'_>) -> Result<u8, ForgeError> {
         max_seconds: ceilings.per_run_seconds,
         arm_commits,
     };
+    if options.controls_only {
+        return match check_controls(&mut executor, &tasks[0]) {
+            None => {
+                println!(
+                    "controls ok task={} evidence={}",
+                    tasks[0].task_id,
+                    executor.evidence.display()
+                );
+                Ok(0)
+            }
+            Some(detail) => {
+                println!("controls INVALID: {detail}");
+                Ok(3)
+            }
+        };
+    }
     let summary = run_arm(
         root,
         ACTOR,
         &comparison,
         options.arm,
-        &contract.tasks,
+        &tasks,
         contract.plan.repeats,
         options.max_runs,
         &mut ledger,
@@ -149,4 +184,59 @@ pub fn decision(
     let settlement = decide(root, ACTOR, &contract, kind, arm_a, arm_b, &ledger)?;
     println!("{}", serde_json::to_string_pretty(&settlement)?);
     Ok(())
+}
+
+/// `experiment verify-evidence <dir>`: recompute every stored run from its oracle log and fail on any
+/// mismatch. With the contract and kind, also match the settlement ledger's observations to the runs.
+pub fn verify(
+    root: &Path,
+    dir: &Path,
+    ledger_of: Option<(&str, &str, &str)>,
+) -> Result<u8, ForgeError> {
+    let observations = match ledger_of {
+        Some((id, scope, kind_name)) => {
+            let contract = load(id, scope)?;
+            let kind = kind(kind_name)?;
+            let ledger = ArmLedger::resume(
+                root,
+                &contract.comparison_identity(kind),
+                contract.ceilings(kind),
+            )?;
+            Some(ledger.observations().to_vec())
+        }
+        None => None,
+    };
+    match verify_evidence(dir, observations.as_deref()) {
+        Ok(runs) => {
+            for run in &runs {
+                println!(
+                    "verified {} arm={} task={} repeat={} status={} passed={}{}",
+                    run.run_id,
+                    run.arm,
+                    run.task,
+                    run.repeat,
+                    run.status,
+                    run.passed,
+                    if run.excluded {
+                        " (infrastructure failure: excluded)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            let (passed, failed, excluded) = tally(&runs);
+            println!(
+                "tally (controls omitted): passed={passed} task_failed={failed} excluded_infrastructure={excluded}"
+            );
+            println!("evidence ok: {} run(s)", runs.len());
+            Ok(0)
+        }
+        Err(problems) => {
+            for problem in &problems {
+                println!("MISMATCH {problem}");
+            }
+            println!("evidence INVALID: {} problem(s)", problems.len());
+            Ok(4)
+        }
+    }
 }

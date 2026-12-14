@@ -335,10 +335,10 @@ enum Command {
         scope: String,
         /// Legacy contract id (read from the protected contracts root, verified against its manifest).
         #[arg(long)]
-        contract: String,
+        contract: Option<String>,
         /// `aa` (baseline against baseline) or `candidate`.
         #[arg(long)]
-        kind: String,
+        kind: Option<String>,
     },
     /// Read improvement settlements back: one card per operation, one digest per ISO week.
     Disposition {
@@ -357,6 +357,7 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // one parsed value per process
 enum ExperimentCommand {
     /// Map the contract to a declaration and freeze it (idempotent; a substitution is refused).
     Freeze,
@@ -382,9 +383,24 @@ enum ExperimentCommand {
         /// Bound this call to N runs (a pilot).
         #[arg(long)]
         max_runs: Option<usize>,
+        /// Run only this frozen task (a pilot or a qualification).
+        #[arg(long)]
+        task: Option<String>,
+        /// Where run records and oracle logs are stored (default `<scratch>/evidence`).
+        #[arg(long)]
+        evidence_dir: Option<PathBuf>,
+        /// Run only the known-pass and known-fail controls (no agent, no tokens) and report.
+        #[arg(long)]
+        controls_only: bool,
         /// Lower (never raise) the declared token ceilings, for a pilot.
         #[arg(long)]
         max_experiment_tokens: Option<u64>,
+    },
+    /// Recompute every stored run (oracle log hash, exit code, verdict, attribution) and fail on any
+    /// mismatch. With `--contract` and `--kind`, also match the settlement ledger to the runs.
+    VerifyEvidence {
+        /// The evidence directory (`<dir>/<run_id>/{run.json,oracle.log}`).
+        dir: PathBuf,
     },
     /// Feed the arm results to the frozen rule and commit the comparison settlement.
     Decide {
@@ -1249,46 +1265,82 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
             scope,
             contract,
             kind,
-        } => match action {
-            ExperimentCommand::Freeze => {
-                commands::experiment::freeze(&root, &contract, &scope, &kind)
-                    .map(|()| 0)
-                    .map_err(|e| (1, e))
-            }
-            ExperimentCommand::RunArm {
-                arm,
-                arm_commit,
-                repo,
-                scratch,
-                script,
-                agent_cmd,
-                test_cmd,
-                max_runs,
-                max_experiment_tokens,
-            } => commands::experiment::run(
-                &root,
-                &commands::experiment::RunArmOptions {
-                    id: &contract,
-                    scope: &scope,
-                    kind: &kind,
-                    arm: &arm,
-                    arm_commits: &arm_commit,
-                    repo: &repo,
-                    scratch: &scratch,
-                    script: &script,
-                    agent_cmd: &agent_cmd,
-                    test_cmd: &test_cmd,
+        } => {
+            let need = |value: &Option<String>, name: &str| {
+                value.clone().ok_or_else(|| {
+                    (
+                        1,
+                        sea_forge_core::ForgeError::Input(format!("--{name} is required")),
+                    )
+                })
+            };
+            match action {
+                ExperimentCommand::VerifyEvidence { dir } => {
+                    let ledger_of = match (&contract, &kind) {
+                        (Some(c), Some(k)) => Some((c.as_str(), scope.as_str(), k.as_str())),
+                        (None, None) => None,
+                        _ => {
+                            return Err((
+                                1,
+                                sea_forge_core::ForgeError::Input(
+                                    "--contract and --kind go together (ledger match)".into(),
+                                ),
+                            ))
+                        }
+                    };
+                    commands::experiment::verify(&root, &dir, ledger_of).map_err(|e| (1, e))
+                }
+                ExperimentCommand::Freeze => {
+                    let (contract, kind) = (need(&contract, "contract")?, need(&kind, "kind")?);
+                    commands::experiment::freeze(&root, &contract, &scope, &kind)
+                        .map(|()| 0)
+                        .map_err(|e| (1, e))
+                }
+                ExperimentCommand::RunArm {
+                    arm,
+                    arm_commit,
+                    repo,
+                    scratch,
+                    script,
+                    agent_cmd,
+                    test_cmd,
                     max_runs,
+                    task,
+                    evidence_dir,
+                    controls_only,
                     max_experiment_tokens,
-                },
-            )
-            .map_err(|e| (1, e)),
-            ExperimentCommand::Decide { arm_a, arm_b } => {
-                commands::experiment::decision(&root, &contract, &scope, &kind, &arm_a, &arm_b)
-                    .map(|()| 0)
+                } => {
+                    let (contract, kind) = (need(&contract, "contract")?, need(&kind, "kind")?);
+                    commands::experiment::run(
+                        &root,
+                        &commands::experiment::RunArmOptions {
+                            id: &contract,
+                            scope: &scope,
+                            kind: &kind,
+                            arm: &arm,
+                            arm_commits: &arm_commit,
+                            repo: &repo,
+                            scratch: &scratch,
+                            script: &script,
+                            agent_cmd: &agent_cmd,
+                            test_cmd: &test_cmd,
+                            max_runs,
+                            task: task.as_deref(),
+                            evidence_dir: evidence_dir.as_deref(),
+                            controls_only,
+                            max_experiment_tokens,
+                        },
+                    )
                     .map_err(|e| (1, e))
+                }
+                ExperimentCommand::Decide { arm_a, arm_b } => {
+                    let (contract, kind) = (need(&contract, "contract")?, need(&kind, "kind")?);
+                    commands::experiment::decision(&root, &contract, &scope, &kind, &arm_a, &arm_b)
+                        .map(|()| 0)
+                        .map_err(|e| (1, e))
+                }
             }
-        },
+        }
         Command::Disposition { action, root } => match action {
             DispositionCommand::Card { operation } => {
                 commands::disposition::card(&root, &operation).map(|()| 0)

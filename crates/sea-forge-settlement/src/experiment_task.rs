@@ -526,8 +526,27 @@ pub enum RunStatus {
     TimeCeiling,
     TokenCeiling,
     UsageUnknown,
+    /// The bridge failed or reported an unknown status (infrastructure).
     AgentFailed,
+    /// The oracle gave no verdict (timeout, could not start). Infrastructure, never a fail.
+    OracleError,
+    /// The run's workspace could not be set up. Infrastructure.
+    WorkspaceFailed,
 }
+
+impl RunStatus {
+    /// Infrastructure failures say nothing about the arm; they stop the experiment only when they
+    /// repeat ([`INFRASTRUCTURE_FAILURE_LIMIT`]).
+    pub fn is_infrastructure_failure(self) -> bool {
+        matches!(
+            self,
+            Self::AgentFailed | Self::OracleError | Self::WorkspaceFailed
+        )
+    }
+}
+
+/// More than this many consecutive infrastructure failures stop the experiment.
+pub const INFRASTRUCTURE_FAILURE_LIMIT: usize = 3;
 
 /// One arm run as recorded. `tokens` is `None` when usage is unknown, which is never zero.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,6 +559,17 @@ pub struct RunObservation {
     pub overshoot_tokens: Option<u64>,
     pub seconds_millis: u64,
     pub status: RunStatus,
+    /// Attribution and evidence (absent on records written before #166 measurement validity). The run
+    /// id names `<evidence>/<run_id>/{run.json,oracle.log}`; the log's hash and exit code let a
+    /// verifier re-derive `passed` from the evidence alone.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub oracle_exit: Option<i32>,
+    #[serde(default)]
+    pub oracle_log_sha256: Option<String>,
+    #[serde(default)]
+    pub workspace_head: Option<String>,
 }
 
 /// Why the experiment stopped.
@@ -552,6 +582,10 @@ pub enum StopBasis {
     TokenCeiling,
     TimeCeiling,
     AgentFailed,
+    /// More than [`INFRASTRUCTURE_FAILURE_LIMIT`] consecutive infrastructure failures.
+    InfrastructureFailure,
+    /// A start-of-run control did not record what it must: the measurement cannot be trusted.
+    InvalidMeasurement,
 }
 
 /// A recorded stop: the outcome is `unresolved` with this basis. Deterministic, so it replays.
@@ -601,19 +635,49 @@ impl ArmLedger {
         self.stop.as_ref()
     }
 
+    /// Is this slot finished? An infrastructure failure (rate limit, CLI error, oracle with no verdict,
+    /// workspace not set up) says nothing about the task, so it does not finish the slot: a resumed
+    /// run re-runs it. Every other outcome, including a recorded task failure or a cap hit, does.
     pub fn has_run(&self, arm: &str, task: &str, repeat: u32) -> bool {
+        self.observations.iter().any(|o| {
+            o.arm == arm
+                && o.task == task
+                && o.repeat == repeat
+                && !o.status.is_infrastructure_failure()
+        })
+    }
+
+    /// Attempts recorded for a slot, infrastructure failures included.
+    pub fn attempts(&self, arm: &str, task: &str, repeat: u32) -> usize {
         self.observations
             .iter()
-            .any(|o| o.arm == arm && o.task == task && o.repeat == repeat)
+            .filter(|o| o.arm == arm && o.task == task && o.repeat == repeat)
+            .count()
+    }
+
+    /// Tokens charged for one observation. An infrastructure failure with no usage record is charged
+    /// the per-run cap (the most it could have counted), never zero, so unknown spend cannot hide.
+    fn charged(&self, run: &RunObservation) -> Option<u64> {
+        run.tokens.or_else(|| {
+            run.status
+                .is_infrastructure_failure()
+                .then_some(self.ceilings.per_run_tokens)
+        })
     }
 
     /// Counted tokens spent so far by an arm (`None` when any run's usage is unknown).
     pub fn arm_spent(&self, arm: &str) -> Option<u64> {
-        sum_tokens(self.observations.iter().filter(|o| o.arm == arm))
+        self.sum_charged(self.observations.iter().filter(|o| o.arm == arm))
     }
 
     pub fn total_spent(&self) -> Option<u64> {
-        sum_tokens(self.observations.iter())
+        self.sum_charged(self.observations.iter())
+    }
+
+    fn sum_charged<'a>(&self, mut runs: impl Iterator<Item = &'a RunObservation>) -> Option<u64> {
+        runs.try_fold(0u64, |total, run| {
+            self.charged(run).map(|t| total.saturating_add(t))
+        })
     }
 
     fn stopped(&mut self, arm: &str, basis: StopBasis, detail: String) -> ArmStop {
@@ -640,6 +704,15 @@ impl ArmLedger {
             ));
         };
         let per_run = self.ceilings.per_run_tokens;
+        // The arm ceiling is checked against the cap. The experiment ceiling is checked against the
+        // largest per-run spend seen so far (the cap before any run), so the A/A stops before a run
+        // that is likely to cross it.
+        let estimate = self
+            .observations
+            .iter()
+            .filter_map(|o| o.tokens)
+            .max()
+            .unwrap_or(per_run);
         if arm_spent.saturating_add(per_run) > self.ceilings.arm_tokens {
             return Err(self.stopped(
                 arm,
@@ -650,12 +723,12 @@ impl ArmLedger {
                 ),
             ));
         }
-        if total.saturating_add(per_run) > self.ceilings.experiment_tokens {
+        if total.saturating_add(estimate) > self.ceilings.experiment_tokens {
             return Err(self.stopped(
                 arm,
                 StopBasis::ExperimentTokenCeiling,
                 format!(
-                    "spent {total} + per-run cap {per_run} would pass the experiment ceiling {}",
+                    "spent {total} + estimated run {estimate} would pass the experiment ceiling {}",
                     self.ceilings.experiment_tokens
                 ),
             ));
@@ -671,29 +744,97 @@ impl ArmLedger {
         let basis = match (observation.status, observation.tokens) {
             (RunStatus::TimeCeiling, _) => Some(StopBasis::TimeCeiling),
             (RunStatus::TokenCeiling, _) => Some(StopBasis::TokenCeiling),
-            (RunStatus::AgentFailed, _) => Some(StopBasis::AgentFailed),
             (RunStatus::UsageUnknown, _) | (RunStatus::Ok, None) => Some(StopBasis::UsageUnknown),
             (RunStatus::Ok, Some(tokens)) if tokens > self.ceilings.per_run_tokens => {
                 Some(StopBasis::TokenCeiling)
             }
             _ => None,
         };
+        let infrastructure = observation.status.is_infrastructure_failure();
         self.observations.push(observation);
-        basis.map(|basis| self.stopped(&arm, basis, detail))
+        if let Some(basis) = basis {
+            return Some(self.stopped(&arm, basis, detail));
+        }
+        let consecutive = self
+            .observations
+            .iter()
+            .rev()
+            .take_while(|o| o.status.is_infrastructure_failure())
+            .count();
+        if infrastructure && consecutive > INFRASTRUCTURE_FAILURE_LIMIT {
+            return Some(self.stopped(
+                &arm,
+                StopBasis::InfrastructureFailure,
+                format!("{consecutive} consecutive infrastructure failures, last {detail}"),
+            ));
+        }
+        None
     }
-}
 
-fn sum_tokens<'a>(mut runs: impl Iterator<Item = &'a RunObservation>) -> Option<u64> {
-    runs.try_fold(0u64, |total, run| {
-        run.tokens.map(|t| total.saturating_add(t))
-    })
+    /// A control did not record what it must: stop, sticky.
+    pub fn invalidate(&mut self, arm: &str, detail: String) -> ArmStop {
+        self.stopped(arm, StopBasis::InvalidMeasurement, detail)
+    }
 }
 
 // ---- the arm runner ---------------------------------------------------------------------------
 
 /// Executes one arm run. Injected so the converged runner is testable without a model.
 pub trait RunExecutor {
-    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation;
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        attempt: u32,
+    ) -> RunObservation;
+
+    /// Run a no-model control through the same recording path as `execute`. `None` means this executor
+    /// has no controls (the default); the runner then checks nothing.
+    fn control(&mut self, _task: &LegacyTask, _kind: ControlKind) -> Option<RunObservation> {
+        None
+    }
+
+    /// Called once a stop has been committed, so the evidence directory can keep a copy beside the runs.
+    fn preserve_stop(&mut self, _stop: &ArmStop) {}
+}
+
+/// The two start-of-run controls: the oracle at the task's solution commit must record a pass, and at
+/// its parent with the commit's tests applied must record a fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlKind {
+    Pass,
+    Fail,
+}
+
+impl ControlKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// Does a control observation record what that control must? A control that errored, produced no
+/// oracle exit or log hash, or recorded the wrong verdict means the measurement is invalid.
+pub fn validate_control(kind: ControlKind, observation: &RunObservation) -> Result<(), String> {
+    let wrong = |why: &str| Err(format!("control-{} {why}", kind.name()));
+    if observation.status != RunStatus::Ok {
+        return wrong(&format!("ended {:?}, not ok", observation.status));
+    }
+    if observation.run_id.is_none() || observation.oracle_log_sha256.is_none() {
+        return wrong("recorded no run id or oracle log hash");
+    }
+    match (kind, observation.oracle_exit) {
+        (_, None) => wrong("recorded no oracle exit code"),
+        (ControlKind::Pass, Some(0)) if observation.passed => Ok(()),
+        (ControlKind::Fail, Some(code)) if code != 0 && !observation.passed => Ok(()),
+        (_, Some(code)) => wrong(&format!(
+            "recorded passed={} with oracle exit {code}",
+            observation.passed
+        )),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -729,7 +870,12 @@ impl ArmLedger {
                 }
                 ARM_STOP_KIND => {
                     if let Ok(stop) = serde_json::from_value::<ArmStopRecord>(entry.payload) {
-                        if stop.comparison == comparison {
+                        // Repeated infrastructure failure (a rate limit that has since reset) is
+                        // resumable: the next failure after a restart stops again. Every other stop
+                        // stays in force.
+                        if stop.comparison == comparison
+                            && stop.stop.basis != StopBasis::InfrastructureFailure
+                        {
                             ledger.stop = Some(stop.stop);
                         }
                     }
@@ -746,11 +892,18 @@ fn commit_run(
     actor: &str,
     comparison: &str,
     observation: &RunObservation,
+    attempt: usize,
 ) -> Result<(), ForgeError> {
+    // A re-run of a slot after an infrastructure failure is a new attempt with its own record.
+    let attempt_suffix = if attempt > 1 {
+        format!(":attempt{attempt}")
+    } else {
+        String::new()
+    };
     LedgerStream::open(root, sea_forge_authority::cep::LEDGER_ID, actor)?.commit_typed_once(
         ARM_RUN_KIND,
         format!(
-            "cge-experiment-arm-run:{comparison}:{}:{}:{}",
+            "cge-experiment-arm-run:{comparison}:{}:{}:{}{attempt_suffix}",
             observation.arm, observation.task, observation.repeat
         ),
         vec!["sea-forge".into(), comparison.into()],
@@ -768,10 +921,12 @@ fn commit_stop(
     actor: &str,
     comparison: &str,
     stop: &ArmStop,
+    observed: usize,
 ) -> Result<(), ForgeError> {
+    // Keyed by how many runs were observed, so a resumable stop can recur later without a conflict.
     LedgerStream::open(root, sea_forge_authority::cep::LEDGER_ID, actor)?.commit_typed_once(
         ARM_STOP_KIND,
-        format!("cge-experiment-arm-stop:{comparison}"),
+        format!("cge-experiment-arm-stop:{comparison}:{observed}"),
         vec!["sea-forge".into(), comparison.into()],
         &ArmStopRecord {
             comparison: comparison.into(),
@@ -792,6 +947,18 @@ pub struct ArmRunSummary {
     pub complete: bool,
 }
 
+/// Run both controls on `task` through the executor. `None` when the executor has none or both record
+/// what they must; otherwise the reason the measurement is invalid.
+pub fn check_controls(executor: &mut dyn RunExecutor, task: &LegacyTask) -> Option<String> {
+    for kind in [ControlKind::Pass, ControlKind::Fail] {
+        let observation = executor.control(task, kind)?;
+        if let Err(detail) = validate_control(kind, &observation) {
+            return Some(format!("{} {detail}", task.task_id));
+        }
+    }
+    None
+}
+
 /// Run one arm: for each frozen task and repeat not already observed, admit against the ceilings,
 /// execute, and commit the observation. Stops (a ceiling, unknown usage, a run that did not complete)
 /// are committed and end the call; `max_runs` bounds this call only (a pilot).
@@ -808,43 +975,69 @@ pub fn run_arm(
     executor: &mut dyn RunExecutor,
 ) -> Result<ArmRunSummary, ForgeError> {
     let (mut executed, mut skipped) = (0usize, 0usize);
+    let mut controls_checked = false;
     for task in tasks {
         for repeat in 1..=repeats {
             if ledger.has_run(arm, &task.task_id, repeat) {
                 skipped += 1;
                 continue;
             }
-            if max_runs.is_some_and(|max| executed >= max) {
-                return Ok(ArmRunSummary {
-                    executed,
-                    skipped,
-                    stop: None,
-                    complete: false,
-                });
-            }
-            if let Err(stop) = ledger.admit(arm) {
-                commit_stop(root, actor, comparison, &stop)?;
-                return Ok(ArmRunSummary {
-                    executed,
-                    skipped,
-                    stop: Some(stop),
-                    complete: false,
-                });
-            }
-            let mut observation = executor.execute(task, arm, repeat);
-            observation.arm = arm.into();
-            observation.task = task.task_id.clone();
-            observation.repeat = repeat;
-            commit_run(root, actor, comparison, &observation)?;
-            executed += 1;
-            if let Some(stop) = ledger.record(observation) {
-                commit_stop(root, actor, comparison, &stop)?;
-                return Ok(ArmRunSummary {
-                    executed,
-                    skipped,
-                    stop: Some(stop),
-                    complete: false,
-                });
+            // A slot is retried (a new attempt) until it ends in something other than an infrastructure
+            // failure; repeated failures stop the experiment (INFRASTRUCTURE_FAILURE_LIMIT).
+            loop {
+                if max_runs.is_some_and(|max| executed >= max) {
+                    return Ok(ArmRunSummary {
+                        executed,
+                        skipped,
+                        stop: None,
+                        complete: false,
+                    });
+                }
+                if let Err(stop) = ledger.admit(arm) {
+                    commit_stop(root, actor, comparison, &stop, ledger.observations().len())?;
+                    executor.preserve_stop(&stop);
+                    return Ok(ArmRunSummary {
+                        executed,
+                        skipped,
+                        stop: Some(stop),
+                        complete: false,
+                    });
+                }
+                if !controls_checked {
+                    controls_checked = true;
+                    if let Some(detail) = check_controls(executor, task) {
+                        let stop = ledger.invalidate(arm, detail);
+                        commit_stop(root, actor, comparison, &stop, ledger.observations().len())?;
+                        executor.preserve_stop(&stop);
+                        return Ok(ArmRunSummary {
+                            executed,
+                            skipped,
+                            stop: Some(stop),
+                            complete: false,
+                        });
+                    }
+                }
+                let attempt = ledger.attempts(arm, &task.task_id, repeat) + 1;
+                let mut observation = executor.execute(task, arm, repeat, attempt as u32);
+                observation.arm = arm.into();
+                observation.task = task.task_id.clone();
+                observation.repeat = repeat;
+                commit_run(root, actor, comparison, &observation, attempt)?;
+                executed += 1;
+                let retry = observation.status.is_infrastructure_failure();
+                if let Some(stop) = ledger.record(observation) {
+                    commit_stop(root, actor, comparison, &stop, ledger.observations().len())?;
+                    executor.preserve_stop(&stop);
+                    return Ok(ArmRunSummary {
+                        executed,
+                        skipped,
+                        stop: Some(stop),
+                        complete: false,
+                    });
+                }
+                if !retry {
+                    break;
+                }
             }
         }
     }
@@ -858,12 +1051,15 @@ pub fn run_arm(
 
 /// The default executor: one run through the legacy runner's `one_run` (worktree at the task's parent,
 /// the arm's configuration, the agent, the oracle) via `scripts/improvement/arm_run_once.py`, which
-/// prints one JSON record. Any failure to run it or parse its record is `agent_failed` with unknown
-/// usage, never a pass and never zero tokens.
+/// prints one JSON record and stores it with the oracle's log under `evidence`. Any failure to run it
+/// or parse its record, or a record that is not attributed to the run asked for, is `agent_failed` with
+/// unknown usage, never a pass and never zero tokens.
 pub struct CommandExecutor {
     pub script: PathBuf,
     pub repo: PathBuf,
     pub scratch: PathBuf,
+    /// Where each run's `run.json` and `oracle.log` are stored (`<evidence>/<run_id>/`).
+    pub evidence: PathBuf,
     pub model: String,
     pub agent_command: String,
     pub test_command: String,
@@ -877,15 +1073,22 @@ pub struct CommandExecutor {
 struct BridgeRecord {
     #[serde(rename = "pass")]
     passed: bool,
+    arm: String,
+    task: String,
+    repeat: u32,
+    run_id: String,
     tokens: Option<u64>,
     overshoot_tokens: Option<u64>,
     seconds: f64,
     status: String,
+    oracle_exit: Option<i32>,
+    oracle_log_sha256: Option<String>,
+    workspace_head: Option<String>,
 }
 
-impl RunExecutor for CommandExecutor {
-    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation {
-        let failed = |status| RunObservation {
+impl CommandExecutor {
+    fn failed(arm: &str, task: &LegacyTask, repeat: u32, status: RunStatus) -> RunObservation {
+        RunObservation {
             arm: arm.into(),
             task: task.task_id.clone(),
             repeat,
@@ -894,10 +1097,23 @@ impl RunExecutor for CommandExecutor {
             overshoot_tokens: None,
             seconds_millis: 0,
             status,
-        };
-        let Some(commit) = self.arm_commits.get(arm) else {
-            return failed(RunStatus::AgentFailed);
-        };
+            run_id: None,
+            oracle_exit: None,
+            oracle_log_sha256: None,
+            workspace_head: None,
+        }
+    }
+
+    /// Run the bridge once (an arm run, or a control when `control` is given) and turn its record into
+    /// an observation. The record must be attributed to exactly the arm, task and repeat asked for.
+    fn bridge(
+        &self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        attempt: u32,
+        control: Option<ControlKind>,
+    ) -> RunObservation {
         let row = serde_json::json!({
             "task_id": task.task_id, "commit": task.commit, "parent": task.parent,
             "package": task.package, "test_files": task.test_files.join(";"),
@@ -908,26 +1124,43 @@ impl RunExecutor for CommandExecutor {
             self.repo.display().to_string(),
             "--scratch".into(),
             self.scratch.display().to_string(),
+            "--evidence-dir".into(),
+            self.evidence.display().to_string(),
             "--task-json".into(),
             row.to_string(),
-            "--arm".into(),
-            arm.into(),
-            "--arm-commit".into(),
-            commit.clone(),
             "--repeat".into(),
             repeat.to_string(),
-            "--model".into(),
-            self.model.clone(),
-            "--agent-cmd".into(),
-            self.agent_command.clone(),
+            "--attempt".into(),
+            attempt.to_string(),
             "--test-cmd".into(),
             self.test_command.clone(),
-            "--max-tokens".into(),
-            self.max_tokens.to_string(),
             "--max-seconds".into(),
             self.max_seconds.to_string(),
         ];
-        args.shrink_to_fit();
+        let expected_arm = match control {
+            Some(kind) => {
+                args.extend(["--control".into(), kind.name().into()]);
+                format!("control-{}", kind.name())
+            }
+            None => {
+                let Some(commit) = self.arm_commits.get(arm) else {
+                    return Self::failed(arm, task, repeat, RunStatus::AgentFailed);
+                };
+                args.extend([
+                    "--arm".into(),
+                    arm.into(),
+                    "--arm-commit".into(),
+                    commit.clone(),
+                    "--model".into(),
+                    self.model.clone(),
+                    "--agent-cmd".into(),
+                    self.agent_command.clone(),
+                    "--max-tokens".into(),
+                    self.max_tokens.to_string(),
+                ]);
+                arm.to_string()
+            }
+        };
         let output = Command::new("python3")
             .arg("-I")
             .arg(&self.script)
@@ -938,27 +1171,324 @@ impl RunExecutor for CommandExecutor {
         let record = output
             .ok()
             .filter(|out| out.status.success())
-            .and_then(|out| serde_json::from_slice::<BridgeRecord>(&out.stdout).ok());
+            .and_then(|out| serde_json::from_slice::<BridgeRecord>(&out.stdout).ok())
+            .filter(|r| r.arm == expected_arm && r.task == task.task_id && r.repeat == repeat);
         let Some(record) = record else {
-            return failed(RunStatus::AgentFailed);
+            return Self::failed(&expected_arm, task, repeat, RunStatus::AgentFailed);
         };
         let status = match record.status.as_str() {
             "ok" => RunStatus::Ok,
             "time_ceiling" => RunStatus::TimeCeiling,
             "token_ceiling" => RunStatus::TokenCeiling,
             "usage_unknown" => RunStatus::UsageUnknown,
+            "oracle_error" => RunStatus::OracleError,
+            "workspace_failed" => RunStatus::WorkspaceFailed,
             _ => RunStatus::AgentFailed,
         };
         RunObservation {
-            arm: arm.into(),
+            arm: expected_arm,
             task: task.task_id.clone(),
             repeat,
-            passed: record.passed && status == RunStatus::Ok,
+            passed: record.passed && status == RunStatus::Ok && record.oracle_exit == Some(0),
             tokens: record.tokens,
             overshoot_tokens: record.overshoot_tokens,
             seconds_millis: (record.seconds.max(0.0) * 1000.0) as u64,
             status,
+            run_id: Some(record.run_id),
+            oracle_exit: record.oracle_exit,
+            oracle_log_sha256: record.oracle_log_sha256,
+            workspace_head: record.workspace_head,
         }
+    }
+}
+
+impl RunExecutor for CommandExecutor {
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        attempt: u32,
+    ) -> RunObservation {
+        self.bridge(task, arm, repeat, attempt, None)
+    }
+
+    fn control(&mut self, task: &LegacyTask, kind: ControlKind) -> Option<RunObservation> {
+        Some(self.bridge(task, "", 1, 1, Some(kind)))
+    }
+
+    fn preserve_stop(&mut self, stop: &ArmStop) {
+        // Best effort: the stop is already committed to the ledger; this keeps a copy beside the runs.
+        let _ = std::fs::create_dir_all(&self.evidence).and_then(|()| {
+            std::fs::write(
+                self.evidence.join(format!("stop-{}.json", stop.arm)),
+                serde_json::to_vec_pretty(stop).unwrap_or_default(),
+            )
+        });
+    }
+}
+
+// ---- evidence verification -----------------------------------------------------------------------
+
+/// One run found in an evidence directory, as re-derived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedRun {
+    pub run_id: String,
+    pub arm: String,
+    pub task: String,
+    pub repeat: u32,
+    pub passed: bool,
+    pub status: String,
+    /// An infrastructure failure (agent_failed, oracle_error, workspace_failed): a missing result, never
+    /// a task failure. It is in no pass/fail tally.
+    pub excluded: bool,
+}
+
+/// What a verified evidence directory holds, with infrastructure failures counted apart.
+pub fn tally(runs: &[VerifiedRun]) -> (usize, usize, usize) {
+    let real = |r: &&VerifiedRun| !r.excluded && !r.arm.starts_with("control-");
+    let passed = runs.iter().filter(real).filter(|r| r.passed).count();
+    // A task failure is a run that completed (status ok) and whose oracle said fail.
+    let failed = runs
+        .iter()
+        .filter(real)
+        .filter(|r| r.status == "ok" && !r.passed)
+        .count();
+    let excluded = runs.iter().filter(|r| r.excluded).count();
+    (passed, failed, excluded)
+}
+
+fn first_attempt() -> u32 {
+    1
+}
+
+#[derive(Deserialize)]
+struct StoredRun {
+    #[serde(default = "first_attempt")]
+    attempt: u32,
+    run_id: String,
+    arm: String,
+    task: String,
+    repeat: u32,
+    arm_commit: String,
+    task_commit: String,
+    #[serde(default)]
+    control: Option<String>,
+    #[serde(rename = "pass")]
+    passed: bool,
+    #[serde(default)]
+    tokens: Option<u64>,
+    status: String,
+    #[serde(default)]
+    oracle_exit: Option<i32>,
+    #[serde(default)]
+    oracle_log: Option<String>,
+    #[serde(default)]
+    oracle_log_sha256: Option<String>,
+}
+
+/// The run id the bridge derives: `<arm>-<task>-r<repeat>-<first 12 of sha256 of the attribution>`.
+pub fn derive_run_id(
+    arm: &str,
+    task: &str,
+    repeat: u32,
+    arm_commit: &str,
+    task_commit: &str,
+    attempt: u32,
+) -> String {
+    let digest =
+        sha256_hex(format!("{arm}\n{task}\n{repeat}\n{arm_commit}\n{task_commit}").as_bytes());
+    let suffix = if attempt > 1 {
+        format!("-a{attempt}")
+    } else {
+        String::new()
+    };
+    format!("{arm}-{task}-r{repeat}-{}{suffix}", &digest[..12])
+}
+
+/// Recompute every run in an evidence directory from its stored oracle log and fail on any mismatch:
+/// the run id must be the one derived from its attribution and name its directory; the stored log must
+/// hash to the recorded digest and end with the recorded exit code; the recorded pass must equal what
+/// that exit code and status give (a pass needs status `ok` and exit 0); a control must have recorded
+/// its expected verdict. With `ledger`, every ledger observation must match a stored run by id, arm,
+/// task, repeat, verdict and tokens. Returns the verified runs, or every problem found.
+pub fn verify_evidence(
+    dir: &Path,
+    ledger: Option<&[RunObservation]>,
+) -> Result<Vec<VerifiedRun>, Vec<String>> {
+    let mut problems = Vec::new();
+    let mut runs = Vec::new();
+    let mut stored: BTreeMap<String, (StoredRun, bool)> = BTreeMap::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return Err(vec![format!("cannot read {}: {error}", dir.display())]),
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.join("run.json").is_file())
+        .collect();
+    dirs.sort();
+    for run_dir in dirs {
+        let name = run_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let record = std::fs::read(run_dir.join("run.json"))
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                serde_json::from_slice::<StoredRun>(&bytes).map_err(|e| e.to_string())
+            });
+        let record = match record {
+            Ok(record) => record,
+            Err(error) => {
+                problems.push(format!("{name}: unreadable run.json: {error}"));
+                continue;
+            }
+        };
+        let before = problems.len();
+        let mut bad = |why: String| problems.push(format!("{name}: {why}"));
+        if record.run_id != name {
+            bad(format!(
+                "run_id {} does not name its directory",
+                record.run_id
+            ));
+        }
+        let derived = derive_run_id(
+            &record.arm,
+            &record.task,
+            record.repeat,
+            &record.arm_commit,
+            &record.task_commit,
+            record.attempt,
+        );
+        if record.run_id != derived {
+            bad(format!(
+                "run_id {} is not derived from its arm, task, repeat and commits ({derived})",
+                record.run_id
+            ));
+        }
+        let derived_exit = match (&record.oracle_log, &record.oracle_log_sha256) {
+            (Some(log), Some(recorded)) => match std::fs::read(dir.join(log)) {
+                Err(error) => {
+                    bad(format!("oracle log {log} unreadable: {error}"));
+                    None
+                }
+                Ok(bytes) => {
+                    if &sha256_hex(&bytes) != recorded {
+                        bad(format!("oracle log {log} does not hash to {recorded}"));
+                    }
+                    let text = String::from_utf8_lossy(&bytes);
+                    let exit = text
+                        .lines()
+                        .rev()
+                        .find_map(|l| l.strip_prefix("ORACLE_EXIT="))
+                        .map(str::to_string);
+                    match exit.as_deref() {
+                        Some("none") => None,
+                        Some(code) => match code.parse::<i32>() {
+                            Ok(code) => Some(code),
+                            Err(_) => {
+                                bad(format!("oracle log {log} has an unreadable ORACLE_EXIT"));
+                                None
+                            }
+                        },
+                        None => {
+                            bad(format!("oracle log {log} carries no ORACLE_EXIT verdict"));
+                            None
+                        }
+                    }
+                }
+            },
+            (None, None) => None,
+            _ => {
+                bad("oracle_log and oracle_log_sha256 must both be present or both absent".into());
+                None
+            }
+        };
+        if record.oracle_exit != derived_exit {
+            bad(format!(
+                "recorded oracle_exit {:?} but the stored log says {:?}",
+                record.oracle_exit, derived_exit
+            ));
+        }
+        if record.status == "ok" && record.oracle_log.is_none() {
+            bad("status ok but no oracle log was stored".into());
+        }
+        let derived_pass = record.status == "ok" && derived_exit == Some(0);
+        if record.passed != derived_pass {
+            bad(format!(
+                "recorded pass={} but status {} and oracle exit {:?} give pass={derived_pass}",
+                record.passed, record.status, derived_exit
+            ));
+        }
+        match record.control.as_deref() {
+            Some("pass") if !derived_pass => bad("known-pass control did not record a pass".into()),
+            Some("fail") if derived_pass || derived_exit.is_none() => {
+                bad("known-fail control did not record a fail".into())
+            }
+            Some("pass" | "fail") | None => {}
+            Some(other) => bad(format!("unknown control {other}")),
+        }
+        let ok = problems.len() == before;
+        runs.push(VerifiedRun {
+            run_id: record.run_id.clone(),
+            arm: record.arm.clone(),
+            task: record.task.clone(),
+            repeat: record.repeat,
+            passed: derived_pass,
+            status: record.status.clone(),
+            excluded: matches!(
+                record.status.as_str(),
+                "agent_failed" | "oracle_error" | "workspace_failed"
+            ),
+        });
+        stored.insert(record.run_id.clone(), (record, ok));
+    }
+    if let Some(observations) = ledger {
+        for o in observations {
+            let label = format!("ledger {} {} repeat {}", o.arm, o.task, o.repeat);
+            let Some(id) = &o.run_id else {
+                problems.push(format!(
+                    "{label}: no run_id, so it cannot be matched to evidence"
+                ));
+                continue;
+            };
+            match stored.get(id) {
+                None => problems.push(format!("{label}: run {id} is not in the evidence")),
+                Some((r, _)) => {
+                    if (r.arm.as_str(), r.task.as_str(), r.repeat) != (&o.arm, &o.task, o.repeat) {
+                        problems.push(format!(
+                            "{label}: run {id} is attributed to {} {} repeat {}",
+                            r.arm, r.task, r.repeat
+                        ));
+                    }
+                    let derived_pass = r.status == "ok" && r.oracle_exit == Some(0);
+                    if o.passed != derived_pass {
+                        problems.push(format!(
+                            "{label}: ledger passed={} but the evidence gives {derived_pass}",
+                            o.passed
+                        ));
+                    }
+                    if o.oracle_log_sha256 != r.oracle_log_sha256 {
+                        problems.push(format!(
+                            "{label}: ledger oracle log hash differs from the stored run"
+                        ));
+                    }
+                    if o.tokens != r.tokens {
+                        problems.push(format!(
+                            "{label}: ledger tokens {:?} differ from the stored {:?}",
+                            o.tokens, r.tokens
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(runs)
+    } else {
+        Err(problems)
     }
 }
 

@@ -63,3 +63,25 @@ Evidence goes to `<repo>/.agents/evidence/improvement/<contract-id>/`: `observat
 
 Tests: `python3 -m unittest scripts/tests/test_improvement_rules.py scripts/tests/test_improvement_runner.py`
 (from `scripts/`: `python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py`).
+
+## Converged path: attribution, controls and stops (#166)
+
+`arm_run_once.py` stores every run under `<evidence>/<run_id>/` as `run.json` (run id, arm, task,
+repeat, arm and task commits, oracle exit, workspace head, oracle log sha256, tokens, status, pass) and
+`oracle.log` (the oracle's output ending in `ORACLE_EXIT=<n|none>`). `sea-forge experiment
+verify-evidence <dir> [--contract C --kind K]` re-hashes each log, re-reads its exit code, re-derives
+pass/fail and the run id, and with a contract also matches the settlement ledger; any mismatch exits 4.
+`--control pass|fail` runs the oracle with no model at the solution commit (must record a pass) or at the
+parent with the commit's tests applied (must record a fail). `run-arm` runs both before its first run
+(`--controls-only` runs just them). Stops, all recorded and with evidence kept: more than 3 consecutive
+infrastructure failures (`agent_failed`, `oracle_error`, `workspace_failed`), an invalid control, and an
+experiment token ceiling that the next run would cross (estimated at the largest per-run spend so far).
+
+Infrastructure failures (`agent_failed`: the agent process exited nonzero, e.g. a rate limit or CLI
+error; `oracle_error`; `workspace_failed`) are never a task result. They do not finish their slot: `run-arm`
+retries the slot as a new attempt (`--attempt N`, run id suffix `-aN`, its own evidence directory), a
+resumed run re-runs it, and `decide` and `verify-evidence` leave them out of the pass/fail tally (a slot with
+only infrastructure failures is unresolved). Their unknown usage is charged at the per-run cap. A fourth
+consecutive failure stops the experiment, and that stop is resumable (rerun the same command after the limit
+resets). A run that hits the per-run token or time cap, or has unknown usage, is not infrastructure: it is a
+recorded stop with outcome unresolved, as in the legacy runner, and is not retried.
