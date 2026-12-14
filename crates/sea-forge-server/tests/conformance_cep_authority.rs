@@ -2317,7 +2317,18 @@ async fn a_lost_receipt_is_recovered_by_status_with_a_verifying_proof_and_never_
     let second = receipt(&mut c, "op-lost", request_id).await;
     assert_eq!(second["error_class"], "receipt_replay_refused", "{second}");
     assert_eq!(count_kind(root.path(), "settlement_packet"), before + 1);
-    // Recovery is repeatable and the receipt never changes.
+    // Recovery is repeatable and the receipt never changes. It appends nothing: in particular no
+    // authority_decision per call (#117 D6).
+    let entries_after_first = authority_entries(root.path()).len();
+    let decisions_after_first = count_kind(root.path(), "authority_decision");
+    for _ in 0..3 {
+        status_call(&mut c, request_id).await;
+    }
+    assert_eq!(authority_entries(root.path()).len(), entries_after_first);
+    assert_eq!(
+        count_kind(root.path(), "authority_decision"),
+        decisions_after_first
+    );
     assert_eq!(
         status_call(&mut c, request_id).await["outcome"]["receipt"],
         committed["receipt"]

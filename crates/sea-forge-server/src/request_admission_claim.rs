@@ -33,6 +33,20 @@ pub(crate) struct AdmissionClaim {
     pub request_id: String,
     pub payload_hash: String,
     pub owner: AdmissionOwner,
+    /// The `operation_id` the request named, when it named one (#117 D6): what lets status find a settlement
+    /// the server committed for this request but crashed before recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
+/// The `operation_id` string a raw request line names, if any.
+pub(crate) fn operation_id_of(raw_line: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(raw_line)
+        .ok()?
+        .get("operation_id")?
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+        .map(str::to_owned)
 }
 
 /// The admission ledger of one `(actor, request)` pair (#117 D4). Two actors may use the same request id
@@ -256,11 +270,17 @@ fn denied_audit_polls(
 
 const DENIED_AUDIT_POLL_CAP: usize = 4096;
 
+/// The policy resource an audit grant must name.
+pub(crate) fn audit_resource(owner_actor_id: &str, request_id: &str) -> String {
+    format!("{owner_actor_id}:{request_id}")
+}
+
 /// Blocking: loads policy and may append to the audit ledger. Call from a
 /// blocking thread.
 pub(crate) fn authorize_audit(
     config: &crate::ServerConfig,
     actor: &crate::identity::ResolvedActor,
+    owner_actor_id: &str,
     request_id: &str,
 ) -> Result<bool, ForgeError> {
     use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
@@ -274,10 +294,13 @@ pub(crate) fn authorize_audit(
         actor_id: actor.actor_id().into(),
         role: actor.role().clone(),
     };
+    // #117 D4: the grant names the admitting actor AND the request: `<owner actor id>:<request id>`.
+    // A grant for one actor's request id says nothing about another actor's request with the same id.
+    let resource = audit_resource(owner_actor_id, request_id);
     let action = AuthorityAction::Reserved {
         resource_type: "request_status_audit".into(),
-        resource_id: request_id.into(),
-        parameters: serde_json::json!({"request_id": request_id}),
+        resource_id: resource.clone(),
+        parameters: serde_json::json!({"owner_actor_id": owner_actor_id, "request_id": request_id}),
     };
     let run_id = "request-status-audit";
     let item_id = "request_status_audit";
@@ -300,7 +323,7 @@ pub(crate) fn authorize_audit(
     let poll_key = (
         config.root.to_string_lossy().into_owned(),
         actor.actor_id.clone(),
-        request_id.to_owned(),
+        resource.clone(),
     );
     if decision.verdict != Verdict::Allow
         && denied_audit_polls()
@@ -314,12 +337,7 @@ pub(crate) fn authorize_audit(
         "request-status-audit",
         "sea-forge-server",
     )?;
-    let committed = ledger.commit_typed(
-        "authority_decision",
-        vec![request_id.into()],
-        &decision,
-        vec![],
-    )?;
+    let committed = ledger.commit_typed("authority_decision", vec![resource], &decision, vec![])?;
     if decision.verdict != Verdict::Allow {
         if let Ok(mut seen) = denied_audit_polls().lock() {
             if seen.len() >= DENIED_AUDIT_POLL_CAP {
@@ -349,6 +367,7 @@ mod tests {
                 principal: "uid 1".into(),
                 gateway_actor_id: None,
             },
+            operation_id: None,
         }
     }
 
@@ -386,6 +405,29 @@ mod tests {
         assert_eq!(
             lookup(root.path(), "alice", &claim.request_id).unwrap(),
             Some(claim)
+        );
+    }
+
+    #[test]
+    fn a_claim_records_the_operation_its_request_named() {
+        assert_eq!(
+            operation_id_of(
+                r#"{"verb":"authority_settle_receipt","operation_id":"op-1","request_id":"r"}"#
+            ),
+            Some("op-1".into())
+        );
+        assert_eq!(operation_id_of(r#"{"verb":"submit"}"#), None);
+        assert_eq!(operation_id_of(r#"{"operation_id":7}"#), None);
+        let root = tempfile::tempdir().unwrap();
+        let mut claim = claim();
+        claim.operation_id = Some("op-1".into());
+        record(root.path(), &claim).unwrap();
+        assert_eq!(
+            lookup(root.path(), "alice", "req-one")
+                .unwrap()
+                .unwrap()
+                .operation_id,
+            Some("op-1".into())
         );
     }
 

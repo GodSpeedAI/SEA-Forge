@@ -1177,7 +1177,14 @@ pub fn authorize_stored_outcome(
         ));
     };
     let verdict = with_service(config, root, |service| {
-        match service.authorize_settlement_replay(operation_id, caller) {
+        // Retrieval of a receipt re-checks authority without recording an ALLOW (#117 D6): polling status must
+        // not grow the authority ledger. The replay gate used for stored settle/closure outcomes records one.
+        let checked = if method == "authority.settle_receipt" {
+            service.require_settlement_authority(operation_id, caller)
+        } else {
+            service.authorize_settlement_replay(operation_id, caller)
+        };
+        match checked {
             Ok(()) => json!({"ok": true}),
             Err(e) => refusal(e.class(), e),
         }

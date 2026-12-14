@@ -2510,10 +2510,11 @@ async fn request_status(
     if !is_owner {
         let config = state.config();
         let id = request_id.clone();
+        let owner = target_actor.clone();
         let granted = {
             let actor = actor.clone();
             tokio::task::spawn_blocking(move || {
-                request_admission_claim::authorize_audit(&config, &actor, &id)
+                request_admission_claim::authorize_audit(&config, &actor, &owner, &id)
             })
             .await
         };
@@ -2637,6 +2638,7 @@ async fn dispatch_admitted(
                     request_id: request_id.clone(),
                     payload_hash: hash.clone(),
                     owner,
+                    operation_id: request_admission_claim::operation_id_of(&raw_line),
                 };
                 let root = state.root.clone();
                 let recorded = tokio::task::spawn_blocking(move || {
