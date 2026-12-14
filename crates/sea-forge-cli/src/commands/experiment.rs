@@ -193,20 +193,20 @@ pub fn verify(
     dir: &Path,
     ledger_of: Option<(&str, &str, &str)>,
 ) -> Result<u8, ForgeError> {
-    let observations = match ledger_of {
+    let (observations, per_run_tokens) = match ledger_of {
         Some((id, scope, kind_name)) => {
             let contract = load(id, scope)?;
             let kind = kind(kind_name)?;
-            let ledger = ArmLedger::resume(
-                root,
-                &contract.comparison_identity(kind),
-                contract.ceilings(kind),
-            )?;
-            Some(ledger.observations().to_vec())
+            let ceilings = contract.ceilings(kind);
+            let ledger = ArmLedger::resume(root, &contract.comparison_identity(kind), ceilings)?;
+            (
+                Some(ledger.observations().to_vec()),
+                Some(ceilings.per_run_tokens),
+            )
         }
-        None => None,
+        None => (None, None),
     };
-    match verify_evidence(dir, observations.as_deref()) {
+    match verify_evidence(dir, observations.as_deref(), per_run_tokens) {
         Ok(runs) => {
             for run in &runs {
                 println!(

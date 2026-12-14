@@ -672,6 +672,20 @@ impl fmt::Display for ArmStop {
     }
 }
 
+/// The one pass rule: the run ended `ok`, its oracle exited 0, and its counted usage is known and
+/// within the per-run cap (`None` means no cap is known to the caller, so only the other conditions
+/// apply). A run that overshot the cap is never a pass, whatever its oracle said.
+pub fn run_passed(
+    status_ok: bool,
+    oracle_exit: Option<i32>,
+    tokens: Option<u64>,
+    per_run_tokens: Option<u64>,
+) -> bool {
+    status_ok
+        && oracle_exit == Some(0)
+        && per_run_tokens.is_none_or(|cap| tokens.is_some_and(|t| t <= cap))
+}
+
 /// Did this run hit a per-run cap: a cap status, or a counted spend past the token cap?
 fn cap_hit(run: &RunObservation, per_run_tokens: u64) -> bool {
     match run.status {
@@ -1275,7 +1289,13 @@ impl CommandExecutor {
             arm: expected_arm,
             task: task.task_id.clone(),
             repeat,
-            passed: record.passed && status == RunStatus::Ok && record.oracle_exit == Some(0),
+            passed: record.passed
+                && run_passed(
+                    status == RunStatus::Ok,
+                    record.oracle_exit,
+                    record.tokens,
+                    Some(self.max_tokens),
+                ),
             tokens: record.tokens,
             overshoot_tokens: record.overshoot_tokens,
             seconds_millis: (record.seconds.max(0.0) * 1000.0) as u64,
@@ -1403,6 +1423,7 @@ pub fn derive_run_id(
 pub fn verify_evidence(
     dir: &Path,
     ledger: Option<&[RunObservation]>,
+    per_run_tokens: Option<u64>,
 ) -> Result<Vec<VerifiedRun>, Vec<String>> {
     let mut problems = Vec::new();
     let mut runs = Vec::new();
@@ -1503,7 +1524,12 @@ pub fn verify_evidence(
         if record.status == "ok" && record.oracle_log.is_none() {
             bad("status ok but no oracle log was stored".into());
         }
-        let derived_pass = record.status == "ok" && derived_exit == Some(0);
+        let derived_pass = run_passed(
+            record.status == "ok",
+            derived_exit,
+            record.tokens,
+            per_run_tokens,
+        );
         if record.passed != derived_pass {
             bad(format!(
                 "recorded pass={} but status {} and oracle exit {:?} give pass={derived_pass}",
@@ -1551,7 +1577,8 @@ pub fn verify_evidence(
                             r.arm, r.task, r.repeat
                         ));
                     }
-                    let derived_pass = r.status == "ok" && r.oracle_exit == Some(0);
+                    let derived_pass =
+                        run_passed(r.status == "ok", r.oracle_exit, r.tokens, per_run_tokens);
                     if o.passed != derived_pass {
                         problems.push(format!(
                             "{label}: ledger passed={} but the evidence gives {derived_pass}",
@@ -1632,12 +1659,8 @@ pub fn paired_inputs_under(
                         || (failed_run && cap_hit(o, ceilings.per_run_tokens)))
             })
             .collect();
-        (runs.len() == repeats as usize).then(|| {
-            runs.iter()
-                .filter(|o| o.passed && !(failed_run && cap_hit(o, ceilings.per_run_tokens)))
-                .count()
-                >= min_pass as usize
-        })
+        (runs.len() == repeats as usize)
+            .then(|| runs.iter().filter(|o| o.passed).count() >= min_pass as usize)
     };
     ComparisonInputs::Paired {
         pairs: tasks

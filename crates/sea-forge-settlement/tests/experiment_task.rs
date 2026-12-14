@@ -8,10 +8,10 @@ use sea_forge_settlement::comparison::{
 };
 use sea_forge_settlement::experiment_rules::{Rule, RuleDecision};
 use sea_forge_settlement::experiment_task::{
-    decide, derive_run_id, paired_inputs, paired_inputs_under, run_arm, tally, validate_control,
-    verify_evidence, ArmLedger, ArmStop, CapBehaviour, Ceilings, ContractTexts, ControlKind,
-    ExperimentKind, LegacyContract, LegacyTask, RunExecutor, RunObservation, RunStatus, StopBasis,
-    ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
+    decide, derive_run_id, paired_inputs, paired_inputs_under, run_arm, run_passed, tally,
+    validate_control, verify_evidence, ArmLedger, ArmStop, CapBehaviour, Ceilings, ContractTexts,
+    ControlKind, ExperimentKind, LegacyContract, LegacyTask, RunExecutor, RunObservation,
+    RunStatus, StopBasis, ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
 };
 use sha2::{Digest, Sha256};
 
@@ -946,7 +946,7 @@ fn verify_evidence_rederives_pass_fail_and_attribution_from_the_stored_logs() {
         false,
         Some("fail"),
     );
-    let runs = verify_evidence(dir.path(), None).unwrap();
+    let runs = verify_evidence(dir.path(), None, None).unwrap();
     assert_eq!(runs.len(), 4);
     let a = runs.iter().find(|r| r.arm == "A").unwrap();
     assert_eq!((a.task.as_str(), a.repeat, a.passed), ("T003", 1, true));
@@ -957,7 +957,7 @@ fn verify_evidence_fails_on_every_kind_of_tampering() {
     // A recorded pass whose stored log says the oracle exited 1.
     let dir = tmp();
     write_run(dir.path(), "A", "T003", 1, Some(1), "ok", true, None);
-    assert!(verify_evidence(dir.path(), None).unwrap_err()[0].contains("recorded pass=true"));
+    assert!(verify_evidence(dir.path(), None, None).unwrap_err()[0].contains("recorded pass=true"));
 
     // A log edited after recording no longer hashes to its digest.
     let dir = tmp();
@@ -967,7 +967,7 @@ fn verify_evidence_fails_on_every_kind_of_tampering() {
         "oracle output\nORACLE_EXIT=0\n",
     )
     .unwrap();
-    let problems = verify_evidence(dir.path(), None).unwrap_err();
+    let problems = verify_evidence(dir.path(), None, None).unwrap_err();
     assert!(
         problems.iter().any(|p| p.contains("does not hash")),
         "{problems:?}"
@@ -981,7 +981,7 @@ fn verify_evidence_fails_on_every_kind_of_tampering() {
         .unwrap()
         .replace("\"repeat\": 1", "\"repeat\": 2");
     std::fs::write(&path, text).unwrap();
-    let problems = verify_evidence(dir.path(), None).unwrap_err();
+    let problems = verify_evidence(dir.path(), None, None).unwrap_err();
     assert!(
         problems.iter().any(|p| p.contains("not derived")),
         "{problems:?}"
@@ -999,19 +999,19 @@ fn verify_evidence_fails_on_every_kind_of_tampering() {
         false,
         Some("pass"),
     );
-    assert!(verify_evidence(dir.path(), None).unwrap_err()[0].contains("known-pass control"));
+    assert!(verify_evidence(dir.path(), None, None).unwrap_err()[0].contains("known-pass control"));
 
     // An oracle with no verdict cannot be a pass or a fail.
     let dir = tmp();
     write_run(dir.path(), "A", "T003", 1, None, "ok", false, None);
-    let ok = verify_evidence(dir.path(), None).unwrap();
+    let ok = verify_evidence(dir.path(), None, None).unwrap();
     assert!(!ok[0].passed);
     let dir = tmp();
     write_run(dir.path(), "A", "T003", 1, None, "ok", true, None);
-    assert!(verify_evidence(dir.path(), None).is_err());
+    assert!(verify_evidence(dir.path(), None, None).is_err());
 
     // A missing directory is an error, not an empty success.
-    assert!(verify_evidence(&dir.path().join("absent"), None).is_err());
+    assert!(verify_evidence(&dir.path().join("absent"), None, None).is_err());
 }
 
 #[test]
@@ -1025,22 +1025,22 @@ fn verify_evidence_matches_the_ledger_to_the_stored_runs() {
         oracle_log_sha256: Some(log_sha),
         ..obs("A", "T003", 1, true, Some(10), RunStatus::Ok)
     };
-    assert!(verify_evidence(dir.path(), Some(std::slice::from_ref(&matching))).is_ok());
+    assert!(verify_evidence(dir.path(), Some(std::slice::from_ref(&matching)), None).is_ok());
     let wrong_verdict = RunObservation {
         passed: false,
         ..matching.clone()
     };
-    assert!(verify_evidence(dir.path(), Some(&[wrong_verdict])).is_err());
+    assert!(verify_evidence(dir.path(), Some(&[wrong_verdict]), None).is_err());
     let wrong_repeat = RunObservation {
         repeat: 2,
         ..matching.clone()
     };
-    assert!(verify_evidence(dir.path(), Some(&[wrong_repeat])).is_err());
+    assert!(verify_evidence(dir.path(), Some(&[wrong_repeat]), None).is_err());
     let unattributed = RunObservation {
         run_id: None,
         ..matching
     };
-    assert!(verify_evidence(dir.path(), Some(&[unattributed])).is_err());
+    assert!(verify_evidence(dir.path(), Some(&[unattributed]), None).is_err());
 }
 
 // ---- #166: infrastructure failures are retried and never counted as task failures ----
@@ -1321,7 +1321,7 @@ fn verify_evidence_tallies_infrastructure_failures_apart_from_task_failures() {
         serde_json::to_vec(&record).unwrap(),
     )
     .unwrap();
-    let runs = verify_evidence(dir.path(), None).unwrap();
+    let runs = verify_evidence(dir.path(), None, None).unwrap();
     assert_eq!(
         tally(&runs),
         (1, 1, 1),
@@ -1486,11 +1486,11 @@ fn under_failed_run_unknown_usage_still_stops_and_infrastructure_is_unchanged() 
 fn under_failed_run_cap_hits_count_as_fails_in_the_decision_inputs() {
     let contract = contract();
     let task = &contract.tasks[0].task_id;
-    // Two clean passes and one time-cap run flagged passed=true by mistake: still 2 of 3 pass.
+    // Two clean passes and one time-cap run (never a pass): 2 of 3 pass.
     let runs = vec![
         obs("A", task, 1, true, Some(10), RunStatus::Ok),
         obs("A", task, 2, true, Some(10), RunStatus::Ok),
-        obs("A", task, 3, true, None, RunStatus::TimeCeiling),
+        obs("A", task, 3, false, None, RunStatus::TimeCeiling),
     ];
     let verdict = |ceilings: &Ceilings, min_pass| match paired_inputs_under(
         &contract.tasks[..1],
@@ -1513,4 +1513,36 @@ fn under_failed_run_cap_hits_count_as_fails_in_the_decision_inputs() {
         ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passed, Some(false)),
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn an_over_cap_ok_run_with_oracle_exit_zero_is_not_a_pass_in_the_stored_record_or_in_verify() {
+    // The one predicate: ok, exit 0, usage known and within the cap.
+    assert!(run_passed(true, Some(0), Some(10), Some(10)));
+    assert!(!run_passed(true, Some(0), Some(11), Some(10)));
+    assert!(!run_passed(true, Some(0), None, Some(10)));
+    assert!(!run_passed(true, Some(1), Some(1), Some(10)));
+    assert!(!run_passed(false, Some(0), Some(1), Some(10)));
+    assert!(run_passed(true, Some(0), None, None));
+
+    // write_run stores tokens=10. Under a cap of 5 the run overshot: a recorded pass is tampering,
+    // a recorded fail verifies, and the ledger agrees with the same derivation.
+    let dir = tmp();
+    let id = write_run(dir.path(), "A", "T003", 1, Some(0), "ok", true, None);
+    let err = verify_evidence(dir.path(), None, Some(5)).unwrap_err();
+    assert!(err[0].contains("recorded pass=true"), "{err:?}");
+    assert!(verify_evidence(dir.path(), None, Some(10)).is_ok());
+
+    let dir = tmp();
+    let id2 = write_run(dir.path(), "A", "T003", 1, Some(0), "ok", false, None);
+    assert_eq!(id, id2);
+    let runs = verify_evidence(dir.path(), None, Some(5)).unwrap();
+    assert!(!runs[0].passed);
+    let mut observation = obs("A", "T003", 1, false, Some(10), RunStatus::Ok);
+    observation.run_id = Some(id2);
+    observation.oracle_exit = Some(0);
+    observation.oracle_log_sha256 = Some(sha("oracle output\nORACLE_EXIT=0\n"));
+    assert!(verify_evidence(dir.path(), Some(&[observation.clone()]), Some(5)).is_ok());
+    observation.passed = true;
+    assert!(verify_evidence(dir.path(), Some(&[observation]), Some(5)).is_err());
 }
