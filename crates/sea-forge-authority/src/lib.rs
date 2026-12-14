@@ -1576,6 +1576,16 @@ pub struct AuthorityEvaluation<'a> {
     pub environment: Option<(&'a str, &'a [String])>,
 }
 impl PolicyAuthorityEngine {
+    /// Number of decisions this engine has issued and not yet consumed. Observability for tests that
+    /// prove a read-only path leaves the live engine untouched (#111).
+    #[doc(hidden)]
+    pub fn issued_decision_count(&self) -> usize {
+        self.issued_decisions
+            .lock()
+            .map(|g| g.len())
+            .unwrap_or(usize::MAX)
+    }
+
     pub fn new(bundle: AuthorityPolicyBundle) -> Result<Self, ForgeError> {
         bundle.validate(Path::new("<in-memory-policy>"))?;
         // F-25.e: the engine's hash comes from the same content-hash primitive
