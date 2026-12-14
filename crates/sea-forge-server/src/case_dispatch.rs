@@ -886,8 +886,6 @@ pub(crate) fn execute_sandbox(
             serde_json::json!({"workspace": workspace.display().to_string()}),
         )?;
         let grant = engine.grant(&decision, &decision_ref, &action, None)?;
-        // #117 D2: with a ledger signing key configured, no workload runs as the server uid.
-        crate::workload_uid_guard::require_distinct_uid(config, grant.sandbox_class())?;
         if matches!(
             operation,
             sea_forge_core::types::Operation::WriteFile { .. }
@@ -952,6 +950,10 @@ pub(crate) fn execute_sandbox(
                 // cross-reference an auditor follows anyway.
                 serde_json::json!({"decision_id": decision.decision_id}),
             )?;
+            // #117 D2: with a ledger signing key configured, no workload process runs as the server uid.
+            // Checked before the grant is consumed or anything is spawned; a governed file write (above)
+            // is not a process and is unaffected.
+            crate::workload_uid_guard::require_distinct_uid(config, grant.sandbox_class())?;
             let result = sea_forge_runtime::execute(
                 grant,
                 &ExecutionRequest {

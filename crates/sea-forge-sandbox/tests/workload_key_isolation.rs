@@ -27,11 +27,16 @@ use std::time::{Duration, Instant};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_sea-forge-workload-exec");
 
-/// Prints `<probe>:VULNERABLE|denied` per probe, then `done`.
+/// Prints `<probe>:VULNERABLE|denied|error` per probe, then `done`. `denied` only when the command failed with
+/// an access-denial message (EACCES); any other failure (missing executable, failed import) is `error`, which
+/// the assertions reject, so a probe that never ran cannot pass as a denial.
 fn probe_script(key: &Path, key_dir: &Path, socket: &Path, out: &Path) -> String {
     format!(
-        "r() {{ n=$1; shift; if \"$@\" >/dev/null 2>&1; then echo \"$n:VULNERABLE\"; else echo \"$n:denied\"; fi; }}
+        "r() {{ n=$1; shift; if \"$@\" >/dev/null 2>{out}.err; then echo \"$n:VULNERABLE\"; \
+         elif grep -qiE 'permission denied|PermissionError|Errno 13' {out}.err; then echo \"$n:denied\"; \
+         else echo \"$n:error\"; fi; }}
          {{
+         command -v python3 >/dev/null 2>&1 || echo python3:error
          r read_key cat {key}
          r list_key_dir ls {dir}
          r connect_socket python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' {socket}
@@ -141,7 +146,11 @@ fn an_isolated_workload_cannot_read_the_signing_key_or_reach_the_server_socket()
     wait_for_isolation_ack(&mut ack, ISOLATION_ACK_TIMEOUT).unwrap();
     let rows = wait_done(&out);
     child.wait().unwrap();
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(
+        rows.len(),
+        3,
+        "a probe did not run or python3 is missing: {rows:?}"
+    );
     for (name, verdict) in rows {
         assert_eq!(verdict, "denied", "isolated workload reached {name}");
     }

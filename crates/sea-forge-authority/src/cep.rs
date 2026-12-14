@@ -2040,8 +2040,10 @@ impl CepAuthorityService<'_> {
         };
         let (operation_id, settlement_ulid) = (text("operation_id")?, text("ledger_entry")?);
         let ledger = self.ledger()?;
+        // A verified, locked read: the attestation must never bind to unverified ledger history.
         let settlement = ledger
-            .read_entries()?
+            .verified_snapshot_locked()
+            .map_err(|_| mismatch_error("ledger history failed verification"))?
             .into_iter()
             .find(|e| e.entry_ulid == settlement_ulid)
             .ok_or_else(|| mismatch_error("settlement entry not found"))?;

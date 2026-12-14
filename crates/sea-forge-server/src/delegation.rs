@@ -415,8 +415,23 @@ pub async fn execute_with_permission_broker(
     }
     let grant = engine.grant(&decision, &decision_ref, &action, None)?;
     let sandbox_class = grant.sandbox_class().to_string();
-    // #117 D2: with a ledger signing key configured, no workload runs as the server uid.
-    crate::workload_uid_guard::require_distinct_uid(config, &sandbox_class)?;
+    // #117 D2: with a ledger signing key configured, no workload process runs as the server uid. Only the ACP
+    // path launches a process; HTTP providers send requests. The refusal is a durable rejected outcome, and
+    // happens before anything is authorized for execution or spawned.
+    if snapshot.kind == ProviderKind::Acp
+        && crate::workload_uid_guard::require_distinct_uid(config, &sandbox_class).is_err()
+    {
+        return finish_rejected(
+            &ledger,
+            &config.root,
+            case,
+            item,
+            run,
+            endpoint_id,
+            decision_ref.entry_ulid(),
+            crate::workload_uid_guard::REFUSAL_CLASS,
+        );
+    }
     grant.authorize(&action, run, item, &config.root)?;
 
     // Provider dispatch. ACP is a child-process executor with no ambient
