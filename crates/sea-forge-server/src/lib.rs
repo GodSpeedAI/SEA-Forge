@@ -930,9 +930,10 @@ pub enum Request {
     /// verified caller. **Not an authority claim**: nothing is recorded (no ledger entry, no directory,
     /// no approval use), the reply says `authority_claim: false, committed: false`, and no verb accepts
     /// it as authority input. No `request_id`: there is nothing to replay (a stray one binds nothing).
-    /// "Nothing recorded" is about the authority ledger. Transport authentication is audited for every
-    /// protected verb as before, so a delegated or workload-authenticated preview still appends its
-    /// authentication audit record; a preview over a direct verified socket writes nothing. An older server answers
+    /// Read-only means no authority-ledger write. Transport authentication is audited for every protected
+    /// verb by design, so a delegated preview still appends its delegation audit record; a preview over a
+    /// direct verified socket appends nothing. A workload-authenticated connection is refused
+    /// (`authority_preview_refused_for_workload`) before its single-use grant is consumed. An older server answers
     /// `unknown verb`; clients treat that as `indeterminate`, never as allow.
     AuthorityPreview {
         envelope: serde_json::Value,
@@ -2784,6 +2785,16 @@ async fn dispatch_bounded(
         .as_ref()
         .map(|identity| identity.expires_at());
     let workload_proof = workload_identity.as_ref().map(|identity| identity.proof());
+    // A preview is for direct and delegated actors. A workload-authenticated connection carries a
+    // single-use grant that any admitted request would consume, so refuse before the grant is touched:
+    // the grant stays unconsumed and nothing is appended to the workload authentication ledger.
+    if workload_identity.is_some() && matches!(request, Request::AuthorityPreview { .. }) {
+        return serde_json::json!({
+            "error": "authority_preview is not available on a workload-authenticated connection",
+            "error_class": "authority_preview_refused_for_workload",
+            "no_side_effect": true,
+        });
+    }
     if crate::identity::is_protected(&request) {
         let claim = crate::identity::ActorClaim::parse(raw_line);
         let on_behalf_of = crate::identity::ActorClaim::parse_on_behalf_of(raw_line);

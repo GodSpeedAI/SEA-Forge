@@ -163,7 +163,18 @@ Before execution, the CLI commits:
 2. `authority_decision`, carrying the verdict, matched rule, reasons, policy bundle hash, action hash, and identity binding hash.
 3. `authority_evidence`, when evidence is prepared for the decision.
 
-The server verb `authority_preview` (#111) answers what `authority_request` would decide for the same envelope and the same verified caller, with no ledger entry, no directory and no approval use: `{"authority_preview": {"outcome": "would_allow" | "would_deny" | "requires_approval" | "indeterminate", "reasons": [...], "authority_claim": false, "committed": false}}`. It is not an authority decision and no verb accepts it as authority input. Any failure is `indeterminate`; clients of an older server treat `unknown verb` as `indeterminate`.
+### The `authority_preview` verb (SFWP, #111)
+
+`authority_preview` is a read-only SFWP verb that answers what `authority_request` would decide now, for the same envelope and the same verified caller. It is **not an authority claim**: no verb accepts a preview as authority input, and the real decision is still made and recorded by `authority_request`.
+
+- **Request.** `{"verb": "authority_preview", "envelope": <authority_request envelope>, "require_hardened": false}`, with the same actor (and optional `on_behalf_of`) block as `authority_request`. There is no `request_id`: nothing is recorded, so nothing is replayed, and a stray `request_id` binds no admission claim.
+- **Response.** `{"authority_preview": {"outcome": "would_allow" | "would_deny" | "requires_approval" | "indeterminate", "reasons": [<stable codes>], "authority_claim": false, "committed": false}}`.
+- **Dispositions.** `would_allow` only for an unconditional allow that a fresh evaluation still supports; boundary and degraded dispositions are `indeterminate` because their constraints are not shown. `would_deny` is a deny. `requires_approval` is an approvable escalation. An approval-bearing request, an unknown world, a malformed envelope or lineage, an unreadable or unverifiable ledger or hold stream, a decision recorded for another actor or that a fresh evaluation no longer supports, and any other failure are `indeterminate`, never `would_allow`.
+- **Read-only on the authority ledger.** No authority-ledger entry, no directory creation, no `issued_decisions` entry on the live engine, no approval use. Transport authentication is still audited for every protected verb by design, so a delegated preview appends its delegation audit record; a preview over a direct verified socket appends nothing.
+- **Identity.** The identity gate is the one `authority_request` uses: a missing verified identity is `identity_required`, and a disabled cell is `cep_authority_disabled`. The outcome is revealed to the verified actor only.
+- **Workload connections.** A workload-authenticated connection is refused with `authority_preview_refused_for_workload` before its single-use grant is consumed, so the grant stays usable for a real request. Direct and delegated actors are the intended callers.
+- **Older servers.** An older server answers `unknown verb`; clients treat that as `indeterminate`.
+
 
 `authority.json` is a materialized view of the run's committed decisions. `authority/decisions.jsonl` and `authority/active-policy.json` are rebuildable mirrors, not source truth.
 

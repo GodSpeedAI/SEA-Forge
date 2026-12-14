@@ -403,3 +403,38 @@ async fn a_stray_request_id_on_a_preview_binds_nothing() {
         "a preview with a request_id wrote"
     );
 }
+
+#[tokio::test]
+async fn a_workload_authenticated_preview_is_refused_before_its_grant_is_consumed() {
+    let (root, config) = fixture(true, POLICY);
+    let mut cell = Cell::start(config).await;
+    let actor = authenticated::principal("cognate-service", ActorRole::Service);
+    let evidence = root.path().join("ledgers").join("workload-authentication");
+
+    let refused = cell
+        .call_for(
+            &actor,
+            preview_verb(request(&world_ref(), "op-w", "action", "run.start")),
+        )
+        .await;
+    assert_eq!(
+        refused["error_class"], "authority_preview_refused_for_workload",
+        "{refused}"
+    );
+    assert!(refused.get("authority_preview").is_none(), "{refused}");
+    // The refusal came before the grant: nothing was appended to the workload authentication ledger.
+    assert!(!evidence.exists(), "a refused preview consumed a grant");
+
+    // A real call over its own grant still succeeds.
+    let real = cell
+        .call_for(
+            &actor,
+            verb(request(&world_ref(), "op-w", "action", "run.start"), "op-w"),
+        )
+        .await;
+    assert_eq!(decision(&real), "allow", "{real}");
+    assert!(
+        evidence.exists(),
+        "the real call is authenticated and audited"
+    );
+}
