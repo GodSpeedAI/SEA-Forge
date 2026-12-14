@@ -1,15 +1,14 @@
 # Current status
 
-**Status revision:** 553
+**Status revision:** 554
 
-**Stage:** #117 #253: CodeRabbit round on recovery, migration and relay
+**Stage:** #166: per-run cap hit as a failed run when the contract declares it
 
-**Summary:** Crash recovery completes a pending rollback hold, uses only the authority profile recorded in the admission claim (withheld on a mismatch), and the migration attributes every retained correlation record through its own claim, including hex-shaped legacy ids. The relay accepts --operation for request ids that are not settle:<op>:<uuid>. The Go live harness reads the admitting actor's namespace.
+**Summary:** prediction.md field per_run_cap_behaviour (stop | failed_run, leading keyword; absent means stop) is parsed into the arm plan and ceilings and enters the declaration conditions when failed_run, so the digest changes. Under failed_run a time/token cap run (or over-cap ok) is a failed repeat charged max(observed or 0, per-run cap) and does not stop the arm; unknown usage and infrastructure handling are unchanged. Owner ruling 2026-12-14.
 
 **Verified:**
 
-- Remote jobs: sea-forge-authority cep_m0_ordinary_case and request_status_audit, sea-forge-server --lib, conformance_cep_authority, conformance_sfwp, signing_surface, sea-forge-cli receipt_relay with test-seams: 354 passed, 0 failed
-- go vet of livetest, adapters/sfwp and server
+- cargo test -p sea-forge-settlement: all pass (experiment_task suite 38 passed incl. 7 new); cargo clippy -p sea-forge-settlement -p sea-forge-cli --all-targets -D warnings clean; cargo fmt --all
 
 **Limits:**
 
@@ -18,13 +17,12 @@
 - Joined relay-binary plus real-server qualification not run; the relay refuses a same-uid server by design
 - The A/A run has not started and needs the lead's go-ahead
 - Recovery withholds a receipt when the cell now runs a different authority profile than at admission, or the claim predates the profile field
+- An over-cap ok run whose stored run.json says passed=true is treated as a fail only in decide, not re-derived by verify-evidence (the bridge reports token_ceiling for overruns)
+- The A/A under 1b has not started
 
-**Next:** Hosted CI green, resolve CodeRabbit threads, wait for owner merge go.
+**Next:** Hosted CI green, then owner merge go; then the 1b A/A on the lead's go-ahead.
 
 **Evidence:**
 
-- crates/sea-forge-authority/src/cep.rs
-- crates/sea-forge-server/src/request_admission_claim.rs
-- crates/sea-forge-server/src/cep_authority.rs
-- crates/sea-forge-cli/src/commands/receipt_relay.rs
-- apps/godspeed-casework-go/internal/livetest/harness.go
+- crates/sea-forge-settlement/src/experiment_task.rs
+- crates/sea-forge-settlement/tests/experiment_task.rs

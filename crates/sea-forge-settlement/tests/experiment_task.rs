@@ -8,10 +8,10 @@ use sea_forge_settlement::comparison::{
 };
 use sea_forge_settlement::experiment_rules::{Rule, RuleDecision};
 use sea_forge_settlement::experiment_task::{
-    decide, derive_run_id, paired_inputs, run_arm, tally, validate_control, verify_evidence,
-    ArmLedger, ArmStop, Ceilings, ContractTexts, ControlKind, ExperimentKind, LegacyContract,
-    LegacyTask, RunExecutor, RunObservation, RunStatus, StopBasis, ARM_STOP_KIND,
-    INFRASTRUCTURE_FAILURE_LIMIT,
+    decide, derive_run_id, paired_inputs, paired_inputs_under, run_arm, tally, validate_control,
+    verify_evidence, ArmLedger, ArmStop, CapBehaviour, Ceilings, ContractTexts, ControlKind,
+    ExperimentKind, LegacyContract, LegacyTask, RunExecutor, RunObservation, RunStatus, StopBasis,
+    ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
 };
 use sha2::{Digest, Sha256};
 
@@ -224,6 +224,7 @@ fn small() -> Ceilings {
         per_run_seconds: 10,
         arm_tokens: 250,
         experiment_tokens: 400,
+        cap_behaviour: CapBehaviour::Stop,
     }
 }
 
@@ -861,6 +862,7 @@ fn the_experiment_ceiling_stops_before_a_run_likely_to_cross_it_using_the_max_ob
         per_run_seconds: 10,
         arm_tokens: 10_000,
         experiment_tokens: 1000,
+        cap_behaviour: CapBehaviour::Stop,
     };
     let mut ledger = ArmLedger::new(ceilings);
     // The first run is admitted against the cap (0 + 400 <= 1000).
@@ -1330,4 +1332,185 @@ fn verify_evidence_tallies_infrastructure_failures_apart_from_task_failures() {
         derive_run_id("A", "T003", 1, &arm_commit, &task_commit, 2),
         id
     );
+}
+
+// ---- per_run_cap_behaviour (#166, owner ruling 2026-12-14) ----
+
+fn contract_with_behaviour(row: Option<&str>) -> Result<LegacyContract, String> {
+    let mut f = files(30);
+    if let Some(row) = row {
+        f.prediction
+            .push_str(&format!("| per_run_cap_behaviour | {row} |\n"));
+    }
+    f.manifest = format!(
+        "{}  criteria.md\n{}  prediction.md\n{}  regression.md\n{}  tasks.md\n",
+        sha(&f.criteria),
+        sha(&f.prediction),
+        sha(REGRESSION),
+        sha(&f.tasks)
+    );
+    contract_from(&f)
+}
+
+fn failed_run() -> Ceilings {
+    Ceilings {
+        cap_behaviour: CapBehaviour::FailedRun,
+        ..small()
+    }
+}
+
+#[test]
+fn an_absent_field_and_stop_keep_the_stop_semantics_and_the_frozen_declaration() {
+    let absent = contract_with_behaviour(None).unwrap();
+    assert_eq!(
+        absent.ceilings(ExperimentKind::Aa).cap_behaviour,
+        CapBehaviour::Stop
+    );
+    let stop = contract_with_behaviour(Some("stop")).unwrap();
+    assert_eq!(
+        stop.ceilings(ExperimentKind::Aa).cap_behaviour,
+        CapBehaviour::Stop
+    );
+    let a = absent.to_declaration(ExperimentKind::Aa).unwrap();
+    assert!(!a
+        .comparison_conditions
+        .iter()
+        .any(|c| c.starts_with("per_run_cap_behaviour")));
+    // Stop still stops on a time cap.
+    let mut ledger = ArmLedger::new(small());
+    let stop = ledger
+        .record(obs("A", "T001", 1, false, Some(10), RunStatus::TimeCeiling))
+        .unwrap();
+    assert_eq!(stop.basis, StopBasis::TimeCeiling);
+}
+
+#[test]
+fn the_prose_cell_form_parses_by_its_leading_keyword_and_other_values_are_refused() {
+    let prose = "failed_run: a run that hits a per-run cap is recorded as a failed run (pass false), \
+                 charged max(observed tokens, 150,000) against the arm and experiment ceilings, and \
+                 does not stop the arm; unknown usage still stops the arm with outcome unresolved";
+    let contract = contract_with_behaviour(Some(prose)).unwrap();
+    assert_eq!(
+        contract.ceilings(ExperimentKind::Candidate).cap_behaviour,
+        CapBehaviour::FailedRun
+    );
+    for bad in ["skip", "failed_runs", "Stop", "", "stopping: x"] {
+        assert!(
+            contract_with_behaviour(Some(bad)).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn the_declaration_digest_differs_between_stop_and_failed_run() {
+    let stop = contract_with_behaviour(Some("stop")).unwrap();
+    let failed = contract_with_behaviour(Some("failed_run: x")).unwrap();
+    for kind in [ExperimentKind::Aa, ExperimentKind::Candidate] {
+        let a = stop.to_declaration(kind).unwrap();
+        let b = failed.to_declaration(kind).unwrap();
+        assert_ne!(a.digest().unwrap(), b.digest().unwrap());
+        assert!(b
+            .comparison_conditions
+            .iter()
+            .any(|c| c == "per_run_cap_behaviour=failed_run"));
+    }
+}
+
+#[test]
+fn under_failed_run_a_cap_hit_continues_and_is_a_failed_repeat() {
+    let mut ledger = ArmLedger::new(failed_run());
+    ledger.admit("A").unwrap();
+    for (repeat, status, tokens) in [
+        (1, RunStatus::TimeCeiling, None),
+        (2, RunStatus::TokenCeiling, Some(120)),
+        (3, RunStatus::Ok, Some(150)),
+    ] {
+        assert!(ledger
+            .record(obs("A", "T001", repeat, true, tokens, status))
+            .is_none());
+        assert!(ledger.has_run("A", "T001", repeat));
+    }
+    assert!(ledger.stop().is_none());
+    assert!(!RunStatus::TimeCeiling.is_infrastructure_failure());
+}
+
+#[test]
+fn under_failed_run_the_charge_is_at_least_the_cap_and_the_observed_amount_over_it() {
+    let mut ledger = ArmLedger::new(failed_run());
+    ledger.record(obs("A", "T001", 1, false, None, RunStatus::TimeCeiling));
+    assert_eq!(ledger.arm_spent("A"), Some(100));
+    ledger.record(obs(
+        "A",
+        "T001",
+        2,
+        false,
+        Some(40),
+        RunStatus::TokenCeiling,
+    ));
+    assert_eq!(ledger.arm_spent("A"), Some(200));
+    ledger.record(obs("A", "T001", 3, false, Some(150), RunStatus::Ok));
+    assert_eq!(ledger.arm_spent("A"), Some(350));
+    assert_eq!(ledger.total_spent(), Some(350));
+}
+
+#[test]
+fn an_arm_ceiling_is_still_enforced_with_cap_charged_runs() {
+    let mut ledger = ArmLedger::new(failed_run());
+    ledger.admit("A").unwrap();
+    ledger.record(obs("A", "T001", 1, false, None, RunStatus::TimeCeiling));
+    ledger.admit("A").unwrap(); // 100 + 100 <= 250
+    ledger.record(obs("A", "T001", 2, false, None, RunStatus::TimeCeiling));
+    let stop = ledger.admit("A").unwrap_err(); // 200 + 100 > 250
+    assert_eq!(stop.basis, StopBasis::ArmTokenCeiling);
+}
+
+#[test]
+fn under_failed_run_unknown_usage_still_stops_and_infrastructure_is_unchanged() {
+    for status in [RunStatus::UsageUnknown, RunStatus::Ok] {
+        let mut ledger = ArmLedger::new(failed_run());
+        let stop = ledger
+            .record(obs("A", "T001", 1, false, None, status))
+            .unwrap();
+        assert_eq!(stop.basis, StopBasis::UsageUnknown);
+    }
+    let mut ledger = ArmLedger::new(failed_run());
+    assert!(ledger
+        .record(obs("A", "T001", 1, false, None, RunStatus::AgentFailed))
+        .is_none());
+    assert!(!ledger.has_run("A", "T001", 1));
+    assert_eq!(ledger.arm_spent("A"), Some(100));
+}
+
+#[test]
+fn under_failed_run_cap_hits_count_as_fails_in_the_decision_inputs() {
+    let contract = contract();
+    let task = &contract.tasks[0].task_id;
+    // Two clean passes and one time-cap run flagged passed=true by mistake: still 2 of 3 pass.
+    let runs = vec![
+        obs("A", task, 1, true, Some(10), RunStatus::Ok),
+        obs("A", task, 2, true, Some(10), RunStatus::Ok),
+        obs("A", task, 3, true, None, RunStatus::TimeCeiling),
+    ];
+    let verdict = |ceilings: &Ceilings, min_pass| match paired_inputs_under(
+        &contract.tasks[..1],
+        3,
+        min_pass,
+        &runs,
+        "A",
+        "B",
+        ceilings,
+    ) {
+        ComparisonInputs::Paired { pairs } => pairs[0].baseline_passed,
+        _ => unreachable!(),
+    };
+    assert_eq!(verdict(&failed_run(), 2), Some(true));
+    assert_eq!(verdict(&failed_run(), 3), Some(false));
+    // Under stop the cap run is not a counted repeat, so the task stays unresolved.
+    assert_eq!(verdict(&small(), 2), None);
+    let one = vec![obs("A", task, 1, false, None, RunStatus::TimeCeiling)];
+    match paired_inputs_under(&contract.tasks[..1], 1, 1, &one, "A", "B", &failed_run()) {
+        ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passed, Some(false)),
+        _ => unreachable!(),
+    }
 }
