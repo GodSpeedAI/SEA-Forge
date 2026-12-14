@@ -188,25 +188,28 @@ pub fn decision(
 
 /// `experiment verify-evidence <dir>`: recompute every stored run from its oracle log and fail on any
 /// mismatch. With the contract and kind, also match the settlement ledger's observations to the runs.
+/// A run passes only if it ended ok, its oracle exited 0 and it recorded no overshoot past the per-run
+/// cap; without a contract the recorded `overshoot_tokens` applies the cap, with one the contract's
+/// cap is also checked against the recorded tokens.
 pub fn verify(
     root: &Path,
     dir: &Path,
     ledger_of: Option<(&str, &str, &str)>,
 ) -> Result<u8, ForgeError> {
-    let observations = match ledger_of {
+    let (observations, per_run_tokens) = match ledger_of {
         Some((id, scope, kind_name)) => {
             let contract = load(id, scope)?;
             let kind = kind(kind_name)?;
-            let ledger = ArmLedger::resume(
-                root,
-                &contract.comparison_identity(kind),
-                contract.ceilings(kind),
-            )?;
-            Some(ledger.observations().to_vec())
+            let ceilings = contract.ceilings(kind);
+            let ledger = ArmLedger::resume(root, &contract.comparison_identity(kind), ceilings)?;
+            (
+                Some(ledger.observations().to_vec()),
+                Some(ceilings.per_run_tokens),
+            )
         }
-        None => None,
+        None => (None, None),
     };
-    match verify_evidence(dir, observations.as_deref()) {
+    match verify_evidence(dir, observations.as_deref(), per_run_tokens) {
         Ok(runs) => {
             for run in &runs {
                 println!(

@@ -114,6 +114,26 @@ impl ExperimentKind {
     }
 }
 
+/// What a per-run cap hit does, as the frozen contract declares it (`per_run_cap_behaviour`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapBehaviour {
+    /// A cap hit stops the arm (the behaviour of contracts that do not declare the field).
+    #[default]
+    Stop,
+    /// A cap hit is a failed run charged at least the cap; the arm continues.
+    FailedRun,
+}
+
+impl CapBehaviour {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::FailedRun => "failed_run",
+        }
+    }
+}
+
 /// The token and time ceilings an experiment enforces. Fail-closed: see [`ArmLedger::admit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ceilings {
@@ -124,6 +144,9 @@ pub struct Ceilings {
     pub arm_tokens: u64,
     /// Counted tokens the whole experiment may spend.
     pub experiment_tokens: u64,
+    /// What a per-run cap hit does; declared by the frozen contract, never chosen by the runner.
+    #[serde(default)]
+    pub cap_behaviour: CapBehaviour,
 }
 
 /// What the legacy `prediction.md` fixed about how the experiment runs.
@@ -138,6 +161,7 @@ pub struct ArmPlan {
     pub repeats: u32,
     pub per_run_tokens: u64,
     pub per_run_seconds: u64,
+    pub cap_behaviour: CapBehaviour,
     pub ceiling_aa: u64,
     pub ceiling_candidate: u64,
 }
@@ -353,6 +377,27 @@ impl LegacyContract {
                 ))
             }
         };
+        // Only the leading keyword counts; the cell may go on with prose. Absent means `stop`, so
+        // contracts frozen before the field existed keep their semantics.
+        let cap_behaviour = match fields.get("per_run_cap_behaviour") {
+            None => CapBehaviour::Stop,
+            Some(cell) => {
+                let keyword = cell
+                    .trim()
+                    .split(|c: char| c == ':' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("");
+                match keyword {
+                    "stop" => CapBehaviour::Stop,
+                    "failed_run" => CapBehaviour::FailedRun,
+                    other => {
+                        return Err(refuse(format!(
+                        "per_run_cap_behaviour must start with stop or failed_run, got {other:?}"
+                    )))
+                    }
+                }
+            }
+        };
         let candidate = field("candidate")?;
         let baseline_commit = candidate
             .split("baseline is commit ")
@@ -383,6 +428,7 @@ impl LegacyContract {
             repeats,
             per_run_tokens,
             per_run_seconds,
+            cap_behaviour,
             ceiling_aa: first_number("ceiling_aa", &field("ceiling_aa")?)?,
             ceiling_candidate: first_number("ceiling_candidate", &field("ceiling_candidate")?)?,
         };
@@ -417,12 +463,14 @@ impl LegacyContract {
                 per_run_seconds: self.plan.per_run_seconds,
                 arm_tokens: self.plan.ceiling_aa / 2,
                 experiment_tokens: self.plan.ceiling_aa,
+                cap_behaviour: self.plan.cap_behaviour,
             },
             ExperimentKind::Candidate => Ceilings {
                 per_run_tokens: self.plan.per_run_tokens,
                 per_run_seconds: self.plan.per_run_seconds,
                 arm_tokens: self.plan.ceiling_candidate,
                 experiment_tokens: self.plan.ceiling_candidate,
+                cap_behaviour: self.plan.cap_behaviour,
             },
         }
     }
@@ -458,11 +506,18 @@ impl LegacyContract {
             allocation: "sequential; a fresh worktree at the task's parent per task and repeat; \
                          a task passes in an arm when the oracle passes in at least 2 of 3 repeats"
                 .into(),
-            eligibility: format!(
-                "the {} frozen tasks of {}; a run with unknown usage or that hits a cap stops the experiment",
-                self.tasks.len(),
-                revision
-            ),
+            eligibility: match ceilings.cap_behaviour {
+                CapBehaviour::Stop => format!(
+                    "the {} frozen tasks of {}; a run with unknown usage or that hits a cap stops the experiment",
+                    self.tasks.len(),
+                    revision
+                ),
+                CapBehaviour::FailedRun => format!(
+                    "the {} frozen tasks of {}; a run with unknown usage stops the experiment; a run that hits a per-run cap is a failed run charged at least the cap",
+                    self.tasks.len(),
+                    revision
+                ),
+            },
             rule: Rule::PairedNonInferiority {
                 margin: self.margin,
                 level: self.level,
@@ -471,7 +526,8 @@ impl LegacyContract {
                 min_tasks: u32::try_from(MIN_TASKS).unwrap_or(30),
             },
             observable_property: "per-task oracle pass (at least 2 of 3 repeats) of the task's own test files".into(),
-            comparison_conditions: vec![
+            comparison_conditions: {
+                let mut conditions = vec![
                 format!("model={}", self.plan.model),
                 format!("agent_command={}", self.plan.agent_command),
                 format!("per_run_tokens={}", ceilings.per_run_tokens),
@@ -480,7 +536,17 @@ impl LegacyContract {
                 format!("experiment_token_ceiling={}", ceilings.experiment_tokens),
                 "ceilings are checked before each run, never raised mid-arm, and stop the experiment unresolved".into(),
                 format!("contract={revision}"),
-            ],
+                ];
+                // Only a non-default behaviour is declared, so a `stop` contract keeps the exact
+                // declaration (and digest) it was frozen with.
+                if ceilings.cap_behaviour != CapBehaviour::Stop {
+                    conditions.push(format!(
+                        "per_run_cap_behaviour={}",
+                        ceilings.cap_behaviour.name()
+                    ));
+                }
+                conditions
+            },
             budget: runs * arms,
             independent_unit: "task (repeats and retries stay within their task)".into(),
         };
@@ -606,6 +672,33 @@ impl fmt::Display for ArmStop {
     }
 }
 
+/// The one pass rule: the run ended `ok`, its oracle exited 0, the bridge recorded no overshoot past
+/// its per-run cap, and, when the caller knows the cap, its counted usage is known and within it. The
+/// recorded overshoot (`max(0, tokens - cap)`, written by the bridge with the cap it enforced) lets
+/// evidence-only verification apply the cap without the contract. A run that overshot the cap is
+/// never a pass, whatever its oracle said.
+pub fn run_passed(
+    status_ok: bool,
+    oracle_exit: Option<i32>,
+    tokens: Option<u64>,
+    overshoot_tokens: Option<u64>,
+    per_run_tokens: Option<u64>,
+) -> bool {
+    status_ok
+        && oracle_exit == Some(0)
+        && overshoot_tokens.unwrap_or(0) == 0
+        && per_run_tokens.is_none_or(|cap| tokens.is_some_and(|t| t <= cap))
+}
+
+/// Did this run hit a per-run cap: a cap status, or a counted spend past the token cap?
+fn cap_hit(run: &RunObservation, per_run_tokens: u64) -> bool {
+    match run.status {
+        RunStatus::TimeCeiling | RunStatus::TokenCeiling => true,
+        RunStatus::Ok => run.tokens.is_some_and(|t| t > per_run_tokens),
+        _ => false,
+    }
+}
+
 /// Counted-token accounting with fail-closed ceilings and a sticky stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArmLedger {
@@ -658,11 +751,19 @@ impl ArmLedger {
     /// Tokens charged for one observation. An infrastructure failure with no usage record is charged
     /// the per-run cap (the most it could have counted), never zero, so unknown spend cannot hide.
     fn charged(&self, run: &RunObservation) -> Option<u64> {
-        run.tokens.or_else(|| {
-            run.status
-                .is_infrastructure_failure()
-                .then_some(self.ceilings.per_run_tokens)
-        })
+        let cap = self.ceilings.per_run_tokens;
+        if self.is_cap_hit(run) {
+            // A cap hit under `failed_run` is charged at least the cap; usage need not be known.
+            return Some(run.tokens.unwrap_or(0).max(cap));
+        }
+        run.tokens
+            .or_else(|| run.status.is_infrastructure_failure().then_some(cap))
+    }
+
+    /// Does this run count as a per-run cap hit that the contract treats as a failed run?
+    fn is_cap_hit(&self, run: &RunObservation) -> bool {
+        self.ceilings.cap_behaviour == CapBehaviour::FailedRun
+            && cap_hit(run, self.ceilings.per_run_tokens)
     }
 
     /// Counted tokens spent so far by an arm (`None` when any run's usage is unknown).
@@ -736,12 +837,15 @@ impl ArmLedger {
         Ok(())
     }
 
-    /// Record one run. A run that did not end `ok`, has unknown usage or spent past the per-run cap
-    /// stops the experiment; the observation is kept either way.
+    /// Record one run. Unknown usage stops the experiment; so does a cap hit (time or token cap, or a
+    /// spend past the per-run cap) under `per_run_cap_behaviour: stop`. Under `failed_run` a cap hit
+    /// is a failed repeat charged at least the cap and the arm continues (owner ruling, #166,
+    /// 2026-12-14). The observation is kept either way.
     pub fn record(&mut self, observation: RunObservation) -> Option<ArmStop> {
         let arm = observation.arm.clone();
         let detail = format!("{} repeat {}", observation.task, observation.repeat);
         let basis = match (observation.status, observation.tokens) {
+            _ if self.is_cap_hit(&observation) => None,
             (RunStatus::TimeCeiling, _) => Some(StopBasis::TimeCeiling),
             (RunStatus::TokenCeiling, _) => Some(StopBasis::TokenCeiling),
             (RunStatus::UsageUnknown, _) | (RunStatus::Ok, None) => Some(StopBasis::UsageUnknown),
@@ -1189,7 +1293,14 @@ impl CommandExecutor {
             arm: expected_arm,
             task: task.task_id.clone(),
             repeat,
-            passed: record.passed && status == RunStatus::Ok && record.oracle_exit == Some(0),
+            passed: record.passed
+                && run_passed(
+                    status == RunStatus::Ok,
+                    record.oracle_exit,
+                    record.tokens,
+                    record.overshoot_tokens,
+                    Some(self.max_tokens),
+                ),
             tokens: record.tokens,
             overshoot_tokens: record.overshoot_tokens,
             seconds_millis: (record.seconds.max(0.0) * 1000.0) as u64,
@@ -1252,7 +1363,9 @@ pub fn tally(runs: &[VerifiedRun]) -> (usize, usize, usize) {
     let failed = runs
         .iter()
         .filter(real)
-        .filter(|r| r.status == "ok" && !r.passed)
+        .filter(|r| {
+            !r.passed && matches!(r.status.as_str(), "ok" | "time_ceiling" | "token_ceiling")
+        })
         .count();
     let excluded = runs.iter().filter(|r| r.excluded).count();
     (passed, failed, excluded)
@@ -1278,6 +1391,8 @@ struct StoredRun {
     passed: bool,
     #[serde(default)]
     tokens: Option<u64>,
+    #[serde(default)]
+    overshoot_tokens: Option<u64>,
     status: String,
     #[serde(default)]
     oracle_exit: Option<i32>,
@@ -1315,6 +1430,7 @@ pub fn derive_run_id(
 pub fn verify_evidence(
     dir: &Path,
     ledger: Option<&[RunObservation]>,
+    per_run_tokens: Option<u64>,
 ) -> Result<Vec<VerifiedRun>, Vec<String>> {
     let mut problems = Vec::new();
     let mut runs = Vec::new();
@@ -1415,7 +1531,13 @@ pub fn verify_evidence(
         if record.status == "ok" && record.oracle_log.is_none() {
             bad("status ok but no oracle log was stored".into());
         }
-        let derived_pass = record.status == "ok" && derived_exit == Some(0);
+        let derived_pass = run_passed(
+            record.status == "ok",
+            derived_exit,
+            record.tokens,
+            record.overshoot_tokens,
+            per_run_tokens,
+        );
         if record.passed != derived_pass {
             bad(format!(
                 "recorded pass={} but status {} and oracle exit {:?} give pass={derived_pass}",
@@ -1463,7 +1585,13 @@ pub fn verify_evidence(
                             r.arm, r.task, r.repeat
                         ));
                     }
-                    let derived_pass = r.status == "ok" && r.oracle_exit == Some(0);
+                    let derived_pass = run_passed(
+                        r.status == "ok",
+                        r.oracle_exit,
+                        r.tokens,
+                        r.overshoot_tokens,
+                        per_run_tokens,
+                    );
                     if o.passed != derived_pass {
                         problems.push(format!(
                             "{label}: ledger passed={} but the evidence gives {derived_pass}",
@@ -1505,13 +1633,53 @@ pub fn paired_inputs(
     arm_a: &str,
     arm_b: &str,
 ) -> ComparisonInputs {
+    paired_inputs_under(
+        tasks,
+        repeats,
+        min_pass,
+        observations,
+        arm_a,
+        arm_b,
+        &Ceilings {
+            per_run_tokens: u64::MAX,
+            per_run_seconds: u64::MAX,
+            arm_tokens: u64::MAX,
+            experiment_tokens: u64::MAX,
+            cap_behaviour: CapBehaviour::Stop,
+        },
+    )
+}
+
+/// [`paired_inputs`] under the contract's ceilings. With `failed_run`, a cap-hit run is a real failed
+/// repeat (never excluded, never a pass); with `stop` only `ok` runs count, as before.
+pub fn paired_inputs_under(
+    tasks: &[LegacyTask],
+    repeats: u32,
+    min_pass: u32,
+    observations: &[RunObservation],
+    arm_a: &str,
+    arm_b: &str,
+    ceilings: &Ceilings,
+) -> ComparisonInputs {
+    let failed_run = ceilings.cap_behaviour == CapBehaviour::FailedRun;
     let verdict = |arm: &str, task: &str| -> Option<bool> {
         let runs: Vec<_> = observations
             .iter()
-            .filter(|o| o.arm == arm && o.task == task && o.status == RunStatus::Ok)
+            .filter(|o| {
+                o.arm == arm
+                    && o.task == task
+                    && (o.status == RunStatus::Ok
+                        || (failed_run && cap_hit(o, ceilings.per_run_tokens)))
+            })
             .collect();
-        (runs.len() == repeats as usize)
-            .then(|| runs.iter().filter(|o| o.passed).count() >= min_pass as usize)
+        (runs.len() == repeats as usize).then(|| {
+            // A cap hit is a failed repeat under `failed_run` whatever `passed` says, so the rule
+            // does not rest on every caller storing `passed` through `run_passed`.
+            runs.iter()
+                .filter(|o| o.passed && !(failed_run && cap_hit(o, ceilings.per_run_tokens)))
+                .count()
+                >= min_pass as usize
+        })
     };
     ComparisonInputs::Paired {
         pairs: tasks
@@ -1546,13 +1714,14 @@ pub fn decide(
         None => return Err(to_forge(refuse("the experiment declaration is not frozen"))),
     }
     let min_pass = declaration.repeats / 2 + 1;
-    let inputs = paired_inputs(
+    let inputs = paired_inputs_under(
         &contract.tasks,
         declaration.repeats,
         min_pass,
         ledger.observations(),
         arm_a,
         arm_b,
+        ledger.ceilings(),
     );
     let exclusions = match (&inputs, ledger.stop()) {
         (ComparisonInputs::Paired { pairs }, Some(stop)) => pairs
