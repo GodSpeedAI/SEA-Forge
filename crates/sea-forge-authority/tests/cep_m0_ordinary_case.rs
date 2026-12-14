@@ -304,30 +304,71 @@ fn a_case_with_no_evidence_at_all_is_refused_not_settled() {
     assert!(receipt(&c, "op-m0").is_err());
 }
 
-/// #117 D1: the settlement receipt is vouched for by the same ledger proof a decision carries. The proof
-/// verifies (checkpoint signature, inclusion under the signed root) and binds the receipt to its entry.
-#[test]
-fn a_settlement_receipt_is_proven_and_bound_to_its_committed_entry() {
-    use sea_forge_ledger::signing::{verify_signature, SigningKey};
+/// The wire receipt the server emits: exactly the receipt projection, which is also the attestation payload.
+fn projection(r: &sea_forge_authority::cep::SettlementReceipt) -> Value {
+    json!({
+        "representation": "verified_projection",
+        "operation_id": r.operation_id,
+        "subject_refs": r.subject_refs,
+        "world_ref": r.world_ref,
+        "authority_decision_ref": r.authority_decision_ref,
+        "issuer": r.issuer,
+        "status": r.status,
+        "final": r.final_status,
+        "ledger_id": r.ledger_id,
+        "ledger_entry": r.ledger_entry,
+        "payload_hash": r.payload_hash,
+        "envelope_id": r.envelope_id,
+    })
+}
+
+fn attestations(c: &Cell) -> Vec<sea_forge_ledger::LedgerEntry> {
+    sea_forge_ledger::LedgerStream::open(c.root.path(), sea_forge_authority::cep::LEDGER_ID, "test")
+        .unwrap()
+        .read_entries()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.record_kind == sea_forge_authority::cep::SETTLEMENT_RECEIPT_KIND)
+        .collect()
+}
+
+fn settled(op: &str) -> (Cell, sea_forge_authority::cep::SettlementReceipt) {
     let c = cell();
     let p = packet(
         &c.world,
-        "op-proof",
-        "env-evidence_packet-proof",
+        op,
+        &format!("env-evidence_packet-{op}"),
         vec![item("ev-1", "supports", "high")],
     );
-    case(&c, "op-proof", &p);
-    let r = receipt(&c, "op-proof").unwrap();
+    case(&c, op, &p);
+    let r = receipt(&c, op).unwrap();
+    (c, r)
+}
+
+/// #117 D1': the receipt is vouched for by a ledger proof over a `settlement_receipt` attestation entry whose
+/// payload is exactly the receipt projection, so the proof discloses none of the settlement packet.
+#[test]
+fn a_settlement_receipt_is_proven_through_an_attestation_that_is_only_the_receipt() {
+    use sea_forge_ledger::signing::{verify_signature, SigningKey};
+    let (c, r) = settled("op-proof");
     let key = SigningKey::from_bytes(&[5u8; 32]);
+    let wire = projection(&r);
     let proof = with(&c, &full_policy(), criteria(), |s| {
-        s.prove_settlement(&r, &key, "k-117").unwrap()
+        s.prove_settlement(&r, &wire, &key, "k-117").unwrap()
     });
-    // The entry is the settlement's own committed entry and binds the receipt.
-    assert_eq!(proof.entry.entry_ulid, r.ledger_entry);
-    assert_eq!(proof.entry.payload_hash, r.payload_hash);
+    assert_eq!(proof.entry.record_kind, "settlement_receipt");
+    assert_eq!(proof.entry.payload, wire);
     assert_eq!(proof.entry.ledger_id, r.ledger_id);
-    assert_eq!(proof.entry.payload["envelope_id"], json!(r.envelope_id));
-    // Checkpoint signature verifies under the ledger key, and the inclusion proof reaches the signed root.
+    let text = serde_json::to_string(&proof).unwrap();
+    for secret in [
+        "ev-1",
+        "supports",
+        "test_result",
+        "Did the operation",
+        "criteria",
+    ] {
+        assert!(!text.contains(secret), "proof leaks {secret}");
+    }
     let mut preimage = serde_json::to_value(&proof.checkpoint).unwrap();
     preimage.as_object_mut().unwrap().remove("signature");
     preimage.as_object_mut().unwrap().remove("checkpoint_hash");
@@ -343,28 +384,93 @@ fn a_settlement_receipt_is_proven_and_bound_to_its_committed_entry() {
 }
 
 #[test]
-fn a_tampered_receipt_field_no_longer_binds_to_the_proven_entry() {
+fn a_receipt_that_does_not_bind_the_settlement_is_not_attested_or_proven() {
     use sea_forge_ledger::signing::SigningKey;
-    let c = cell();
-    let p = packet(
-        &c.world,
-        "op-tamper",
-        "env-evidence_packet-tamper",
-        vec![item("ev-1", "supports", "high")],
-    );
-    case(&c, "op-tamper", &p);
-    let honest = receipt(&c, "op-tamper").unwrap();
+    let (c, r) = settled("op-tamper");
     let key = SigningKey::from_bytes(&[5u8; 32]);
     with(&c, &full_policy(), criteria(), |s| {
-        let mut payload = honest.clone();
-        payload.payload_hash = format!("sha256:{}", "0".repeat(64));
-        assert!(s.prove_settlement(&payload, &key, "k-117").is_err());
-        let mut envelope = honest.clone();
-        envelope.envelope_id = "env-settlement_packet-op-tamper-000000000000".into();
-        assert!(s.prove_settlement(&envelope, &key, "k-117").is_err());
-        let mut entry = honest.clone();
-        entry.ledger_entry = "01NOSUCHENTRY".into();
-        assert!(s.prove_settlement(&entry, &key, "k-117").is_err());
-        assert!(s.prove_settlement(&honest, &key, "k-117").is_ok());
+        for (field, value) in [
+            ("payload_hash", json!(format!("sha256:{}", "0".repeat(64)))),
+            (
+                "envelope_id",
+                json!("env-settlement_packet-op-tamper-000000000000"),
+            ),
+            ("ledger_entry", json!("01NOSUCHENTRY")),
+            ("operation_id", json!("other")),
+        ] {
+            let mut forged = projection(&r);
+            forged[field] = value;
+            assert!(
+                s.prove_settlement(&r, &forged, &key, "k").is_err(),
+                "{field}"
+            );
+            assert!(
+                s.ensure_settlement_receipt_entry(&forged).is_err(),
+                "{field}"
+            );
+        }
     });
+    assert!(
+        attestations(&c).is_empty(),
+        "a refused receipt writes nothing"
+    );
+}
+
+#[test]
+fn the_attestation_is_idempotent() {
+    use sea_forge_ledger::signing::SigningKey;
+    let (c, r) = settled("op-idem");
+    let key = SigningKey::from_bytes(&[5u8; 32]);
+    let wire = projection(&r);
+    let first = with(&c, &full_policy(), criteria(), |s| {
+        s.prove_settlement(&r, &wire, &key, "k").unwrap()
+    });
+    let second = with(&c, &full_policy(), criteria(), |s| {
+        s.prove_settlement_projection(&wire, &key, "k").unwrap()
+    });
+    assert_eq!(first.entry.entry_ulid, second.entry.entry_ulid);
+    assert_eq!(attestations(&c).len(), 1);
+}
+
+/// A crash after the settlement committed but before any attestation: recovery creates it once, from the
+/// committed settlement, without executing the settlement again or appending an authority decision.
+#[test]
+fn the_attestation_is_created_after_a_simulated_crash_without_new_decisions() {
+    let (c, r) = settled("op-crash");
+    assert!(attestations(&c).is_empty(), "the crash left no attestation");
+    let before = sea_forge_ledger::LedgerStream::open(
+        c.root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "test",
+    )
+    .unwrap()
+    .read_entries()
+    .unwrap();
+    let wire = projection(&r);
+    let (a, b) = with(&c, &full_policy(), criteria(), |s| {
+        (
+            s.ensure_settlement_receipt_entry(&wire).unwrap(),
+            s.ensure_settlement_receipt_entry(&wire).unwrap(),
+        )
+    });
+    assert_eq!(a.entry_ulid(), b.entry_ulid());
+    let after = sea_forge_ledger::LedgerStream::open(
+        c.root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "test",
+    )
+    .unwrap()
+    .read_entries()
+    .unwrap();
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "exactly the attestation was appended"
+    );
+    assert_eq!(attestations(&c).len(), 1);
+    // The settlement itself is untouched and a second settle is still a replay.
+    assert!(matches!(
+        receipt(&c, "op-crash"),
+        Err(CepAuthorityError::Receipt(ReceiptRefusal::Replay))
+    ));
 }

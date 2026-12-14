@@ -2005,10 +2005,6 @@ async fn a_signed_settlement_receipt_carries_a_proof_that_binds_it() {
         serde_json::from_value(proof["mmr"].clone()).unwrap();
     // The proof binds the receipt to its committed settlement entry.
     let r = &got["receipt"];
-    assert_eq!(entry.record_kind, "settlement_packet");
-    assert_eq!(entry.entry_ulid, r["ledger_entry"].as_str().unwrap());
-    assert_eq!(entry.payload_hash, r["payload_hash"].as_str().unwrap());
-    assert_eq!(entry.payload["envelope_id"], r["envelope_id"]);
     assert_eq!(
         sea_forge_ledger::types::entry_hash(&entry).unwrap(),
         entry.entry_hash
@@ -2032,15 +2028,36 @@ async fn a_signed_settlement_receipt_carries_a_proof_that_binds_it() {
     preimage.as_object_mut().unwrap().remove("checkpoint_hash");
     let bytes = sea_forge_core::canonical::canonical_json(&preimage).unwrap();
     verify_signature(&verifying, &bytes, &checkpoint.signature).unwrap();
+    // D1': the proof discloses nothing of the settlement beyond the receipt projection itself.
+    let proof_text = proof.to_string();
+    for secret in [
+        "Did the operation reach the declared state?",
+        "ev-op-rp",
+        "test_result",
+        "concept:runtime_execution",
+        "criteria",
+        "evidence",
+        "question",
+    ] {
+        assert!(
+            !proof_text.contains(secret),
+            "the proof leaks settlement content: {secret}"
+        );
+    }
+    // The proven entry is the receipt attestation: its payload IS the receipt, nothing more.
+    assert_eq!(entry.record_kind, "settlement_receipt");
+    assert_eq!(&entry.payload, r);
+    assert_eq!(entry.ledger_id, r["ledger_id"].as_str().unwrap());
     // A tampered receipt field no longer binds to the proven entry.
-    assert_ne!(entry.payload_hash, "sha256:".to_string() + &"0".repeat(64));
     let mut forged = r.clone();
     forged["payload_hash"] = json!(format!("sha256:{}", "0".repeat(64)));
-    assert_ne!(entry.payload_hash, forged["payload_hash"].as_str().unwrap());
+    assert_ne!(entry.payload, forged);
     // Settlement stays first-call only: a second settle is still a replay, and carries no proof.
     let again = receipt(&mut c, "op-rp", "rc-op-rp-2").await;
     assert_eq!(again["error_class"], "receipt_replay_refused", "{again}");
     assert!(again.get("proof").is_none(), "{again}");
+    // One attestation entry, however many settles were attempted.
+    assert_eq!(count_kind(root.path(), "settlement_receipt"), 1);
 }
 
 #[tokio::test]

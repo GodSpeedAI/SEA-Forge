@@ -473,18 +473,41 @@ fn attach_proof(
     });
 }
 
-/// Add `proof` for a committed settlement receipt (#117 D1), or say why there is none: same shape, same
-/// ledger key, over the settlement's own committed entry. The receipt is valid either way; a verifier that
+/// Add `proof` for a committed settlement receipt (#117 D1'), or say why there is none: same shape, same
+/// ledger key, over the settlement's receipt attestation entry (whose payload is the receipt projection
+/// itself, so the proof carries no settlement content). The receipt is valid either way; a verifier that
 /// requires standing refuses a response without the proof.
 fn attach_settlement_proof(
     response: &mut Value,
     config: &ServerConfig,
     service: &CepAuthorityService<'_>,
     receipt: &sea_forge_authority::cep::SettlementReceipt,
+    projection: &Value,
 ) {
     attach_proof_with(response, config, |key, key_id| {
-        service.prove_settlement(receipt, key, key_id)
+        service.prove_settlement(receipt, projection, key, key_id)
     });
+}
+
+/// Recovery entry point (#117 D6): the proof for a stored receipt projection, creating the missing
+/// attestation entry after a crash. Never re-executes the settlement or appends an authority decision.
+#[allow(dead_code)] // called by the status recovery path (#117 D6)
+pub(crate) fn attach_recovered_settlement_proof(
+    response: &mut Value,
+    config: &ServerConfig,
+    root: &Path,
+    projection: &Value,
+) {
+    with_service(config, root, |service| {
+        attach_proof_with(response, config, |key, key_id| {
+            service.prove_settlement_projection(projection, key, key_id)
+        });
+        Value::Null
+    });
+    // The authority service could not be opened: say so rather than leave the answer ambiguous.
+    if response.get("proof").is_none() && response.get("proof_unavailable").is_none() {
+        response["proof_unavailable"] = json!("ledger_proof_failed");
+    }
 }
 
 fn attach_proof_with(
@@ -662,7 +685,7 @@ pub(crate) fn receipt_refusal(error_class: &str, message: &str, appended: bool) 
 /// The wire form of a verified receipt: the exact 12-key allowlist for hardened cells,
 /// and explicitly tagged with `authority_profile: "rootless_dev"` on rootless dev cells
 /// so `rootless_dev` receipts are distinguishable and refused where hardened standing is required.
-fn receipt_json_for(
+pub(crate) fn receipt_json_for(
     config: &ServerConfig,
     r: &sea_forge_authority::cep::SettlementReceipt,
 ) -> Value {
@@ -728,9 +751,9 @@ pub fn settle_receipt(
         };
         match outcome {
             Ok(receipt) => {
-                let mut response =
-                    json!({"ok": true, "receipt": receipt_json_for(config, &receipt)});
-                attach_settlement_proof(&mut response, config, service, &receipt);
+                let projection = receipt_json_for(config, &receipt);
+                let mut response = json!({"ok": true, "receipt": projection.clone()});
+                attach_settlement_proof(&mut response, config, service, &receipt, &projection);
                 response
             }
             Err(e) => {

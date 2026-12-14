@@ -55,6 +55,9 @@ use time::Duration;
 pub const REQUEST_PROFILE: &str = "godspeed.authority_request";
 /// Record kind and idempotency-key prefix of the committed decision envelope (#190).
 pub const ENVELOPE_KIND: &str = "authority_decision_envelope";
+/// Ledger kind of the receipt attestation: its payload is exactly the allowlisted receipt projection (#117 D1').
+pub const SETTLEMENT_RECEIPT_KIND: &str = "settlement_receipt";
+const SETTLEMENT_RECEIPT_KEY: &str = "settlement-receipt:";
 const ENVELOPE_KEY: &str = "authority_decision_envelope:";
 pub const DECISION_PROFILE: &str = "godspeed.authority_decision";
 pub const PROFILE_VERSION: &str = "1.0.0";
@@ -1982,33 +1985,89 @@ impl CepAuthorityService<'_> {
         self.prove_entry(decision.envelope_committed.entry_ulid(), key, key_id)
     }
 
-    /// Prove a committed settlement the same way a decision is proved (#117 D1): the proof is over the
-    /// settlement's own committed ledger entry, never over caller-supplied bytes. The proven entry must bind
-    /// the receipt (ledger id, entry ulid, payload hash, envelope id); otherwise no proof is returned, so a
-    /// receipt that does not match its entry is never vouched for.
+    /// Prove a settlement receipt (#117 D1'). The proof is over a `settlement_receipt` attestation entry whose
+    /// payload is exactly the receipt projection, never over the settlement packet: an entry hash commits to
+    /// its payload, so a proof over the packet would hand its evidence and criteria to the receipt consumer.
+    /// `projection` is the wire receipt (the JSON the consumer receives, minus `proof`); it must bind `receipt`.
     pub fn prove_settlement(
         &self,
         receipt: &SettlementReceipt,
+        projection: &Value,
         key: &SigningKey,
         key_id: &str,
     ) -> Result<DecisionProof, CepAuthorityError> {
-        let proof = self.prove_entry(&receipt.ledger_entry, key, key_id)?;
-        let entry = &proof.entry;
-        let binds = entry.ledger_id == receipt.ledger_id
-            && entry.entry_ulid == receipt.ledger_entry
-            && entry.payload_hash == receipt.payload_hash
-            && entry.record_kind == "settlement_packet"
-            && entry
+        let bound = |field: &str, expected: &str| {
+            projection.get(field).and_then(Value::as_str) == Some(expected)
+        };
+        if !(bound("operation_id", &receipt.operation_id)
+            && bound("ledger_id", &receipt.ledger_id)
+            && bound("ledger_entry", &receipt.ledger_entry)
+            && bound("payload_hash", &receipt.payload_hash)
+            && bound("envelope_id", &receipt.envelope_id))
+        {
+            return Err(CepAuthorityError::Internal(
+                "ledger_integrity_error: receipt projection does not bind the receipt".into(),
+            ));
+        }
+        self.prove_settlement_projection(projection, key, key_id)
+    }
+
+    /// Prove a stored receipt projection (recovery entry point, #117 D6): create the attestation entry if a
+    /// crash left it missing, then checkpoint and prove it. Never re-executes the settlement and never appends
+    /// an authority decision.
+    pub fn prove_settlement_projection(
+        &self,
+        projection: &Value,
+        key: &SigningKey,
+        key_id: &str,
+    ) -> Result<DecisionProof, CepAuthorityError> {
+        let attestation = self.ensure_settlement_receipt_entry(projection)?;
+        self.prove_entry(attestation.entry_ulid(), key, key_id)
+    }
+
+    /// Idempotently append the `settlement_receipt` attestation for the committed settlement the projection
+    /// names. The settlement entry is re-read and must match the projection (kind, operation, payload hash,
+    /// envelope id); otherwise nothing is written. Two calls, or a call after a crash, yield one entry.
+    pub fn ensure_settlement_receipt_entry(
+        &self,
+        projection: &Value,
+    ) -> Result<CommittedRecordRef, CepAuthorityError> {
+        let text = |key: &str| {
+            projection
+                .get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| mismatch_error("projection field missing"))
+        };
+        let (operation_id, settlement_ulid) = (text("operation_id")?, text("ledger_entry")?);
+        let ledger = self.ledger()?;
+        let settlement = ledger
+            .read_entries()?
+            .into_iter()
+            .find(|e| e.entry_ulid == settlement_ulid)
+            .ok_or_else(|| mismatch_error("settlement entry not found"))?;
+        if settlement.record_kind != "settlement_packet"
+            || settlement.ledger_id != text("ledger_id")?
+            || settlement.payload_hash != text("payload_hash")?
+            || settlement
                 .payload
                 .pointer("/envelope_id")
                 .and_then(Value::as_str)
-                == Some(receipt.envelope_id.as_str());
-        if !binds {
-            return Err(CepAuthorityError::Internal(
-                "ledger_integrity_error: settlement entry does not bind the receipt".into(),
+                != Some(text("envelope_id")?)
+            || settlement.subject_refs != ["cognate", operation_id]
+            || settlement.idempotency_key.as_deref()
+                != Some(format!("{SETTLE_SUFFIX_FINAL}{operation_id}").as_str())
+        {
+            return Err(mismatch_error(
+                "receipt projection does not bind the settlement",
             ));
         }
-        Ok(proof)
+        Ok(ledger.commit_typed_once(
+            SETTLEMENT_RECEIPT_KIND,
+            format!("{SETTLEMENT_RECEIPT_KEY}{settlement_ulid}"),
+            vec![operation_id.to_string(), settlement_ulid.to_string()],
+            projection,
+            vec![],
+        )?)
     }
 
     fn prove_entry(
@@ -5799,6 +5858,10 @@ fn decision_envelope(
         out["constraints"] = Value::Array(constraints);
     }
     Ok(out)
+}
+
+fn mismatch_error(why: &str) -> CepAuthorityError {
+    CepAuthorityError::Internal(format!("ledger_integrity_error: {why}"))
 }
 
 #[cfg(test)]

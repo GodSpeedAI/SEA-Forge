@@ -55,7 +55,12 @@ fn the_signing_key_is_loaded_only_by_the_authority_module() {
 
 #[test]
 fn only_the_decision_and_settlement_paths_sign_and_only_over_committed_entries() {
-    let hits = source_lines_matching(&[".prove_decision(", ".prove_settlement(", ".prove_entry("]);
+    let hits = source_lines_matching(&[
+        ".prove_decision(",
+        ".prove_settlement(",
+        ".prove_settlement_projection(",
+        ".prove_entry(",
+    ]);
     let mut callers: Vec<String> = hits
         .iter()
         .map(|(file, _, text)| {
@@ -69,7 +74,8 @@ fn only_the_decision_and_settlement_paths_sign_and_only_over_committed_entries()
         callers,
         [
             "service.prove_decision(decision, key, key_id)",
-            "service.prove_settlement(receipt, key, key_id)",
+            "service.prove_settlement(receipt, projection, key, key_id)",
+            "service.prove_settlement_projection(projection, key, key_id)",
         ],
         "a new signing path appeared; it must be reviewed against #117 D2"
     );
