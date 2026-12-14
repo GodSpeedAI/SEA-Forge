@@ -172,8 +172,29 @@ fn valid_projection(response: &serde_json::Value, operation_id: &str) -> bool {
     let Some(outer) = response.as_object() else {
         return false;
     };
-    if outer.len() != 2 || outer.get("ok") != Some(&Value::Bool(true)) {
+    if outer.get("ok") != Some(&Value::Bool(true)) || !outer.contains_key("receipt") {
         return false;
+    }
+    // The only other key: the ledger proof over the receipt attestation (#117 D1'), or why there is none.
+    // Exactly one of the two, always. The proof carries exactly its four members, each limited to the
+    // fields of the ledger's own proof types, so nothing else the server might add crosses the relay.
+    match (outer.get("proof"), outer.get("proof_unavailable")) {
+        (Some(Value::Object(proof)), None) if outer.len() == 3 => {
+            if !valid_proof(proof) {
+                return false;
+            }
+        }
+        (None, Some(Value::String(why))) if outer.len() == 3 => {
+            if why.is_empty()
+                || why.len() > 64
+                || !why
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            {
+                return false;
+            }
+        }
+        _ => return false,
     }
     let Some(receipt) = outer.get("receipt").and_then(Value::as_object) else {
         return false;
@@ -257,6 +278,59 @@ fn valid_projection(response: &serde_json::Value, operation_id: &str) -> bool {
         && field("ledger_entry").is_some()
 }
 
+/// The proof's four members, each an object restricted to the fields the ledger serializes for it.
+#[cfg(target_os = "linux")]
+fn valid_proof(proof: &serde_json::Map<String, serde_json::Value>) -> bool {
+    const ENTRY: [&str; 18] = [
+        "version",
+        "ledger_id",
+        "entry_ulid",
+        "record_ulid",
+        "append_ordinal",
+        "record_kind",
+        "idempotency_key",
+        "subject_refs",
+        "canonicalization",
+        "hash_algorithm",
+        "payload_hash",
+        "payload",
+        "previous_entry_hash",
+        "entry_hash",
+        "mmr_leaf_index",
+        "committed_at",
+        "writer_identity_ref",
+        "authority_refs",
+    ];
+    const CHECKPOINT: [&str; 13] = [
+        "version",
+        "checkpoint_ulid",
+        "ledger_id",
+        "first_ordinal",
+        "last_ordinal",
+        "entry_count",
+        "mmr_root",
+        "previous_checkpoint_hash",
+        "checkpoint_hash",
+        "signing_algorithm",
+        "signing_key_id",
+        "signature",
+        "created_at",
+    ];
+    let members: [(&str, &[&str]); 4] = [
+        ("entry", &ENTRY),
+        ("checkpoint", &CHECKPOINT),
+        ("inclusion", &["leaf_index", "proof_hashes"]),
+        ("mmr", &["peaks", "leaf_count"]),
+    ];
+    proof.len() == members.len()
+        && members.iter().all(|(name, allowed)| {
+            proof
+                .get(*name)
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|member| member.keys().all(|key| allowed.contains(&key.as_str())))
+        })
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::valid_projection;
@@ -264,7 +338,7 @@ mod tests {
 
     #[test]
     fn accepts_only_final_correlated_allowlisted_receipts() {
-        let valid = json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-0123456789ab"}});
+        let valid = json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-0123456789ab"}, "proof_unavailable": "ledger_signing_not_configured"});
         assert!(valid_projection(&valid, "op"));
         let mut rejected = valid.clone();
         rejected["receipt"]["status"] = json!("rejected");
@@ -297,7 +371,7 @@ mod tests {
     }
 
     fn valid_receipt() -> serde_json::Value {
-        json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-0123456789ab"}})
+        json!({"ok": true, "receipt": {"representation":"verified_projection", "operation_id":"op", "subject_refs":["cognate","op"], "world_ref":format!("world:demo@sha256:{}", "a".repeat(64)), "authority_decision_ref":"env-authority_decision-op", "issuer":"sea-forge-authority", "status":"settled", "final":true, "ledger_id":"cognate-authority", "ledger_entry":"01ENTRY", "payload_hash":format!("sha256:{}", "b".repeat(64)), "envelope_id":"env-settlement_packet-op-0123456789ab"}, "proof_unavailable": "ledger_signing_not_configured"})
     }
 
     /// Serve one canned line on the far end of a socketpair; return what the relay sent.
@@ -336,6 +410,51 @@ mod tests {
         assert!(!valid_projection(&bad, "op"));
         bad["receipt"]["envelope_id"] = json!("env-settlement_packet-op-obligation");
         assert!(valid_projection(&bad, "op"));
+    }
+
+    #[test]
+    fn exactly_one_proof_form_is_required_and_nothing_else_new() {
+        let proof = json!({"entry":{"entry_ulid":"x","payload":{}}, "checkpoint":{"signature":"s"}, "inclusion":{"leaf_index":0,"proof_hashes":[]}, "mmr":{"peaks":[],"leaf_count":1}});
+        let mut with_proof = valid_receipt();
+        with_proof
+            .as_object_mut()
+            .unwrap()
+            .remove("proof_unavailable");
+        with_proof["proof"] = proof.clone();
+        assert!(valid_projection(&with_proof, "op"));
+        assert!(valid_projection(&valid_receipt(), "op"));
+        // Neither form is an ambiguous success.
+        let mut neither = valid_receipt();
+        neither.as_object_mut().unwrap().remove("proof_unavailable");
+        assert!(!valid_projection(&neither, "op"));
+        // Not both, no extra or missing proof member, no extra nested field, no free text, no unknown key.
+        let mut both = with_proof.clone();
+        both["proof_unavailable"] = json!("ledger_proof_failed");
+        assert!(!valid_projection(&both, "op"));
+        let mut extra = with_proof.clone();
+        extra["proof"]["secret"] = json!({});
+        assert!(!valid_projection(&extra, "op"));
+        for member in ["entry", "checkpoint", "inclusion", "mmr"] {
+            let mut nested = with_proof.clone();
+            nested["proof"][member]["leaked"] = json!("settlement content");
+            assert!(!valid_projection(&nested, "op"), "{member}");
+        }
+        let mut missing = with_proof.clone();
+        missing["proof"].as_object_mut().unwrap().remove("mmr");
+        assert!(!valid_projection(&missing, "op"));
+        let mut text = valid_receipt();
+        text["proof_unavailable"] = json!("Some Free Text");
+        assert!(!valid_projection(&text, "op"));
+        let mut unknown = valid_receipt();
+        unknown["other"] = json!(1);
+        assert!(!valid_projection(&unknown, "op"));
+        let mut bad_proof = valid_receipt();
+        bad_proof
+            .as_object_mut()
+            .unwrap()
+            .remove("proof_unavailable");
+        bad_proof["proof"] = json!("not an object");
+        assert!(!valid_projection(&bad_proof, "op"));
     }
 
     #[test]

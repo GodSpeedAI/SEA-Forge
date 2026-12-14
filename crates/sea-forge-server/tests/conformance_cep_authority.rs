@@ -1850,7 +1850,14 @@ async fn historical_decisions_missing_fields_cannot_be_reclassified_into_a_recei
 /// Returns the socket directory too: the trust file is published beside the socket, so the signed fixture gets
 /// a private directory that lives as long as the caller keeps it.
 async fn boot_signed(key_dir: &Path) -> (tempfile::TempDir, tempfile::TempDir, ServerConfig) {
-    let (root, mut config) = fixture(true, POLICY);
+    boot_signed_with(key_dir, POLICY).await
+}
+
+async fn boot_signed_with(
+    key_dir: &Path,
+    policy: &str,
+) -> (tempfile::TempDir, tempfile::TempDir, ServerConfig) {
+    let (root, mut config) = fixture(true, policy);
     let socket_dir = tempfile::tempdir().unwrap();
     config.socket_path = socket_dir.path().join("sea-forge.sock");
     config.ledger_signing = Some(sea_forge_server::config::LedgerSigningConfig {
@@ -1955,6 +1962,114 @@ async fn a_signed_decision_carries_a_proof_the_published_key_verifies() {
         .await;
     assert!(refused.get("error_class").is_some(), "{refused}");
     assert!(refused.get("proof").is_none(), "{refused}");
+}
+
+/// #117 D1: a settlement receipt carries the same ledger proof a decision does, over the settlement's own
+/// committed entry, and the proof binds the receipt (entry ulid, payload hash, envelope id).
+#[tokio::test]
+async fn a_signed_settlement_receipt_carries_a_proof_that_binds_it() {
+    use sea_forge_ledger::signing::{verify_signature, VerifyingKey};
+    use sea_forge_ledger::types::verify_proof;
+    let keys = tempfile::tempdir().unwrap();
+    let (root, _socket_dir, config) = boot_signed_with(keys.path(), EVIDENCE_POLICY).await;
+    let mut c = PublicClient::connect(&config.socket_path).await;
+    let world = world_ref();
+    ready(&mut c, &world, "op-rp", "supports").await;
+    let got = receipt(&mut c, "op-rp", "rc-op-rp").await;
+    assert_eq!(got["ok"], true, "{got}");
+    assert!(got.get("proof_unavailable").is_none(), "{got}");
+    let trust: Value = serde_json::from_slice(
+        &std::fs::read(
+            config
+                .socket_path
+                .parent()
+                .unwrap()
+                .join("sea-forge.sock.ledger-trust.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let public: [u8; 32] = hex::decode(trust["public_key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let verifying = VerifyingKey::from_bytes(&public).unwrap();
+    let proof = &got["proof"];
+    let entry: sea_forge_ledger::LedgerEntry =
+        serde_json::from_value(proof["entry"].clone()).unwrap();
+    let checkpoint: sea_forge_ledger::LedgerCheckpoint =
+        serde_json::from_value(proof["checkpoint"].clone()).unwrap();
+    let inclusion: sea_forge_ledger::MerkleProof =
+        serde_json::from_value(proof["inclusion"].clone()).unwrap();
+    let mmr: sea_forge_ledger::types::MmrState =
+        serde_json::from_value(proof["mmr"].clone()).unwrap();
+    // The proof binds the receipt to its committed settlement entry.
+    let r = &got["receipt"];
+    assert_eq!(
+        sea_forge_ledger::types::entry_hash(&entry).unwrap(),
+        entry.entry_hash
+    );
+    let committed = authority_entries(root.path())
+        .into_iter()
+        .find(|e| e.entry_ulid == entry.entry_ulid)
+        .unwrap();
+    assert_eq!(committed.entry_hash, entry.entry_hash);
+    // Checkpoint signature and inclusion reach the signed root.
+    assert_eq!(
+        sea_forge_ledger::types::stream_root(&mmr).unwrap(),
+        checkpoint.mmr_root
+    );
+    assert!(mmr
+        .peaks
+        .iter()
+        .any(|peak| verify_proof(&entry.entry_hash, peak, &inclusion)));
+    let mut preimage = serde_json::to_value(&checkpoint).unwrap();
+    preimage.as_object_mut().unwrap().remove("signature");
+    preimage.as_object_mut().unwrap().remove("checkpoint_hash");
+    let bytes = sea_forge_core::canonical::canonical_json(&preimage).unwrap();
+    verify_signature(&verifying, &bytes, &checkpoint.signature).unwrap();
+    // D1': the proof discloses nothing of the settlement beyond the receipt projection itself.
+    let proof_text = proof.to_string();
+    for secret in [
+        "Did the operation reach the declared state?",
+        "ev-op-rp",
+        "test_result",
+        "concept:runtime_execution",
+        "criteria",
+        "evidence",
+        "question",
+    ] {
+        assert!(
+            !proof_text.contains(secret),
+            "the proof leaks settlement content: {secret}"
+        );
+    }
+    // The proven entry is the receipt attestation: its payload IS the receipt, nothing more.
+    assert_eq!(entry.record_kind, "settlement_receipt");
+    assert_eq!(&entry.payload, r);
+    assert_eq!(entry.ledger_id, r["ledger_id"].as_str().unwrap());
+    // A tampered receipt field no longer binds to the proven entry.
+    let mut forged = r.clone();
+    forged["payload_hash"] = json!(format!("sha256:{}", "0".repeat(64)));
+    assert_ne!(entry.payload, forged);
+    // Settlement stays first-call only: a second settle is still a replay, and carries no proof.
+    let again = receipt(&mut c, "op-rp", "rc-op-rp-2").await;
+    assert_eq!(again["error_class"], "receipt_replay_refused", "{again}");
+    assert!(again.get("proof").is_none(), "{again}");
+    // One attestation entry, however many settles were attempted.
+    assert_eq!(count_kind(root.path(), "settlement_receipt"), 1);
+}
+
+#[tokio::test]
+async fn without_ledger_signing_a_settlement_receipt_says_why_it_has_no_proof() {
+    let (_root, cell) = boot_with(true, EVIDENCE_POLICY).await;
+    let mut c = cell.connect().await;
+    let world = world_ref();
+    ready(&mut c, &world, "op-rnp", "supports").await;
+    let got = receipt(&mut c, "op-rnp", "rc-op-rnp").await;
+    assert_eq!(got["ok"], true, "{got}");
+    assert!(got.get("proof").is_none(), "{got}");
+    assert_eq!(got["proof_unavailable"], "ledger_signing_not_configured");
 }
 
 #[tokio::test]
