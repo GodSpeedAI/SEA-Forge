@@ -2282,11 +2282,11 @@ async fn a_lost_receipt_is_recovered_by_status_with_a_verifying_proof_and_never_
         serde_json::from_value(proof["entry"].clone()).unwrap();
     let checkpoint: sea_forge_ledger::LedgerCheckpoint =
         serde_json::from_value(proof["checkpoint"].clone()).unwrap();
-    assert_eq!(entry.record_kind, "settlement_packet");
-    assert_eq!(rcpt["ledger_entry"], entry.entry_ulid.as_str());
+    // The proven entry is the receipt attestation: its payload is exactly the receipt, and the settlement
+    // content never rides in the proof.
+    assert_eq!(entry.record_kind, "settlement_receipt");
+    assert_eq!(&entry.payload, rcpt);
     assert_eq!(rcpt["ledger_id"], entry.ledger_id.as_str());
-    assert_eq!(rcpt["payload_hash"], entry.payload_hash.as_str());
-    assert_eq!(rcpt["envelope_id"], entry.payload["envelope_id"]);
     let trust: Value = serde_json::from_slice(
         &std::fs::read(
             config

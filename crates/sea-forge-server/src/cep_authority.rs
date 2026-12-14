@@ -491,7 +491,6 @@ fn attach_settlement_proof(
 
 /// Recovery entry point (#117 D6): the proof for a stored receipt projection, creating the missing
 /// attestation entry after a crash. Never re-executes the settlement or appends an authority decision.
-#[allow(dead_code)] // called by the status recovery path (#117 D6)
 pub(crate) fn attach_recovered_settlement_proof(
     response: &mut Value,
     config: &ServerConfig,
@@ -775,36 +774,6 @@ pub fn settle_receipt(
     response
 }
 
-/// The stored first-call receipt projection, as a [`SettlementReceipt`] carrying exactly the members the
-/// proof binds (ledger id, entry, payload hash, envelope id) and the projection's other public fields. The
-/// members the projection never carried (criteria digest, evidence refs, judge word) stay empty: nothing
-/// reads them on the proof path.
-fn receipt_from_projection(stored: &Value) -> Option<sea_forge_authority::cep::SettlementReceipt> {
-    let text = |key: &str| stored.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some(sea_forge_authority::cep::SettlementReceipt {
-        operation_id: text("operation_id")?,
-        subject_refs: stored
-            .get("subject_refs")?
-            .as_array()?
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()?,
-        world_ref: text("world_ref")?,
-        authority_decision_ref: text("authority_decision_ref")?,
-        issuer: text("issuer")?,
-        status: text("status")?,
-        final_status: stored.get("final")?.as_bool()?,
-        ledger_id: text("ledger_id")?,
-        ledger_entry: text("ledger_entry")?,
-        payload_hash: text("payload_hash")?,
-        envelope_id: text("envelope_id")?,
-        residue_sha256: text("residue_sha256"),
-        criteria_sha256: String::new(),
-        evidence_refs: Vec::new(),
-        epistemic_status: String::new(),
-    })
-}
-
 /// The receipt of the admitting caller's committed settlement when the server died before storing the
 /// outcome (#117 D6, owner ruling 5). `None` unless settlement authority still holds and the ledger shows
 /// exactly one final settlement for the operation that this caller's own settlement gate preceded.
@@ -826,34 +795,30 @@ pub fn recovered_receipt_after_crash(
             );
         }
         match service.recover_settlement_receipt(operation_id, caller) {
-            Ok(receipt) => {
-                let mut response =
-                    json!({"ok": true, "receipt": receipt_json_for(config, &receipt)});
-                attach_settlement_proof(&mut response, config, service, &receipt);
-                response
-            }
+            Ok(receipt) => json!({"ok": true, "receipt": receipt_json_for(config, &receipt)}),
             Err(e) => {
                 let (class, message) = receipt_error(&e);
                 receipt_refusal(class, message, false)
             }
         }
     });
-    out.get("error").is_none().then_some(out)
+    if out.get("error").is_some() {
+        return None;
+    }
+    let mut out = out;
+    let projection = out["receipt"].clone();
+    attach_recovered_settlement_proof(&mut out, config, root, &projection);
+    Some(out)
 }
 
-/// Retrieval, not execution (#117 D6): the stored receipt projection of a committed settlement with a FRESH
-/// proof over the same committed ledger entry. Nothing is settled and no settlement row is written; like a
-/// decision proof, the checkpoint may append a checkpoint record. The proof is issued only if the entry binds
-/// the stored receipt, so a receipt that no longer matches the ledger comes back without one.
+/// Retrieval, not execution (#117 D6): the stored receipt projection with a FRESH proof over its
+/// `settlement_receipt` attestation entry (created idempotently if a crash left it missing). Nothing is
+/// settled and no authority decision is appended; the checkpoint may append a checkpoint record. A projection
+/// that does not bind the committed settlement gets no proof.
 pub fn recovered_receipt(config: &ServerConfig, root: &Path, stored: &Value) -> Value {
-    with_service(config, root, |service| {
-        let mut response = json!({"ok": true, "receipt": stored});
-        match receipt_from_projection(stored) {
-            Some(receipt) => attach_settlement_proof(&mut response, config, service, &receipt),
-            None => response["proof_unavailable"] = json!("ledger_proof_failed"),
-        }
-        response
-    })
+    let mut response = json!({"ok": true, "receipt": stored});
+    attach_recovered_settlement_proof(&mut response, config, root, stored);
+    response
 }
 
 /// Stable class and fixed public sentence for a receipt refusal. Never the error's own Display text:

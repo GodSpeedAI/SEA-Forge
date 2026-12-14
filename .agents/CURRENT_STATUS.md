@@ -1,27 +1,23 @@
 # Current status
 
-**Status revision:** 548
+**Status revision:** 549
 
-**Stage:** #117 hardening fixes on #253: post-commit-crash receipt recovery
+**Stage:** #117 #253 on top of #252's settlement_receipt attestation
 
-**Summary:** Status for the admitting actor of a settle_receipt whose server died after the settlement committed and before the outcome was stored now rebuilds the receipt from the ledger: CepAuthorityService::recover_settlement_receipt requires exactly one final settlement for the claim's operation and that the settlement-declaration ALLOW committed just before it names the caller; otherwise it fails closed (withheld). Another actor's request for the same operation is refused. It appends nothing.
+**Summary:** Recovery now uses #252's attestation path: status attaches the proof via attach_recovered_settlement_proof (attestation entry created idempotently, no authority decision appended), and the post-crash locator returns the receipt projection plus that proof. Tests updated: the recovered proof's entry is the settlement_receipt attestation whose payload equals the receipt.
 
 **Verified:**
 
-- Remote job (this commit): sea-forge-authority cep_m0_ordinary_case and request_status_audit, sea-forge-server conformance_cep_authority and conformance_sfwp; 79 passed, 0 failed
+- Remote job: sea-forge-authority cep_m0_ordinary_case and request_status_audit; sea-forge-server --lib, conformance_cep_authority, conformance_sfwp, signing_surface; sea-forge-cli receipt_relay (test-seams); 351 passed, 0 failed
 
 **Limits:**
 
-- Recovery proof still targets the settlement entry; it moves to the settlement_receipt attestation when #252 lands it
-- The settler is identified from the preceding settlement_declaration ALLOW decision, so a concurrent same-operation race by another actor fails closed rather than recovering
+- Branch is stacked on #252's head e5bee405; rebase onto main after #252 merges
 - Postgres-gated tests not run (hosted CI)
 
-**Next:** Switch to the #252 attestation function, rebase onto main after #252 merges, retarget #253 to main.
+**Next:** Rebase onto main when #252 merges, retarget #253, watch hosted CI and CodeRabbit.
 
 **Evidence:**
 
-- crates/sea-forge-authority/src/cep.rs
 - crates/sea-forge-server/src/cep_authority.rs
-- crates/sea-forge-server/src/lib.rs
-- crates/sea-forge-authority/tests/cep_m0_ordinary_case.rs
 - crates/sea-forge-server/tests/conformance_cep_authority.rs
