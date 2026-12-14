@@ -494,3 +494,21 @@ fn a_hold_stream_that_is_really_another_ledger_never_reads_as_no_holds() {
         "another ledger's chain read as an empty hold set"
     );
 }
+
+#[test]
+fn a_damaged_holds_stream_makes_every_preview_indeterminate() {
+    // Not only improvement operations: a plain action must not read as allow past damaged hold history.
+    let f = fixture(&rules());
+    let dir = f
+        .root
+        .path()
+        .join("ledgers")
+        .join(sea_forge_authority::decision_holds::STREAM);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("entries.jsonl"), "not a ledger\n").unwrap();
+    let p = f.service().preview(
+        &request(&f.world, "op-h", "action", "run.start", "a"),
+        &caller(),
+    );
+    assert_eq!(p.outcome, PreviewOutcome::Indeterminate, "{p:?}");
+}

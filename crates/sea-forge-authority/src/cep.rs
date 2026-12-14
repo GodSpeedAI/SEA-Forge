@@ -2393,13 +2393,14 @@ impl CepAuthorityService<'_> {
         // fails its chain is an error (never "no history"), and every check sees the same generation.
         let entries = self.preview_snapshot()?;
         self.check_lineage_worlds(&request, &entries)?;
+        // Read the holds stream for every operation type: damage is an error, never an empty set.
+        let holds = crate::decision_holds::active_read_only(self.root)?;
         let key = escalation_key(&request.operation_id);
         // Always evaluate now: a preview never reports more than a fresh evaluation supports, so an
         // allow recorded earlier cannot outlive a role, scope or policy change that would now refuse it.
         let engine = PolicyAuthorityEngine::new(self.bundle.clone())?;
-        let (mut fresh, _) = self.read_phase(&engine, &request, caller, &entries, &|| {
-            crate::decision_holds::active_read_only(self.root)
-        })?;
+        let (mut fresh, _) =
+            self.read_phase(&engine, &request, caller, &entries, &|| Ok(holds.clone()))?;
         self.bind_criteria(&mut fresh);
         self.precheck_envelope(envelope, &request, &fresh, &ApprovalNote::default())?;
         // The commit also redaction-checks the serialized decision, which carries the claims.
