@@ -719,7 +719,11 @@ mod tests {
     #[test]
     fn recovery_relays_a_recovered_proof_and_only_a_valid_one() {
         let mut with_proof = valid_receipt();
-        with_proof["proof"] = json!({"entry":{}, "checkpoint":{}, "inclusion":{}, "mmr":{}});
+        with_proof
+            .as_object_mut()
+            .unwrap()
+            .remove("proof_unavailable");
+        with_proof["proof"] = json!({"entry":{"entry_ulid":"x","payload":{}}, "checkpoint":{"signature":"s"}, "inclusion":{"leaf_index":0,"proof_hashes":[]}, "mmr":{"peaks":[],"leaf_count":1}});
         let (near, server) = serve(&status_reply(with_proof.clone()).to_string());
         let out = super::exchange_recover_over(near, "{}\n", "op", RECOVER_ID).unwrap();
         server.join().unwrap();
