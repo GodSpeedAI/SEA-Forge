@@ -121,6 +121,24 @@ class Bridge(unittest.TestCase):
         self.assertEqual((rec["status"], rec["pass"]), ("workspace_failed", False))
         self.assertTrue(os.path.exists(os.path.join(self.evidence, rec["run_id"], "run.json")))
 
+    def test_an_agent_process_failure_is_infrastructure_not_usage_unknown_or_a_fail(self):
+        failing = put(self.tmp.name, "failing.sh", "#!/bin/sh\necho rate limited >&2\nexit 1\n", stat.S_IRWXU)
+        rec = self.run_bridge("--arm", "A", "--arm-commit", self.parent, "--repeat", "1", "--model", "m",
+                              "--agent-cmd", failing)
+        self.assertEqual((rec["status"], rec["pass"], rec["tokens"], rec["oracle_exit"]),
+                         ("agent_failed", False, None, None))
+        self.assertIsNone(rec["oracle_log"])
+
+    def test_a_retry_is_a_new_attempt_with_its_own_run_id_and_directory(self):
+        first = self.arm_run()
+        second = self.run_bridge("--arm", "A", "--arm-commit", self.parent, "--repeat", "2", "--model", "m",
+                                 "--agent-cmd", self.agent, "--attempt", "2")
+        self.assertEqual(second["attempt"], 2)
+        self.assertTrue(second["run_id"].endswith("-a2"))
+        self.assertNotEqual(first["run_id"], second["run_id"])
+        for rec in (first, second):
+            self.assertTrue(os.path.exists(os.path.join(self.evidence, rec["run_id"], "run.json")))
+
     def test_a_digest_mismatch_is_recorded_with_attribution(self):
         self.task["instruction_sha256"] = "0" * 64
         rec = self.arm_run()

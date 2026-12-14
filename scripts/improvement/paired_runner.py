@@ -342,6 +342,11 @@ def check_config_path(wt, p):
 
 def run_agent(cmd, wt, env, instruction, timeout):
     """Run the agent in its own process group; a timeout ends the whole tree. True if it timed out."""
+    return run_agent_exit(cmd, wt, env, instruction, timeout)[0]
+
+
+def run_agent_exit(cmd, wt, env, instruction, timeout):
+    """As `run_agent`, also returning the agent's exit code: (timed_out, returncode)."""
     proc = subprocess.Popen(cmd, cwd=wt, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
     timed_out = False
@@ -360,7 +365,7 @@ def run_agent(cmd, wt, env, instruction, timeout):
         except ProcessLookupError:
             pass  # the group has already exited; nothing is left to kill
         proc.wait()
-    return timed_out
+    return timed_out, proc.returncode
 
 
 def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=None):
@@ -390,8 +395,13 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=Non
                "IMPROVEMENT_MODEL": a.model, "IMPROVEMENT_WORKTREE": wt}
         cmd = shlex.split(a.agent_cmd.replace("{model}", a.model))
         status, t0 = "ok", time.monotonic()
-        if run_agent(cmd, wt, env, instruction, a.max_seconds):
+        timed_out, agent_exit = run_agent_exit(cmd, wt, env, instruction, a.max_seconds)
+        if timed_out:
             status = "time_ceiling"
+        elif record is not None and agent_exit != 0:
+            # The agent process failed (a rate limit, a CLI error): infrastructure, not a task result.
+            # Only the converged-path bridge (record given) reads this; the legacy runner is unchanged.
+            status = "agent_failed"
         seconds = time.monotonic() - t0
         tokens = None  # unknown is not zero: a missing or unparsable usage file fails closed
         if os.path.exists(usage):

@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 532
+**Status revision:** 533
 
-**Stage:** #166 measurement validity and T003 qualification: attribution, controls, verify-evidence, termination conditions
+**Stage:** #166: infrastructure failures retried and excluded from pass/fail
 
-**Summary:** Every arm run now records run id, arm, task, repeat, both commits, oracle exit, workspace head and the sha256 of the stored oracle log (<evidence>/<run_id>/{run.json,oracle.log}); `sea-forge experiment verify-evidence <dir>` re-derives pass/fail from the stored log and matches the ledger. Known-pass and known-fail controls run through the same recording path at the start of every run_arm call. Runner stops: more than 3 consecutive infrastructure failures, invalid control, experiment ceiling using the max observed per-run tokens. T003 qualification: both controls recorded correctly and one billed T003 run recorded a genuine pass (98,723 tokens).
+**Summary:** Every arm run now records run id, arm, task, repeat, both commits, oracle exit, workspace head and the sha256 of the stored oracle log (<evidence>/<run_id>/{run.json,oracle.log}); `sea-forge experiment verify-evidence <dir>` re-derives pass/fail from the stored log and matches the ledger. Known-pass and known-fail controls run through the same recording path at the start of every run_arm call. Runner stops: more than 3 consecutive infrastructure failures, invalid control, experiment ceiling using the max observed per-run tokens. T003 qualification: both controls recorded correctly and one billed T003 run recorded a genuine pass (98,723 tokens). Infrastructure failures (agent process exit nonzero, oracle_error, workspace_failed) no longer finish their slot: run-arm retries them as a new attempt, a resume re-runs them, decide and verify-evidence exclude them from pass/fail, unknown usage is charged the per-run cap, and the repeated-failure stop is resumable. A per-run cap hit stays a recorded unresolved stop.
 
 **Verified:**
 

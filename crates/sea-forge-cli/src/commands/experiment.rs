@@ -7,8 +7,8 @@ use sea_forge_core::contract::contracts_root;
 use sea_forge_core::errors::ForgeError;
 use sea_forge_settlement::comparison::freeze_experiment_declaration;
 use sea_forge_settlement::experiment_task::{
-    check_controls, decide, run_arm, verify_evidence, ArmLedger, CommandExecutor, ExperimentKind,
-    LegacyContract,
+    check_controls, decide, run_arm, tally, verify_evidence, ArmLedger, CommandExecutor,
+    ExperimentKind, LegacyContract,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -210,10 +210,24 @@ pub fn verify(
         Ok(runs) => {
             for run in &runs {
                 println!(
-                    "verified {} arm={} task={} repeat={} passed={}",
-                    run.run_id, run.arm, run.task, run.repeat, run.passed
+                    "verified {} arm={} task={} repeat={} status={} passed={}{}",
+                    run.run_id,
+                    run.arm,
+                    run.task,
+                    run.repeat,
+                    run.status,
+                    run.passed,
+                    if run.excluded {
+                        " (infrastructure failure: excluded)"
+                    } else {
+                        ""
+                    }
                 );
             }
+            let (passed, failed, excluded) = tally(&runs);
+            println!(
+                "tally (controls omitted): passed={passed} task_failed={failed} excluded_infrastructure={excluded}"
+            );
             println!("evidence ok: {} run(s)", runs.len());
             Ok(0)
         }

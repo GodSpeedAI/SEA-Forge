@@ -19,10 +19,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paired_runner as pr  # noqa: E402
 
 
-def run_id_for(arm, task, repeat, arm_commit, task_commit):
-    """Deterministic id for one run: the same arm, task, repeat and commits always name the same run."""
+def run_id_for(arm, task, repeat, arm_commit, task_commit, attempt=1):
+    """Deterministic id for one run: the same arm, task, repeat, commits and attempt always name the same
+    run. A re-run of a slot after an infrastructure failure is a later attempt with its own id, so the
+    failed attempt's evidence is kept."""
     digest = pr.sha256_bytes(f"{arm}\n{task}\n{repeat}\n{arm_commit}\n{task_commit}".encode())
-    return f"{arm}-{task}-r{repeat}-{digest[:12]}"
+    return f"{arm}-{task}-r{repeat}-{digest[:12]}" + (f"-a{attempt}" if attempt > 1 else "")
 
 
 def stored_log(code, log):
@@ -51,9 +53,9 @@ def save_run(evidence, rec, code=None, log=None):
     return digest
 
 
-def base_record(arm, task_id, repeat, arm_commit, task_commit, control=None):
-    return {"schema": 1, "run_id": run_id_for(arm, task_id, repeat, arm_commit, task_commit),
-            "arm": arm, "task": task_id, "repeat": repeat, "arm_commit": arm_commit,
+def base_record(arm, task_id, repeat, arm_commit, task_commit, control=None, attempt=1):
+    return {"schema": 1, "run_id": run_id_for(arm, task_id, repeat, arm_commit, task_commit, attempt),
+            "attempt": attempt, "arm": arm, "task": task_id, "repeat": repeat, "arm_commit": arm_commit,
             "task_commit": task_commit, "control": control, "pass": False, "tokens": None,
             "overshoot_tokens": None, "seconds": 0.0, "status": "ok", "oracle_exit": None,
             "oracle_log": None, "oracle_log_sha256": None, "workspace_head": None}
@@ -71,7 +73,8 @@ def run(args):
     scratch = args.scratch or tempfile.mkdtemp(prefix="converged-arm-")
     os.makedirs(scratch, exist_ok=True)
     evidence = os.path.abspath(args.evidence_dir or os.path.join(scratch, "evidence"))
-    rec = base_record(args.arm, task["task_id"], args.repeat, args.arm_commit, task["commit"])
+    rec = base_record(args.arm, task["task_id"], args.repeat, args.arm_commit, task["commit"],
+                      attempt=args.attempt)
     instruction = pr.git(repo, "log", "-1", "--format=%B", task["commit"]).stdout
     if pr.sha256_bytes(instruction.encode()) != task["instruction_sha256"]:
         return fail_record(evidence, rec, "instruction_digest_mismatch")
@@ -145,6 +148,7 @@ def main(argv=None):
     ap.add_argument("--arm")
     ap.add_argument("--arm-commit")
     ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--attempt", type=int, default=1, help="1 for the first run of a slot, then 2, 3 after infrastructure failures")
     ap.add_argument("--model")
     ap.add_argument("--agent-cmd")
     ap.add_argument("--test-cmd", required=True)

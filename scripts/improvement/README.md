@@ -76,3 +76,12 @@ parent with the commit's tests applied (must record a fail). `run-arm` runs both
 (`--controls-only` runs just them). Stops, all recorded and with evidence kept: more than 3 consecutive
 infrastructure failures (`agent_failed`, `oracle_error`, `workspace_failed`), an invalid control, and an
 experiment token ceiling that the next run would cross (estimated at the largest per-run spend so far).
+
+Infrastructure failures (`agent_failed`: the agent process exited nonzero, e.g. a rate limit or CLI
+error; `oracle_error`; `workspace_failed`) are never a task result. They do not finish their slot: `run-arm`
+retries the slot as a new attempt (`--attempt N`, run id suffix `-aN`, its own evidence directory), a
+resumed run re-runs it, and `decide` and `verify-evidence` leave them out of the pass/fail tally (a slot with
+only infrastructure failures is unresolved). Their unknown usage is charged at the per-run cap. A fourth
+consecutive failure stops the experiment, and that stop is resumable (rerun the same command after the limit
+resets). A run that hits the per-run token or time cap, or has unknown usage, is not infrastructure: it is a
+recorded stop with outcome unresolved, as in the legacy runner, and is not retried.

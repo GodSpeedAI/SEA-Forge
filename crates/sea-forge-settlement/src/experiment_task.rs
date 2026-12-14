@@ -635,19 +635,49 @@ impl ArmLedger {
         self.stop.as_ref()
     }
 
+    /// Is this slot finished? An infrastructure failure (rate limit, CLI error, oracle with no verdict,
+    /// workspace not set up) says nothing about the task, so it does not finish the slot: a resumed
+    /// run re-runs it. Every other outcome, including a recorded task failure or a cap hit, does.
     pub fn has_run(&self, arm: &str, task: &str, repeat: u32) -> bool {
+        self.observations.iter().any(|o| {
+            o.arm == arm
+                && o.task == task
+                && o.repeat == repeat
+                && !o.status.is_infrastructure_failure()
+        })
+    }
+
+    /// Attempts recorded for a slot, infrastructure failures included.
+    pub fn attempts(&self, arm: &str, task: &str, repeat: u32) -> usize {
         self.observations
             .iter()
-            .any(|o| o.arm == arm && o.task == task && o.repeat == repeat)
+            .filter(|o| o.arm == arm && o.task == task && o.repeat == repeat)
+            .count()
+    }
+
+    /// Tokens charged for one observation. An infrastructure failure with no usage record is charged
+    /// the per-run cap (the most it could have counted), never zero, so unknown spend cannot hide.
+    fn charged(&self, run: &RunObservation) -> Option<u64> {
+        run.tokens.or_else(|| {
+            run.status
+                .is_infrastructure_failure()
+                .then_some(self.ceilings.per_run_tokens)
+        })
     }
 
     /// Counted tokens spent so far by an arm (`None` when any run's usage is unknown).
     pub fn arm_spent(&self, arm: &str) -> Option<u64> {
-        sum_tokens(self.observations.iter().filter(|o| o.arm == arm))
+        self.sum_charged(self.observations.iter().filter(|o| o.arm == arm))
     }
 
     pub fn total_spent(&self) -> Option<u64> {
-        sum_tokens(self.observations.iter())
+        self.sum_charged(self.observations.iter())
+    }
+
+    fn sum_charged<'a>(&self, mut runs: impl Iterator<Item = &'a RunObservation>) -> Option<u64> {
+        runs.try_fold(0u64, |total, run| {
+            self.charged(run).map(|t| total.saturating_add(t))
+        })
     }
 
     fn stopped(&mut self, arm: &str, basis: StopBasis, detail: String) -> ArmStop {
@@ -747,17 +777,17 @@ impl ArmLedger {
     }
 }
 
-fn sum_tokens<'a>(mut runs: impl Iterator<Item = &'a RunObservation>) -> Option<u64> {
-    runs.try_fold(0u64, |total, run| {
-        run.tokens.map(|t| total.saturating_add(t))
-    })
-}
-
 // ---- the arm runner ---------------------------------------------------------------------------
 
 /// Executes one arm run. Injected so the converged runner is testable without a model.
 pub trait RunExecutor {
-    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation;
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        attempt: u32,
+    ) -> RunObservation;
 
     /// Run a no-model control through the same recording path as `execute`. `None` means this executor
     /// has no controls (the default); the runner then checks nothing.
@@ -840,7 +870,12 @@ impl ArmLedger {
                 }
                 ARM_STOP_KIND => {
                     if let Ok(stop) = serde_json::from_value::<ArmStopRecord>(entry.payload) {
-                        if stop.comparison == comparison {
+                        // Repeated infrastructure failure (a rate limit that has since reset) is
+                        // resumable: the next failure after a restart stops again. Every other stop
+                        // stays in force.
+                        if stop.comparison == comparison
+                            && stop.stop.basis != StopBasis::InfrastructureFailure
+                        {
                             ledger.stop = Some(stop.stop);
                         }
                     }
@@ -857,11 +892,18 @@ fn commit_run(
     actor: &str,
     comparison: &str,
     observation: &RunObservation,
+    attempt: usize,
 ) -> Result<(), ForgeError> {
+    // A re-run of a slot after an infrastructure failure is a new attempt with its own record.
+    let attempt_suffix = if attempt > 1 {
+        format!(":attempt{attempt}")
+    } else {
+        String::new()
+    };
     LedgerStream::open(root, sea_forge_authority::cep::LEDGER_ID, actor)?.commit_typed_once(
         ARM_RUN_KIND,
         format!(
-            "cge-experiment-arm-run:{comparison}:{}:{}:{}",
+            "cge-experiment-arm-run:{comparison}:{}:{}:{}{attempt_suffix}",
             observation.arm, observation.task, observation.repeat
         ),
         vec!["sea-forge".into(), comparison.into()],
@@ -879,10 +921,12 @@ fn commit_stop(
     actor: &str,
     comparison: &str,
     stop: &ArmStop,
+    observed: usize,
 ) -> Result<(), ForgeError> {
+    // Keyed by how many runs were observed, so a resumable stop can recur later without a conflict.
     LedgerStream::open(root, sea_forge_authority::cep::LEDGER_ID, actor)?.commit_typed_once(
         ARM_STOP_KIND,
-        format!("cge-experiment-arm-stop:{comparison}"),
+        format!("cge-experiment-arm-stop:{comparison}:{observed}"),
         vec!["sea-forge".into(), comparison.into()],
         &ArmStopRecord {
             comparison: comparison.into(),
@@ -938,29 +982,19 @@ pub fn run_arm(
                 skipped += 1;
                 continue;
             }
-            if max_runs.is_some_and(|max| executed >= max) {
-                return Ok(ArmRunSummary {
-                    executed,
-                    skipped,
-                    stop: None,
-                    complete: false,
-                });
-            }
-            if let Err(stop) = ledger.admit(arm) {
-                commit_stop(root, actor, comparison, &stop)?;
-                executor.preserve_stop(&stop);
-                return Ok(ArmRunSummary {
-                    executed,
-                    skipped,
-                    stop: Some(stop),
-                    complete: false,
-                });
-            }
-            if !controls_checked {
-                controls_checked = true;
-                if let Some(detail) = check_controls(executor, task) {
-                    let stop = ledger.invalidate(arm, detail);
-                    commit_stop(root, actor, comparison, &stop)?;
+            // A slot is retried (a new attempt) until it ends in something other than an infrastructure
+            // failure; repeated failures stop the experiment (INFRASTRUCTURE_FAILURE_LIMIT).
+            loop {
+                if max_runs.is_some_and(|max| executed >= max) {
+                    return Ok(ArmRunSummary {
+                        executed,
+                        skipped,
+                        stop: None,
+                        complete: false,
+                    });
+                }
+                if let Err(stop) = ledger.admit(arm) {
+                    commit_stop(root, actor, comparison, &stop, ledger.observations().len())?;
                     executor.preserve_stop(&stop);
                     return Ok(ArmRunSummary {
                         executed,
@@ -969,22 +1003,41 @@ pub fn run_arm(
                         complete: false,
                     });
                 }
-            }
-            let mut observation = executor.execute(task, arm, repeat);
-            observation.arm = arm.into();
-            observation.task = task.task_id.clone();
-            observation.repeat = repeat;
-            commit_run(root, actor, comparison, &observation)?;
-            executed += 1;
-            if let Some(stop) = ledger.record(observation) {
-                commit_stop(root, actor, comparison, &stop)?;
-                executor.preserve_stop(&stop);
-                return Ok(ArmRunSummary {
-                    executed,
-                    skipped,
-                    stop: Some(stop),
-                    complete: false,
-                });
+                if !controls_checked {
+                    controls_checked = true;
+                    if let Some(detail) = check_controls(executor, task) {
+                        let stop = ledger.invalidate(arm, detail);
+                        commit_stop(root, actor, comparison, &stop, ledger.observations().len())?;
+                        executor.preserve_stop(&stop);
+                        return Ok(ArmRunSummary {
+                            executed,
+                            skipped,
+                            stop: Some(stop),
+                            complete: false,
+                        });
+                    }
+                }
+                let attempt = ledger.attempts(arm, &task.task_id, repeat) + 1;
+                let mut observation = executor.execute(task, arm, repeat, attempt as u32);
+                observation.arm = arm.into();
+                observation.task = task.task_id.clone();
+                observation.repeat = repeat;
+                commit_run(root, actor, comparison, &observation, attempt)?;
+                executed += 1;
+                let retry = observation.status.is_infrastructure_failure();
+                if let Some(stop) = ledger.record(observation) {
+                    commit_stop(root, actor, comparison, &stop, ledger.observations().len())?;
+                    executor.preserve_stop(&stop);
+                    return Ok(ArmRunSummary {
+                        executed,
+                        skipped,
+                        stop: Some(stop),
+                        complete: false,
+                    });
+                }
+                if !retry {
+                    break;
+                }
             }
         }
     }
@@ -1058,6 +1111,7 @@ impl CommandExecutor {
         task: &LegacyTask,
         arm: &str,
         repeat: u32,
+        attempt: u32,
         control: Option<ControlKind>,
     ) -> RunObservation {
         let row = serde_json::json!({
@@ -1076,6 +1130,8 @@ impl CommandExecutor {
             row.to_string(),
             "--repeat".into(),
             repeat.to_string(),
+            "--attempt".into(),
+            attempt.to_string(),
             "--test-cmd".into(),
             self.test_command.clone(),
             "--max-seconds".into(),
@@ -1147,12 +1203,18 @@ impl CommandExecutor {
 }
 
 impl RunExecutor for CommandExecutor {
-    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation {
-        self.bridge(task, arm, repeat, None)
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        attempt: u32,
+    ) -> RunObservation {
+        self.bridge(task, arm, repeat, attempt, None)
     }
 
     fn control(&mut self, task: &LegacyTask, kind: ControlKind) -> Option<RunObservation> {
-        Some(self.bridge(task, "", 1, Some(kind)))
+        Some(self.bridge(task, "", 1, 1, Some(kind)))
     }
 
     fn preserve_stop(&mut self, stop: &ArmStop) {
@@ -1176,10 +1238,34 @@ pub struct VerifiedRun {
     pub task: String,
     pub repeat: u32,
     pub passed: bool,
+    pub status: String,
+    /// An infrastructure failure (agent_failed, oracle_error, workspace_failed): a missing result, never
+    /// a task failure. It is in no pass/fail tally.
+    pub excluded: bool,
+}
+
+/// What a verified evidence directory holds, with infrastructure failures counted apart.
+pub fn tally(runs: &[VerifiedRun]) -> (usize, usize, usize) {
+    let real = |r: &&VerifiedRun| !r.excluded && !r.arm.starts_with("control-");
+    let passed = runs.iter().filter(real).filter(|r| r.passed).count();
+    // A task failure is a run that completed (status ok) and whose oracle said fail.
+    let failed = runs
+        .iter()
+        .filter(real)
+        .filter(|r| r.status == "ok" && !r.passed)
+        .count();
+    let excluded = runs.iter().filter(|r| r.excluded).count();
+    (passed, failed, excluded)
+}
+
+fn first_attempt() -> u32 {
+    1
 }
 
 #[derive(Deserialize)]
 struct StoredRun {
+    #[serde(default = "first_attempt")]
+    attempt: u32,
     run_id: String,
     arm: String,
     task: String,
@@ -1208,10 +1294,16 @@ pub fn derive_run_id(
     repeat: u32,
     arm_commit: &str,
     task_commit: &str,
+    attempt: u32,
 ) -> String {
     let digest =
         sha256_hex(format!("{arm}\n{task}\n{repeat}\n{arm_commit}\n{task_commit}").as_bytes());
-    format!("{arm}-{task}-r{repeat}-{}", &digest[..12])
+    let suffix = if attempt > 1 {
+        format!("-a{attempt}")
+    } else {
+        String::new()
+    };
+    format!("{arm}-{task}-r{repeat}-{}{suffix}", &digest[..12])
 }
 
 /// Recompute every run in an evidence directory from its stored oracle log and fail on any mismatch:
@@ -1268,6 +1360,7 @@ pub fn verify_evidence(
             record.repeat,
             &record.arm_commit,
             &record.task_commit,
+            record.attempt,
         );
         if record.run_id != derived {
             bad(format!(
@@ -1344,6 +1437,11 @@ pub fn verify_evidence(
             task: record.task.clone(),
             repeat: record.repeat,
             passed: derived_pass,
+            status: record.status.clone(),
+            excluded: matches!(
+                record.status.as_str(),
+                "agent_failed" | "oracle_error" | "workspace_failed"
+            ),
         });
         stored.insert(record.run_id.clone(), (record, ok));
     }

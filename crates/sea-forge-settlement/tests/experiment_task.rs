@@ -8,9 +8,10 @@ use sea_forge_settlement::comparison::{
 };
 use sea_forge_settlement::experiment_rules::{Rule, RuleDecision};
 use sea_forge_settlement::experiment_task::{
-    decide, derive_run_id, paired_inputs, run_arm, validate_control, verify_evidence, ArmLedger,
-    ArmStop, Ceilings, ContractTexts, ControlKind, ExperimentKind, LegacyContract, LegacyTask,
-    RunExecutor, RunObservation, RunStatus, StopBasis, ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
+    decide, derive_run_id, paired_inputs, run_arm, tally, validate_control, verify_evidence,
+    ArmLedger, ArmStop, Ceilings, ContractTexts, ControlKind, ExperimentKind, LegacyContract,
+    LegacyTask, RunExecutor, RunObservation, RunStatus, StopBasis, ARM_STOP_KIND,
+    INFRASTRUCTURE_FAILURE_LIMIT,
 };
 use sha2::{Digest, Sha256};
 
@@ -295,7 +296,13 @@ struct Fake {
 }
 
 impl RunExecutor for Fake {
-    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation {
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        _attempt: u32,
+    ) -> RunObservation {
         self.calls += 1;
         obs(arm, &task.task_id, repeat, true, self.tokens, RunStatus::Ok)
     }
@@ -649,7 +656,13 @@ impl Scripted {
 }
 
 impl RunExecutor for Scripted {
-    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation {
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        _attempt: u32,
+    ) -> RunObservation {
         let status = self.statuses[self.calls.min(self.statuses.len() - 1)];
         self.calls += 1;
         obs(
@@ -883,7 +896,7 @@ fn write_run(
     control: Option<&str>,
 ) -> String {
     let (arm_commit, task_commit) = ("a".repeat(40), "b".repeat(40));
-    let run_id = derive_run_id(arm, task, repeat, &arm_commit, &task_commit);
+    let run_id = derive_run_id(arm, task, repeat, &arm_commit, &task_commit, 1);
     let run_dir = dir.join(&run_id);
     std::fs::create_dir_all(&run_dir).unwrap();
     let log = format!(
@@ -1026,4 +1039,295 @@ fn verify_evidence_matches_the_ledger_to_the_stored_runs() {
         ..matching
     };
     assert!(verify_evidence(dir.path(), Some(&[unattributed])).is_err());
+}
+
+// ---- #166: infrastructure failures are retried and never counted as task failures ----
+
+fn infra_ledger_obs(status: RunStatus, tokens: Option<u64>) -> RunObservation {
+    obs("A", "T001", 1, false, tokens, status)
+}
+
+#[test]
+fn an_infrastructure_failure_does_not_finish_its_slot_but_a_task_failure_or_cap_hit_does() {
+    for status in [
+        RunStatus::AgentFailed,
+        RunStatus::OracleError,
+        RunStatus::WorkspaceFailed,
+    ] {
+        let mut ledger = ArmLedger::new(small());
+        ledger.record(infra_ledger_obs(status, None));
+        assert!(!ledger.has_run("A", "T001", 1), "{status:?} must be re-run");
+        assert_eq!(ledger.attempts("A", "T001", 1), 1);
+    }
+    for (status, passed) in [
+        (RunStatus::Ok, false),
+        (RunStatus::Ok, true),
+        (RunStatus::TokenCeiling, false),
+    ] {
+        let mut ledger = ArmLedger::new(small());
+        ledger.record(obs("A", "T001", 1, passed, Some(50), status));
+        assert!(
+            ledger.has_run("A", "T001", 1),
+            "{status:?} finishes the slot"
+        );
+    }
+}
+
+/// Fails the first `fail` calls for the first slot, then runs normally; records attempts seen.
+struct Flaky {
+    fail: usize,
+    calls: usize,
+    attempts: Vec<u32>,
+}
+
+impl RunExecutor for Flaky {
+    fn execute(
+        &mut self,
+        task: &LegacyTask,
+        arm: &str,
+        repeat: u32,
+        attempt: u32,
+    ) -> RunObservation {
+        self.calls += 1;
+        self.attempts.push(attempt);
+        if self.calls <= self.fail {
+            return obs(
+                arm,
+                &task.task_id,
+                repeat,
+                false,
+                None,
+                RunStatus::AgentFailed,
+            );
+        }
+        obs(arm, &task.task_id, repeat, true, Some(10), RunStatus::Ok)
+    }
+}
+
+#[test]
+fn a_slot_that_failed_for_infrastructure_is_re_run_with_a_new_attempt_and_the_retry_is_the_result()
+{
+    let dir = tmp();
+    let contract = contract();
+    let comparison = contract.comparison_identity(ExperimentKind::Aa);
+    let mut ledger = ArmLedger::new(contract.ceilings(ExperimentKind::Aa));
+    let mut exec = Flaky {
+        fail: 2,
+        calls: 0,
+        attempts: vec![],
+    };
+    run_arm(
+        dir.path(),
+        "r",
+        &comparison,
+        "A",
+        &contract.tasks,
+        1,
+        Some(3),
+        &mut ledger,
+        &mut exec,
+    )
+    .unwrap();
+    // Two failed attempts then a pass, all on the first slot, within one call.
+    assert_eq!(exec.attempts, vec![1, 2, 3]);
+    assert!(ledger.has_run("A", "T001", 1));
+    // Unknown usage on the failed attempts is charged the per-run cap, not zero and not a stop.
+    assert!(ledger.stop().is_none());
+    let cap = contract.ceilings(ExperimentKind::Aa).per_run_tokens;
+    assert_eq!(ledger.arm_spent("A"), Some(2 * cap + 10));
+
+    // Resume: all three attempts are in the ledger; the slot is finished; the next slot runs.
+    let mut resumed = ArmLedger::resume(
+        dir.path(),
+        &comparison,
+        contract.ceilings(ExperimentKind::Aa),
+    )
+    .unwrap();
+    assert_eq!(resumed.observations().len(), 3);
+    assert_eq!(resumed.attempts("A", "T001", 1), 3);
+    let mut exec = Flaky {
+        fail: 0,
+        calls: 0,
+        attempts: vec![],
+    };
+    run_arm(
+        dir.path(),
+        "r",
+        &comparison,
+        "A",
+        &contract.tasks,
+        1,
+        Some(1),
+        &mut resumed,
+        &mut exec,
+    )
+    .unwrap();
+    assert_eq!(exec.calls, 1);
+    assert_eq!(
+        resumed.attempts("A", "T001", 1),
+        3,
+        "the finished slot is not run again"
+    );
+}
+
+#[test]
+fn a_restart_re_runs_an_infrastructure_failed_slot_and_the_stop_for_it_is_resumable() {
+    let dir = tmp();
+    let contract = contract();
+    let comparison = contract.comparison_identity(ExperimentKind::Aa);
+    let mut ledger = ArmLedger::new(contract.ceilings(ExperimentKind::Aa));
+    // Every attempt fails (a rate limit): 4 consecutive failures stop the experiment.
+    let mut exec = Flaky {
+        fail: usize::MAX,
+        calls: 0,
+        attempts: vec![],
+    };
+    let summary = run_arm(
+        dir.path(),
+        "r",
+        &comparison,
+        "A",
+        &contract.tasks,
+        1,
+        None,
+        &mut ledger,
+        &mut exec,
+    )
+    .unwrap();
+    assert_eq!(
+        summary.stop.unwrap().basis,
+        StopBasis::InfrastructureFailure
+    );
+    assert_eq!(exec.calls, 4);
+
+    // After the limit resets the owner reruns the same command: the stop does not bind, the same slot
+    // is retried as attempt 5, and it completes.
+    let mut resumed = ArmLedger::resume(
+        dir.path(),
+        &comparison,
+        contract.ceilings(ExperimentKind::Aa),
+    )
+    .unwrap();
+    assert!(
+        resumed.stop().is_none(),
+        "an infrastructure stop is resumable"
+    );
+    assert!(!resumed.has_run("A", "T001", 1));
+    let mut exec = Flaky {
+        fail: 0,
+        calls: 0,
+        attempts: vec![],
+    };
+    run_arm(
+        dir.path(),
+        "r",
+        &comparison,
+        "A",
+        &contract.tasks,
+        1,
+        Some(1),
+        &mut resumed,
+        &mut exec,
+    )
+    .unwrap();
+    assert_eq!(exec.attempts, vec![5]);
+    assert!(resumed.has_run("A", "T001", 1));
+
+    // A second infrastructure stop later can be recorded (its ledger key is distinct).
+    let mut again = ArmLedger::resume(
+        dir.path(),
+        &comparison,
+        contract.ceilings(ExperimentKind::Aa),
+    )
+    .unwrap();
+    let mut exec = Flaky {
+        fail: usize::MAX,
+        calls: 0,
+        attempts: vec![],
+    };
+    let summary = run_arm(
+        dir.path(),
+        "r",
+        &comparison,
+        "A",
+        &contract.tasks,
+        1,
+        None,
+        &mut again,
+        &mut exec,
+    )
+    .unwrap();
+    assert_eq!(
+        summary.stop.unwrap().basis,
+        StopBasis::InfrastructureFailure
+    );
+}
+
+#[test]
+fn a_per_run_cap_hit_is_a_recorded_stop_not_infrastructure_and_is_not_retried() {
+    assert!(!RunStatus::TokenCeiling.is_infrastructure_failure());
+    assert!(!RunStatus::TimeCeiling.is_infrastructure_failure());
+    assert!(!RunStatus::UsageUnknown.is_infrastructure_failure());
+    let mut ledger = ArmLedger::new(small());
+    let stop = ledger
+        .record(obs("A", "T001", 1, false, Some(150), RunStatus::Ok))
+        .unwrap();
+    assert_eq!(stop.basis, StopBasis::TokenCeiling);
+    assert!(ledger.has_run("A", "T001", 1));
+}
+
+#[test]
+fn decide_inputs_exclude_infrastructure_failures_so_they_are_never_a_task_failure() {
+    let contract = contract();
+    let task = &contract.tasks[0].task_id;
+    let with = |retry_passed: Option<bool>| {
+        let mut runs = vec![obs("A", task, 1, false, None, RunStatus::AgentFailed)];
+        if let Some(passed) = retry_passed {
+            runs.push(obs("A", task, 1, passed, Some(10), RunStatus::Ok));
+        }
+        match paired_inputs(&contract.tasks[..1], 1, 1, &runs, "A", "B") {
+            ComparisonInputs::Paired { pairs } => pairs[0].baseline_passed,
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(
+        with(None),
+        None,
+        "only an infrastructure failure: unresolved, not a failure"
+    );
+    assert_eq!(with(Some(true)), Some(true), "the retry's result stands");
+    assert_eq!(with(Some(false)), Some(false));
+}
+
+#[test]
+fn verify_evidence_tallies_infrastructure_failures_apart_from_task_failures() {
+    let dir = tmp();
+    write_run(dir.path(), "A", "T001", 1, Some(0), "ok", true, None);
+    write_run(dir.path(), "A", "T002", 1, Some(1), "ok", false, None);
+    // An agent failure has no oracle log; write it by hand.
+    let (arm_commit, task_commit) = ("a".repeat(40), "b".repeat(40));
+    let id = derive_run_id("A", "T003", 1, &arm_commit, &task_commit, 1);
+    std::fs::create_dir_all(dir.path().join(&id)).unwrap();
+    let record = serde_json::json!({
+        "schema": 1, "run_id": id, "arm": "A", "task": "T003", "repeat": 1,
+        "arm_commit": arm_commit, "task_commit": task_commit, "control": null,
+        "pass": false, "tokens": null, "status": "agent_failed", "oracle_exit": null,
+        "oracle_log": null, "oracle_log_sha256": null,
+    });
+    std::fs::write(
+        dir.path().join(&id).join("run.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let runs = verify_evidence(dir.path(), None).unwrap();
+    assert_eq!(
+        tally(&runs),
+        (1, 1, 1),
+        "1 passed, 1 task failure, 1 excluded"
+    );
+    // A re-run is its own attempt with its own id and directory.
+    assert_ne!(
+        derive_run_id("A", "T003", 1, &arm_commit, &task_commit, 2),
+        id
+    );
 }
