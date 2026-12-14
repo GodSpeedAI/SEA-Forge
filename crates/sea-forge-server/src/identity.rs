@@ -134,8 +134,23 @@ pub fn principal_label(key: &PrincipalKey) -> String {
 #[cfg(unix)]
 pub fn current_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
-    let probe = std::env::temp_dir().join(format!("sea-forge-uid-probe-{}", std::process::id()));
-    let uid = std::fs::File::create(&probe)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Calls run concurrently (tests share a process), so the name is unique per call; it is also not
+    // guessable from the pid alone, and a pre-created file or symlink at it makes the exclusive create fail
+    // (O_EXCL never follows a link), which reports no uid (fail closed).
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe = std::env::temp_dir().join(format!(
+        "sea-forge-uid-probe-{}-{}-{nanos}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let uid = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
         .ok()
         .and_then(|file| file.metadata().ok())
         .map(|meta| meta.uid());
