@@ -776,7 +776,11 @@ async fn a_revoked_owner_gets_no_stored_settlement_by_replay_or_status() {
     )
     .unwrap();
     let before = non_decision_entries(root.path());
-    let correlation = std::fs::read(root.path().join("requests/settle-rv.json")).unwrap();
+    let correlation = std::fs::read(root.path().join(format!(
+        "requests/{}.json",
+        sea_forge_server::sfwp::correlation::request_scope_key("cognate-service", "settle-rv")
+    )))
+    .unwrap();
     let replay = c.call(settle).await;
     assert_eq!(replay["error_class"], "cep_evidence_refused", "{replay}");
     assert!(replay.get("envelope").is_none(), "{replay}");
@@ -785,7 +789,11 @@ async fn a_revoked_owner_gets_no_stored_settlement_by_replay_or_status() {
     assert!(polled.get("outcome").is_none(), "{polled}");
     assert_eq!(non_decision_entries(root.path()), before);
     assert_eq!(
-        std::fs::read(root.path().join("requests/settle-rv.json")).unwrap(),
+        std::fs::read(root.path().join(format!(
+            "requests/{}.json",
+            sea_forge_server::sfwp::correlation::request_scope_key("cognate-service", "settle-rv")
+        )))
+        .unwrap(),
         correlation
     );
 }
@@ -1213,10 +1221,22 @@ async fn receipt_refusals_carry_distinct_codes_and_truthful_effect_flags() {
             json!({"verb": "request_get_status", "request_id": "rc-once"}),
         ))
         .await;
+    // #117 D6: retrieval, not execution. The admitting actor gets the stored receipt back (with a fresh
+    // proof or the reason there is none), and nothing is settled again.
     assert_eq!(status["status"], "completed", "{status}");
-    assert_eq!(status["outcome"], Value::Null, "{status}");
-    assert_eq!(status["outcome_withheld"], true);
-    assert!(!status.to_string().contains("payload_hash"));
+    assert_eq!(status["request_id"], "rc-once", "{status}");
+    assert_eq!(status["outcome"]["ok"], true, "{status}");
+    assert_eq!(status["outcome"]["receipt"], first["receipt"], "{status}");
+    assert!(
+        status["outcome"].get("proof").is_some()
+            || status["outcome"].get("proof_unavailable").is_some(),
+        "{status}"
+    );
+    assert!(status.get("outcome_withheld").is_none(), "{status}");
+    assert_eq!(count_kind(root.path(), "settlement_packet"), packets + 1);
+    let again = receipt(&mut c, "op-once", "rc-once").await;
+    assert_eq!(again["error_class"], "receipt_replay_refused", "{again}");
+    assert_eq!(count_kind(root.path(), "settlement_packet"), packets + 1);
 
     // A fixed public message: no caller-chosen id or stored text is echoed.
     let ghost = receipt(&mut c, "marker-op-never-decided", "rc-ghost").await;
@@ -2227,4 +2247,86 @@ async fn a_loss_of_qualification_is_appended_and_refuses_reliance_over_the_socke
         .verify()
         .unwrap();
     cell.shutdown().await;
+}
+
+/// #117 D6 qualification at the server: the first call commits, its reply is lost before delivery (the relay
+/// crash), and the admitting actor recovers the identical receipt, with a proof the published key verifies,
+/// by status alone. The ledger holds exactly one settlement entry and a second settle is still a replay.
+#[tokio::test]
+async fn a_lost_receipt_is_recovered_by_status_with_a_verifying_proof_and_never_settles_twice() {
+    use sea_forge_ledger::signing::{verify_signature, VerifyingKey};
+    let keys = tempfile::tempdir().unwrap();
+    let (root, _socket_dir, config) = boot_signed_with(keys.path(), EVIDENCE_POLICY).await;
+    let mut c = PublicClient::connect(&config.socket_path).await;
+    let world = world_ref();
+    ready(&mut c, &world, "op-lost", "supports").await;
+    let request_id = "settle:op-lost:0b9f6c1e-1111-4222-8333-444455556666";
+    let before = count_kind(root.path(), "settlement_packet");
+    // The relay "crashes" after this commits and before it delivers: nothing below uses the reply.
+    let committed = receipt(&mut c, "op-lost", request_id).await;
+    assert_eq!(committed["ok"], true, "{committed}");
+    assert_eq!(count_kind(root.path(), "settlement_packet"), before + 1);
+
+    let recovered = status_call(&mut c, request_id).await;
+    assert_eq!(recovered["status"], "completed", "{recovered}");
+    assert_eq!(recovered["request_id"], request_id);
+    let outcome = &recovered["outcome"];
+    assert_eq!(outcome["ok"], true, "{recovered}");
+    assert_eq!(outcome["receipt"], committed["receipt"], "{recovered}");
+    assert!(outcome.get("proof_unavailable").is_none(), "{recovered}");
+
+    // The proof is a real one over the committed settlement entry and binds the recovered receipt.
+    let rcpt = &outcome["receipt"];
+    let proof = &outcome["proof"];
+    let entry: sea_forge_ledger::LedgerEntry =
+        serde_json::from_value(proof["entry"].clone()).unwrap();
+    let checkpoint: sea_forge_ledger::LedgerCheckpoint =
+        serde_json::from_value(proof["checkpoint"].clone()).unwrap();
+    assert_eq!(entry.record_kind, "settlement_packet");
+    assert_eq!(rcpt["ledger_entry"], entry.entry_ulid.as_str());
+    assert_eq!(rcpt["ledger_id"], entry.ledger_id.as_str());
+    assert_eq!(rcpt["payload_hash"], entry.payload_hash.as_str());
+    assert_eq!(rcpt["envelope_id"], entry.payload["envelope_id"]);
+    let trust: Value = serde_json::from_slice(
+        &std::fs::read(
+            config
+                .socket_path
+                .parent()
+                .unwrap()
+                .join("sea-forge.sock.ledger-trust.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let public: [u8; 32] = hex::decode(trust["public_key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut preimage = serde_json::to_value(&checkpoint).unwrap();
+    preimage.as_object_mut().unwrap().remove("signature");
+    preimage.as_object_mut().unwrap().remove("checkpoint_hash");
+    verify_signature(
+        &VerifyingKey::from_bytes(&public).unwrap(),
+        &sea_forge_core::canonical::canonical_json(&preimage).unwrap(),
+        &checkpoint.signature,
+    )
+    .unwrap();
+
+    // Retrieval executed nothing: still one settlement entry, and a second settle is a replay.
+    assert_eq!(count_kind(root.path(), "settlement_packet"), before + 1);
+    let second = receipt(&mut c, "op-lost", request_id).await;
+    assert_eq!(second["error_class"], "receipt_replay_refused", "{second}");
+    assert_eq!(count_kind(root.path(), "settlement_packet"), before + 1);
+    // Recovery is repeatable and the receipt never changes.
+    assert_eq!(
+        status_call(&mut c, request_id).await["outcome"]["receipt"],
+        committed["receipt"]
+    );
+}
+
+async fn status_call(c: &mut PublicClient, request_id: &str) -> Value {
+    c.call(service_call(
+        json!({"verb": "request_get_status", "request_id": request_id}),
+    ))
+    .await
 }

@@ -775,6 +775,51 @@ pub fn settle_receipt(
     response
 }
 
+/// The stored first-call receipt projection, as a [`SettlementReceipt`] carrying exactly the members the
+/// proof binds (ledger id, entry, payload hash, envelope id) and the projection's other public fields. The
+/// members the projection never carried (criteria digest, evidence refs, judge word) stay empty: nothing
+/// reads them on the proof path.
+fn receipt_from_projection(stored: &Value) -> Option<sea_forge_authority::cep::SettlementReceipt> {
+    let text = |key: &str| stored.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some(sea_forge_authority::cep::SettlementReceipt {
+        operation_id: text("operation_id")?,
+        subject_refs: stored
+            .get("subject_refs")?
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+        world_ref: text("world_ref")?,
+        authority_decision_ref: text("authority_decision_ref")?,
+        issuer: text("issuer")?,
+        status: text("status")?,
+        final_status: stored.get("final")?.as_bool()?,
+        ledger_id: text("ledger_id")?,
+        ledger_entry: text("ledger_entry")?,
+        payload_hash: text("payload_hash")?,
+        envelope_id: text("envelope_id")?,
+        residue_sha256: text("residue_sha256"),
+        criteria_sha256: String::new(),
+        evidence_refs: Vec::new(),
+        epistemic_status: String::new(),
+    })
+}
+
+/// Retrieval, not execution (#117 D6): the stored receipt projection of a committed settlement with a FRESH
+/// proof over the same committed ledger entry. Nothing is settled and no settlement row is written; like a
+/// decision proof, the checkpoint may append a checkpoint record. The proof is issued only if the entry binds
+/// the stored receipt, so a receipt that no longer matches the ledger comes back without one.
+pub fn recovered_receipt(config: &ServerConfig, root: &Path, stored: &Value) -> Value {
+    with_service(config, root, |service| {
+        let mut response = json!({"ok": true, "receipt": stored});
+        match receipt_from_projection(stored) {
+            Some(receipt) => attach_settlement_proof(&mut response, config, service, &receipt),
+            None => response["proof_unavailable"] = json!("ledger_proof_failed"),
+        }
+        response
+    })
+}
+
 /// Stable class and fixed public sentence for a receipt refusal. Never the error's own Display text:
 /// that can carry stored payload text, caller-chosen ids or upstream diagnostics.
 fn receipt_error(e: &sea_forge_authority::cep::CepAuthorityError) -> (&'static str, &'static str) {
@@ -1115,12 +1160,17 @@ pub fn authorize_stored_outcome(
     operation_id: Option<&str>,
     caller: &Actor,
 ) -> Result<(), Value> {
-    if !matches!(method, "authority.settle" | "authority.closure")
-        || outcome.get("ok") != Some(&Value::Bool(true))
+    if !matches!(
+        method,
+        "authority.settle" | "authority.closure" | "authority.settle_receipt"
+    ) || outcome.get("ok") != Some(&Value::Bool(true))
     {
         return Ok(());
     }
-    let Some(operation_id) = operation_id.or_else(|| outcome["operation_id"].as_str()) else {
+    let Some(operation_id) = operation_id
+        .or_else(|| outcome["operation_id"].as_str())
+        .or_else(|| outcome["receipt"]["operation_id"].as_str())
+    else {
         return Err(refusal(
             "cep_evidence_refused",
             "the stored settlement outcome does not name its operation, so settlement authority cannot be re-checked",

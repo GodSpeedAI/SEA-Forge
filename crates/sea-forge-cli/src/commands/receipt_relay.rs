@@ -3,7 +3,7 @@ use sea_forge_core::errors::ForgeError;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
-pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
+pub fn run(socket: &Path, server_uid: u32, recover: Option<&str>) -> Result<(), ForgeError> {
     use std::io::{BufRead, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -29,23 +29,24 @@ pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
     let object = request
         .as_object()
         .ok_or_else(|| ForgeError::Input("invalid receipt request".into()))?;
-    if object.get("verb").and_then(|v| v.as_str()) != Some("authority_settle_receipt")
-        || !["operation_id", "request_id"].iter().all(|key| {
-            object
-                .get(*key)
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.is_empty())
-        })
-        || !object.get("actor").is_some_and(|v| v.is_object())
-        || object
-            .keys()
-            .any(|key| !["verb", "operation_id", "request_id", "actor"].contains(&key.as_str()))
-    {
-        return Err(ForgeError::Input("invalid receipt request".into()));
-    }
-    let operation_id = object["operation_id"]
-        .as_str()
-        .expect("validated operation id");
+    let mode = match recover {
+        None => {
+            validate_settle_request(object)?;
+            Mode::Settle {
+                operation_id: object["operation_id"]
+                    .as_str()
+                    .expect("validated operation id")
+                    .to_owned(),
+            }
+        }
+        Some(request_id) => {
+            validate_recover_request(object, request_id)?;
+            Mode::Recover {
+                operation_id: operation_of_request_id(request_id)?,
+                request_id: request_id.to_owned(),
+            }
+        }
+    };
     let stream = UnixStream::connect(socket)
         .map_err(|e| ForgeError::io("connect to sea-forge-server", e))?;
     let peer = rustix::net::sockopt::socket_peercred(&stream)
@@ -62,7 +63,18 @@ pub fn run(socket: &Path, server_uid: u32) -> Result<(), ForgeError> {
         .set_write_timeout(Some(Duration::from_secs(120)))
         .map_err(|e| ForgeError::io("configure server timeout", e))?;
     let line = canonical_request(object)?;
-    let output = exchange_over(stream, &line, operation_id)?;
+    let output = match &mode {
+        Mode::Settle { operation_id } => exchange_over(stream, &line, operation_id)?,
+        Mode::Recover {
+            operation_id,
+            request_id,
+        } => exchange_recover_over(stream, &line, operation_id, request_id)?,
+    };
+    // Test seam: the settlement is committed and the reply is in hand, but delivery never happens.
+    #[cfg(feature = "test-seams")]
+    if std::env::var("SEA_FORGE_RELAY_TEST_FAULT").as_deref() == Ok("drop_before_delivery") {
+        return Err(ambiguous());
+    }
     std::io::stdout()
         .lock()
         .write_all(&output)
@@ -84,22 +96,100 @@ fn canonical_request(
             .ok_or_else(|| ForgeError::Input("invalid receipt request".into()))
     };
     let actor = &object["actor"];
-    let rebuilt = serde_json::json!({
-        "verb": "authority_settle_receipt",
-        "operation_id": text(&serde_json::Value::Object(object.clone()), "operation_id")?,
-        "request_id": text(&serde_json::Value::Object(object.clone()), "request_id")?,
-        "actor": {"actor_id": text(actor, "actor_id")?, "role": text(actor, "role")?},
-    });
+    let whole = serde_json::Value::Object(object.clone());
+    let actor =
+        serde_json::json!({"actor_id": text(actor, "actor_id")?, "role": text(actor, "role")?});
+    // Recovery asks for the stored status of one request and can never ask the server to settle.
+    let rebuilt = if object.get("verb").and_then(|v| v.as_str()) == Some("request_get_status") {
+        serde_json::json!({
+            "verb": "request_get_status",
+            "request_id": text(&whole, "request_id")?,
+            "actor": actor,
+        })
+    } else {
+        serde_json::json!({
+            "verb": "authority_settle_receipt",
+            "operation_id": text(&whole, "operation_id")?,
+            "request_id": text(&whole, "request_id")?,
+            "actor": actor,
+        })
+    };
     Ok(format!("{}\n", serde_json::to_string(&rebuilt)?))
 }
 
-/// Send the one request over an already peer-verified stream and return the one allowlisted output line.
+/// What this invocation asks of the server.
 #[cfg(target_os = "linux")]
-fn exchange_over(
+enum Mode {
+    /// The first call: settle and return the receipt.
+    Settle { operation_id: String },
+    /// Retrieval after an ambiguous first call. Never settles.
+    Recover {
+        operation_id: String,
+        request_id: String,
+    },
+}
+
+#[cfg(target_os = "linux")]
+fn validate_settle_request(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), ForgeError> {
+    if object.get("verb").and_then(|v| v.as_str()) != Some("authority_settle_receipt")
+        || !["operation_id", "request_id"].iter().all(|key| {
+            object
+                .get(*key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
+        })
+        || !object.get("actor").is_some_and(|v| v.is_object())
+        || object
+            .keys()
+            .any(|key| !["verb", "operation_id", "request_id", "actor"].contains(&key.as_str()))
+    {
+        return Err(ForgeError::Input("invalid receipt request".into()));
+    }
+    Ok(())
+}
+
+/// `--recover <request-id>`: stdin must be a status request for exactly that id (#117 D6).
+#[cfg(target_os = "linux")]
+fn validate_recover_request(
+    object: &serde_json::Map<String, serde_json::Value>,
+    request_id: &str,
+) -> Result<(), ForgeError> {
+    if object.get("verb").and_then(|v| v.as_str()) != Some("request_get_status")
+        || object.get("request_id").and_then(|v| v.as_str()) != Some(request_id)
+        || request_id.is_empty()
+        || !object.get("actor").is_some_and(|v| v.is_object())
+        || object
+            .keys()
+            .any(|key| !["verb", "request_id", "actor"].contains(&key.as_str()))
+    {
+        return Err(ForgeError::Input("invalid receipt recovery request".into()));
+    }
+    Ok(())
+}
+
+/// Request ids are `settle:<operation id>:<uuid>`; the operation id the receipt must correlate to is the middle.
+#[cfg(target_os = "linux")]
+fn operation_of_request_id(request_id: &str) -> Result<String, ForgeError> {
+    request_id
+        .strip_prefix("settle:")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .filter(|(op, unique)| {
+            !op.is_empty()
+                && !unique.is_empty()
+                && unique.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        })
+        .map(|(op, _)| op.to_owned())
+        .ok_or_else(|| ForgeError::Input("invalid receipt recovery request".into()))
+}
+
+/// Write one request line, close the write side and read the one reply line.
+#[cfg(target_os = "linux")]
+fn round_trip(
     mut stream: std::os::unix::net::UnixStream,
     input: &str,
-    operation_id: &str,
-) -> Result<Vec<u8>, ForgeError> {
+) -> Result<serde_json::Value, ForgeError> {
     use std::io::{BufRead, BufReader, Read, Write};
     const LIMIT: u64 = 1024 * 1024;
     stream
@@ -116,20 +206,75 @@ fn exchange_over(
     if !response.ends_with('\n') {
         return Err(ambiguous());
     }
-    let response_value: serde_json::Value =
-        serde_json::from_str(&response).map_err(|_| ambiguous())?;
+    serde_json::from_str(&response).map_err(|_| ambiguous())
+}
+
+#[cfg(target_os = "linux")]
+fn to_line(value: &serde_json::Value) -> Result<Vec<u8>, ForgeError> {
+    let mut output = serde_json::to_vec(value).map_err(|_| ambiguous())?;
+    output.push(b'\n');
+    Ok(output)
+}
+
+/// A recovery refusal in the relay's own fixed vocabulary.
+#[cfg(target_os = "linux")]
+fn recovery_refusal(class: &str, no_side_effect: bool) -> serde_json::Value {
+    serde_json::json!({"ok": false, "error_class": class, "reason_code": class, "no_side_effect": no_side_effect})
+}
+
+/// Recovery: send the one status request and emit what a first call would have emitted. The server's status
+/// view wraps the stored receipt envelope as `outcome`; only that envelope, validated exactly like a first
+/// call's, crosses. Everything else is mapped to a fixed refusal or is ambiguous.
+#[cfg(target_os = "linux")]
+fn exchange_recover_over(
+    stream: std::os::unix::net::UnixStream,
+    input: &str,
+    operation_id: &str,
+    request_id: &str,
+) -> Result<Vec<u8>, ForgeError> {
+    use serde_json::Value;
+    let reply = round_trip(stream, input)?;
+    let object = reply.as_object().ok_or_else(ambiguous)?;
+    if object.get("request_id").and_then(Value::as_str) != Some(request_id) {
+        // A refusal (`request_status_denied`) carries no id; it is relayed, not trusted as a receipt.
+        return to_line(&refusal(&reply).ok_or_else(ambiguous)?);
+    }
+    match object.get("status").and_then(Value::as_str) {
+        Some("unknown") => to_line(&recovery_refusal("request_unknown", true)),
+        Some("pending") => to_line(&recovery_refusal("request_pending", false)),
+        Some("completed") | Some("failed")
+            if object.get("method").and_then(Value::as_str) == Some("authority.settle_receipt") =>
+        {
+            match object.get("outcome") {
+                Some(outcome) if valid_projection(outcome, operation_id) => to_line(outcome),
+                _ if object.get("outcome_withheld") == Some(&Value::Bool(true)) => {
+                    to_line(&recovery_refusal("receipt_not_recoverable", false))
+                }
+                _ => Err(ambiguous()),
+            }
+        }
+        _ => Err(ambiguous()),
+    }
+}
+
+/// Send the one request over an already peer-verified stream and return the one allowlisted output line.
+#[cfg(target_os = "linux")]
+fn exchange_over(
+    stream: std::os::unix::net::UnixStream,
+    input: &str,
+    operation_id: &str,
+) -> Result<Vec<u8>, ForgeError> {
+    let response_value = round_trip(stream, input)?;
     let relayed = if valid_projection(&response_value, operation_id) {
         response_value
     } else {
         refusal(&response_value).ok_or_else(ambiguous)?
     };
-    let mut output = serde_json::to_vec(&relayed).map_err(|_| ambiguous())?;
-    output.push(b'\n');
-    Ok(output)
+    to_line(&relayed)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn run(_socket: &Path, _server_uid: u32) -> Result<(), ForgeError> {
+pub fn run(_socket: &Path, _server_uid: u32, _recover: Option<&str>) -> Result<(), ForgeError> {
     Err(ForgeError::Input(
         "receipt relay requires Linux peer credentials".into(),
     ))
@@ -502,5 +647,141 @@ mod tests {
             json!({"verb":"authority_settle_receipt","operation_id":"op","request_id":"r","actor":{"actor_id":"a","role":"service"}})
         );
         assert!(line.ends_with('\n'));
+    }
+
+    const RECOVER_ID: &str = "settle:op:0b9f6c1e-1111-4222-8333-444455556666";
+
+    fn status_reply(outcome: serde_json::Value) -> serde_json::Value {
+        json!({"request_id": RECOVER_ID, "status": "completed", "method": "authority.settle_receipt", "outcome": outcome})
+    }
+
+    #[test]
+    fn recovery_request_must_be_a_status_request_for_exactly_the_named_id() {
+        let ok = json!({"verb":"request_get_status","request_id":RECOVER_ID,"actor":{"actor_id":"a","role":"service"}});
+        assert!(super::validate_recover_request(ok.as_object().unwrap(), RECOVER_ID).is_ok());
+        for bad in [
+            json!({"verb":"authority_settle_receipt","operation_id":"op","request_id":RECOVER_ID,"actor":{"actor_id":"a","role":"service"}}),
+            json!({"verb":"request_get_status","request_id":"settle:op:other","actor":{"actor_id":"a","role":"service"}}),
+            json!({"verb":"request_get_status","request_id":RECOVER_ID}),
+            json!({"verb":"request_get_status","request_id":RECOVER_ID,"actor":{"actor_id":"a","role":"service"},"operation_id":"op"}),
+        ] {
+            assert!(super::validate_recover_request(bad.as_object().unwrap(), RECOVER_ID).is_err());
+        }
+    }
+
+    #[test]
+    fn operation_id_is_taken_from_the_settle_request_id() {
+        assert_eq!(super::operation_of_request_id(RECOVER_ID).unwrap(), "op");
+        assert_eq!(
+            super::operation_of_request_id("settle:a:b:0b9f6c1e-1111").unwrap(),
+            "a:b"
+        );
+        for bad in [
+            "op",
+            "settle:op",
+            "settle::0b9f",
+            "settle:op:",
+            "other:op:0b9f",
+            "settle:op:not hex",
+        ] {
+            assert!(super::operation_of_request_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn recovery_sends_a_status_request_and_never_a_settle() {
+        let raw = json!({"verb":"request_get_status","request_id":RECOVER_ID,"actor":{"actor_id":"a","role":"service","extra":"x"}});
+        let line = super::canonical_request(raw.as_object().unwrap()).unwrap();
+        let back: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(
+            back,
+            json!({"verb":"request_get_status","request_id":RECOVER_ID,"actor":{"actor_id":"a","role":"service"}})
+        );
+        assert!(!line.contains("authority_settle_receipt"));
+    }
+
+    #[test]
+    fn recovery_emits_the_same_envelope_a_first_call_would_have() {
+        let first_call = valid_receipt();
+        let (near, server) = serve(&status_reply(first_call.clone()).to_string());
+        let out = super::exchange_recover_over(
+            near,
+            "{\"verb\":\"request_get_status\"}\n",
+            "op",
+            RECOVER_ID,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed, first_call);
+    }
+
+    #[test]
+    fn recovery_relays_a_recovered_proof_and_only_a_valid_one() {
+        let mut with_proof = valid_receipt();
+        with_proof["proof"] = json!({"entry":{}, "checkpoint":{}, "inclusion":{}, "mmr":{}});
+        let (near, server) = serve(&status_reply(with_proof.clone()).to_string());
+        let out = super::exchange_recover_over(near, "{}\n", "op", RECOVER_ID).unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
+            with_proof
+        );
+        with_proof["proof"]["secret"] = json!("x");
+        let (near, server) = serve(&status_reply(with_proof).to_string());
+        assert!(super::exchange_recover_over(near, "{}\n", "op", RECOVER_ID).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn recovery_never_relays_an_unvalidated_or_foreign_reply() {
+        let mut extra = valid_receipt();
+        extra["receipt"]["evidence"] = json!("secret");
+        let mut wrong_id = status_reply(valid_receipt());
+        wrong_id["request_id"] = json!("settle:op:other");
+        let mut wrong_method = status_reply(valid_receipt());
+        wrong_method["method"] = json!("authority.settle");
+        for reply in [
+            status_reply(extra),
+            wrong_id,
+            wrong_method,
+            json!({"error":"x","error_class":"request_status_denied"}),
+        ] {
+            let (near, server) = serve(&reply.to_string());
+            assert!(
+                super::exchange_recover_over(near, "{}\n", "op", RECOVER_ID).is_err(),
+                "{reply}"
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn recovery_maps_unknown_pending_and_withheld_to_fixed_refusals() {
+        for (reply, class, no_side_effect) in [
+            (
+                json!({"request_id": RECOVER_ID, "status": "unknown"}),
+                "request_unknown",
+                true,
+            ),
+            (
+                json!({"request_id": RECOVER_ID, "status": "pending", "method": "authority.settle_receipt"}),
+                "request_pending",
+                false,
+            ),
+            (
+                json!({"request_id": RECOVER_ID, "status": "completed", "method": "authority.settle_receipt", "outcome": null, "outcome_withheld": true}),
+                "receipt_not_recoverable",
+                false,
+            ),
+        ] {
+            let (near, server) = serve(&reply.to_string());
+            let out = super::exchange_recover_over(near, "{}\n", "op", RECOVER_ID).unwrap();
+            server.join().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
+                json!({"ok":false,"error_class":class,"reason_code":class,"no_side_effect":no_side_effect})
+            );
+        }
     }
 }

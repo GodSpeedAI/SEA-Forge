@@ -22,6 +22,10 @@ impl AdmissionOwner {
             gateway_actor_id: actor.delegation().map(|d| d.gateway_actor_id().to_owned()),
         }
     }
+
+    pub(crate) fn actor_id(&self) -> &str {
+        &self.actor_id
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,17 +35,26 @@ pub(crate) struct AdmissionClaim {
     pub owner: AdmissionOwner,
 }
 
-pub(crate) fn ledger_id(request_id: &str) -> String {
+/// The admission ledger of one `(actor, request)` pair (#117 D4). Two actors may use the same request id
+/// independently: the ledger is named by `sha256(actor_id || 0x00 || request_id)`.
+pub(crate) fn ledger_id(actor_id: &str, request_id: &str) -> String {
+    format!(
+        "request-admission-actor-{}",
+        crate::sfwp::correlation::request_scope_key(actor_id, request_id)
+    )
+}
+
+/// The pre-#117 ledger name, keyed by request id alone. Only the migration reads it.
+fn legacy_ledger_id(request_id: &str) -> String {
     format!(
         "request-admission-{}",
         hex::encode(Sha256::digest(request_id.as_bytes()))
     )
 }
 
-/// No directory means no claim. An existing but incomplete or invalid ledger
-/// is ambiguous, never evidence that a request can execute again.
-pub(crate) fn lookup(root: &Path, request_id: &str) -> Result<Option<AdmissionClaim>, ForgeError> {
-    let id = ledger_id(request_id);
+/// Read one admission ledger. No directory means no claim. An existing but incomplete or invalid ledger is
+/// ambiguous, never evidence that a request can execute again.
+fn read_claim(root: &Path, id: String) -> Result<Option<AdmissionClaim>, ForgeError> {
     let dir = root.join("ledgers").join(&id);
     match std::fs::symlink_metadata(&dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -62,7 +75,10 @@ pub(crate) fn lookup(root: &Path, request_id: &str) -> Result<Option<AdmissionCl
         ));
     }
     let claim: AdmissionClaim = serde_json::from_value(entries[0].payload.clone())?;
-    if claim.request_id != request_id || claim.payload_hash.is_empty() {
+    if claim.payload_hash.is_empty()
+        || claim.request_id.is_empty()
+        || claim.owner.actor_id.is_empty()
+    {
         return Err(ForgeError::Internal(
             "invalid request admission claim".into(),
         ));
@@ -70,12 +86,151 @@ pub(crate) fn lookup(root: &Path, request_id: &str) -> Result<Option<AdmissionCl
     Ok(Some(claim))
 }
 
+/// The claim `actor_id` holds on `request_id`, if any.
+pub(crate) fn lookup(
+    root: &Path,
+    actor_id: &str,
+    request_id: &str,
+) -> Result<Option<AdmissionClaim>, ForgeError> {
+    let Some(claim) = read_claim(root, ledger_id(actor_id, request_id))? else {
+        return Ok(None);
+    };
+    if claim.request_id != request_id || claim.owner.actor_id != actor_id {
+        return Err(ForgeError::Internal(
+            "invalid request admission claim".into(),
+        ));
+    }
+    Ok(Some(claim))
+}
+
+/// One-shot startup migration (#117 D4, no dual read): re-key every pre-actor-scoping admission ledger and its
+/// correlation record from the actor the claim recorded. The legacy ledger is moved to
+/// `<root>/migrated/request-admission/` as evidence, never deleted. Fails closed, so the server does not start,
+/// on a legacy claim that cannot be read or names no actor, and on a correlation record that no claim accounts
+/// for: the next request with that id would otherwise run again.
+pub(crate) fn migrate(
+    root: &Path,
+    store: &crate::sfwp::correlation::RequestCorrelationStore,
+) -> Result<usize, ForgeError> {
+    use crate::sfwp::correlation::{is_scope_key, request_scope_key};
+    let ledgers = root.join("ledgers");
+    let mut legacy = Vec::new();
+    match std::fs::read_dir(&ledgers) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| ForgeError::io("read ledgers", e))?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if let Some(rest) = name.strip_prefix("request-admission-") {
+                    if is_scope_key(rest) {
+                        legacy.push(name);
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ForgeError::io("read ledgers", e)),
+    }
+    legacy.sort();
+    let unattributable = |name: &str| {
+        ForgeError::Internal(format!(
+            "request admission migration: `{name}` cannot be attributed to an actor; \
+             the server refuses to start until it is resolved"
+        ))
+    };
+    for name in &legacy {
+        let claim = read_claim(root, name.clone())
+            .map_err(|_| unattributable(name))?
+            .ok_or_else(|| unattributable(name))?;
+        if legacy_ledger_id(&claim.request_id) != *name {
+            return Err(unattributable(name));
+        }
+        let actor_id = claim.owner.actor_id.clone();
+        match lookup(root, &actor_id, &claim.request_id)? {
+            None => record(root, &claim)?,
+            Some(existing) if existing == claim => {}
+            Some(_) => return Err(unattributable(name)),
+        }
+        store.rekey(
+            &claim.request_id,
+            &request_scope_key(&actor_id, &claim.request_id),
+        )?;
+        let archive = root.join("migrated").join("request-admission");
+        std::fs::create_dir_all(&archive)
+            .map_err(|e| ForgeError::io("create migration archive", e))?;
+        std::fs::rename(ledgers.join(name), archive.join(name))
+            .map_err(|e| ForgeError::io("archive legacy request admission ledger", e))?;
+    }
+    for stem in store.record_stems()? {
+        if !is_scope_key(&stem) {
+            return Err(unattributable(&format!("requests/{stem}.json")));
+        }
+    }
+    Ok(legacy.len())
+}
+
+/// What a non-owner holding the audit grant may learn about a request (#117 D3): that it exists, who admitted
+/// it, what it was bound to and how it ended. Never the stored outcome body, packets, criteria or evidence:
+/// every value below is either a server-assigned label, a hash, or a ledger reference validated as a short
+/// printable token.
+pub(crate) fn audit_disclosure(
+    request_id: &str,
+    claim: &AdmissionClaim,
+    record: &crate::sfwp::correlation::RequestRecord,
+) -> serde_json::Value {
+    use crate::sfwp::correlation::RequestStatus;
+    use serde_json::Value;
+    let token = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    fn code(value: Option<&Value>) -> Option<&str> {
+        value.and_then(Value::as_str).filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        })
+    }
+    let outcome = record.outcome.as_ref();
+    let disposition = match (&record.status, outcome) {
+        (RequestStatus::Pending, _) | (_, None) => "pending".to_owned(),
+        (_, Some(outcome)) => match (outcome.get("error"), outcome.get("error_class")) {
+            (None, None) => "completed".to_owned(),
+            (_, class) => code(class).unwrap_or("failed").to_owned(),
+        },
+    };
+    // A ledger reference sits at the top of an outcome, or inside a receipt projection.
+    let reference = |key: &str| {
+        outcome.and_then(|o| {
+            token(o.get(key)).or_else(|| token(o.get("receipt").and_then(|r| r.get(key))))
+        })
+    };
+    serde_json::json!({
+        "request_id": request_id,
+        "verb": record.method,
+        "actor_id": claim.owner.actor_id(),
+        "payload_hash": claim.payload_hash,
+        "disposition": disposition,
+        "final": !matches!(record.status, RequestStatus::Pending),
+        "committed_at": record.completed_at.as_ref().unwrap_or(&record.submitted_at),
+        "ledger_id": reference("ledger_id"),
+        "ledger_entry": reference("ledger_entry"),
+        "integrity": {
+            "admission_ledger_id": ledger_id(claim.owner.actor_id(), &claim.request_id),
+        },
+    })
+}
+
 /// Called only under the correlation admission lock after confirming there is
 /// neither a correlation record nor an existing claim.
 pub(crate) fn record(root: &Path, claim: &AdmissionClaim) -> Result<(), ForgeError> {
     let ledger = sea_forge_ledger::LedgerStream::open(
         root,
-        ledger_id(&claim.request_id),
+        ledger_id(claim.owner.actor_id(), &claim.request_id),
         "sea-forge-server",
     )?;
     ledger.commit_typed(
@@ -183,26 +338,80 @@ pub(crate) fn authorize_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sfwp::correlation::{request_scope_key, RequestCorrelationStore};
 
-    fn claim() -> AdmissionClaim {
+    fn claim_for(actor: &str, request_id: &str, payload_hash: &str) -> AdmissionClaim {
         AdmissionClaim {
-            request_id: "req-one".into(),
-            payload_hash: "payload-hash".into(),
+            request_id: request_id.into(),
+            payload_hash: payload_hash.into(),
             owner: AdmissionOwner {
-                actor_id: "alice".into(),
+                actor_id: actor.into(),
                 principal: "uid 1".into(),
                 gateway_actor_id: None,
             },
         }
     }
 
+    fn claim() -> AdmissionClaim {
+        claim_for("alice", "req-one", "payload-hash")
+    }
+
+    /// Write a claim the way the pre-#117 server did: one ledger named by the request id alone.
+    fn record_legacy(root: &Path, claim: &AdmissionClaim) {
+        let ledger = sea_forge_ledger::LedgerStream::open(
+            root,
+            legacy_ledger_id(&claim.request_id),
+            "sea-forge-server",
+        )
+        .unwrap();
+        ledger
+            .commit_typed(
+                "request_admitted",
+                vec![claim.request_id.clone()],
+                claim,
+                vec![],
+            )
+            .unwrap();
+    }
+
     #[test]
     fn claim_is_durable_and_exactly_bound() {
         let root = tempfile::tempdir().unwrap();
         let claim = claim();
-        assert_eq!(lookup(root.path(), &claim.request_id).unwrap(), None);
+        assert_eq!(
+            lookup(root.path(), "alice", &claim.request_id).unwrap(),
+            None
+        );
         record(root.path(), &claim).unwrap();
-        assert_eq!(lookup(root.path(), &claim.request_id).unwrap(), Some(claim));
+        assert_eq!(
+            lookup(root.path(), "alice", &claim.request_id).unwrap(),
+            Some(claim)
+        );
+    }
+
+    #[test]
+    fn two_actors_use_the_same_request_id_independently() {
+        let root = tempfile::tempdir().unwrap();
+        let alice = claim_for("alice", "shared-id", "alice-payload");
+        let bob = claim_for("bob", "shared-id", "bob-payload");
+        record(root.path(), &alice).unwrap();
+        assert_eq!(lookup(root.path(), "bob", "shared-id").unwrap(), None);
+        record(root.path(), &bob).unwrap();
+        assert_eq!(
+            lookup(root.path(), "alice", "shared-id").unwrap(),
+            Some(alice)
+        );
+        assert_eq!(lookup(root.path(), "bob", "shared-id").unwrap(), Some(bob));
+        assert_ne!(
+            ledger_id("alice", "shared-id"),
+            ledger_id("bob", "shared-id")
+        );
+    }
+
+    #[test]
+    fn the_scope_key_separates_actor_from_request_id() {
+        // The 0x00 separator keeps ("ab", "c") and ("a", "bc") apart.
+        assert_ne!(request_scope_key("ab", "c"), request_scope_key("a", "bc"));
     }
 
     #[cfg(unix)]
@@ -214,13 +423,13 @@ mod tests {
         let dir = root
             .path()
             .join("ledgers")
-            .join(ledger_id(&claim.request_id));
+            .join(ledger_id("alice", &claim.request_id));
         let entries = dir.join("entries.jsonl");
         let copy = root.path().join("elsewhere.jsonl");
         std::fs::copy(&entries, &copy).unwrap();
         std::fs::remove_file(&entries).unwrap();
         std::os::unix::fs::symlink(&copy, &entries).unwrap();
-        assert!(lookup(root.path(), &claim.request_id).is_err());
+        assert!(lookup(root.path(), "alice", &claim.request_id).is_err());
     }
 
     #[test]
@@ -231,15 +440,83 @@ mod tests {
         let dir = root
             .path()
             .join("ledgers")
-            .join(ledger_id(&claim.request_id));
+            .join(ledger_id("alice", &claim.request_id));
         std::fs::remove_file(dir.join("stream.lock")).unwrap();
-        assert!(lookup(root.path(), &claim.request_id).is_err());
+        assert!(lookup(root.path(), "alice", &claim.request_id).is_err());
     }
 
     #[test]
     fn incomplete_claim_ledger_is_ambiguous() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("ledgers").join(ledger_id("req-one"))).unwrap();
-        assert!(lookup(root.path(), "req-one").is_err());
+        std::fs::create_dir_all(
+            root.path()
+                .join("ledgers")
+                .join(ledger_id("alice", "req-one")),
+        )
+        .unwrap();
+        assert!(lookup(root.path(), "alice", "req-one").is_err());
+    }
+
+    #[test]
+    fn migration_rekeys_a_legacy_claim_and_its_correlation_record_from_the_recorded_actor() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        let claim = claim();
+        record_legacy(root.path(), &claim);
+        store
+            .record_pending("req-one", "case.submit", Some("payload-hash"))
+            .unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 1);
+        assert_eq!(
+            lookup(root.path(), "alice", "req-one").unwrap(),
+            Some(claim.clone())
+        );
+        // Another actor does not inherit the id.
+        assert_eq!(lookup(root.path(), "bob", "req-one").unwrap(), None);
+        let key = request_scope_key("alice", "req-one");
+        assert!(store.get("req-one").unwrap().is_none());
+        let moved = store.get(&key).unwrap().expect("re-keyed record");
+        assert_eq!(moved.payload_hash.as_deref(), Some("payload-hash"));
+        assert!(!root
+            .path()
+            .join("ledgers")
+            .join(legacy_ledger_id("req-one"))
+            .exists());
+        assert!(root
+            .path()
+            .join("migrated/request-admission")
+            .join(legacy_ledger_id("req-one"))
+            .is_dir());
+        // Running it again is a no-op.
+        assert_eq!(migrate(root.path(), &store).unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_refuses_a_legacy_claim_it_cannot_attribute() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        // Ledger directory exists but holds no readable claim.
+        std::fs::create_dir_all(
+            root.path()
+                .join("ledgers")
+                .join(legacy_ledger_id("req-one")),
+        )
+        .unwrap();
+        assert!(migrate(root.path(), &store).is_err());
+        // A claim with no actor is unattributable too.
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        record_legacy(root.path(), &claim_for("", "req-two", "h"));
+        assert!(migrate(root.path(), &store).is_err());
+    }
+
+    #[test]
+    fn migration_refuses_a_correlation_record_no_claim_accounts_for() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        store
+            .record_pending("orphan-record", "case.submit", Some("h"))
+            .unwrap();
+        assert!(migrate(root.path(), &store).is_err());
     }
 }

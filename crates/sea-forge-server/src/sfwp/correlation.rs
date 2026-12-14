@@ -75,6 +75,27 @@ pub fn payload_hash(payload: &serde_json::Value) -> String {
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
+/// The actor-scoped key a request is admitted, recorded and looked up under:
+/// `sha256(actor_id || 0x00 || request_id)`, lowercase hex (#117 D4). Two actors
+/// that pick the same `request_id` get unrelated keys, so neither can observe,
+/// replay or spend the other's request. The key is also a safe file name.
+pub fn request_scope_key(actor_id: &str, request_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(actor_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(request_id.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Whether `stem` has the shape of a [`request_scope_key`].
+pub fn is_scope_key(stem: &str) -> bool {
+    stem.len() == 64
+        && stem
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// Write `value` in canonical (sorted-key) JSON form.
 ///
 /// ponytail: recursion matches the payload's nesting depth, which serde_json
@@ -388,6 +409,46 @@ impl RequestCorrelationStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(ForgeError::io("read located case ledger", error)),
         }
+    }
+
+    /// File stems of every record in the store, for the one-shot migration.
+    pub fn record_stems(&self) -> Result<Vec<String>, ForgeError> {
+        let mut stems = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)
+            .map_err(|error| ForgeError::io("read request correlations", error))?
+        {
+            let path = entry
+                .map_err(|error| ForgeError::io("read request correlations", error))?
+                .path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    stems.push(stem.to_owned());
+                }
+            }
+        }
+        Ok(stems)
+    }
+
+    /// Move the record stored under `old_key` to `new_key` (migration only). `Ok(false)` when there is no
+    /// record under `old_key`. A record already at `new_key` is refused unless it is byte-identical in content
+    /// to the one being moved, which makes a crashed migration safe to run again.
+    pub fn rekey(&self, old_key: &str, new_key: &str) -> Result<bool, ForgeError> {
+        let Some(mut record) = self.get(old_key)? else {
+            return Ok(false);
+        };
+        record.request_id = new_key.to_owned();
+        if let Some(existing) = self.get(new_key)? {
+            if serde_json::to_value(&existing)? != serde_json::to_value(&record)? {
+                return Err(ForgeError::Internal(
+                    "request correlation re-key would overwrite a different record".into(),
+                ));
+            }
+        } else {
+            self.write_atomic(&record)?;
+        }
+        std::fs::remove_file(self.path_for(old_key))
+            .map_err(|error| ForgeError::io("remove re-keyed request correlation", error))?;
+        Ok(true)
     }
 
     /// Look up a correlation record; `Ok(None)` if the id is unknown.

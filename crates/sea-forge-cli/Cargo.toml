@@ -50,6 +50,10 @@ sha2.workspace = true
 hex.workspace = true
 tempfile.workspace = true
 
+[features]
+# Test-only fault hooks (receipt relay delivery loss). Never enabled by a release build.
+test-seams = []
+
 [[bin]]
 name = "sea-forge"
 path = "src/main.rs"
