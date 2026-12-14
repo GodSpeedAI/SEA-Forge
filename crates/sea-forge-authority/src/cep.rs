@@ -3324,6 +3324,12 @@ impl CepAuthorityService<'_> {
         if declared_by != Some(caller.actor_id.as_str()) {
             return Err(mismatch());
         }
+        // A server that stopped after the final packet committed but before `record_rollback` ran owes the
+        // circuit-breaker hold of a for-cause rollback. Completing it is idempotent (one hold per rollback
+        // operation) and appends nothing for any other settlement or once the hold exists.
+        if let Some(allowed) = allowed_operation(&entries, operation_id) {
+            self.record_rollback(&entries, operation_id, &allowed)?;
+        }
         self.receipt_of(
             operation_id,
             &SettlementOutcome {

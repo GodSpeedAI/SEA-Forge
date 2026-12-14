@@ -37,6 +37,11 @@ pub(crate) struct AdmissionClaim {
     /// the server committed for this request but crashed before recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// The cell's authority profile when the request was admitted. A receipt rebuilt after a crash must
+    /// carry the profile the settlement committed under, so recovery is withheld when the cell now runs a
+    /// different one (or the claim predates this field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_profile: Option<String>,
 }
 
 /// The `operation_id` string a raw request line names, if any.
@@ -177,7 +182,13 @@ pub(crate) fn migrate(
             .map_err(|e| ForgeError::io("archive legacy request admission ledger", e))?;
     }
     for stem in store.record_stems()? {
-        if !is_scope_key(&stem) {
+        // A retained record is attributable only through its own claim: a legacy request id can itself
+        // look like a scope key (64 hex digits), so the filename shape proves nothing.
+        let claimed = is_scope_key(&stem)
+            && read_claim(root, format!("request-admission-actor-{stem}"))
+                .map_err(|_| unattributable(&format!("requests/{stem}.json")))?
+                .is_some();
+        if !claimed {
             return Err(unattributable(&format!("requests/{stem}.json")));
         }
     }
@@ -373,6 +384,7 @@ mod tests {
                 gateway_actor_id: None,
             },
             operation_id: None,
+            authority_profile: None,
         }
     }
 
@@ -563,6 +575,17 @@ mod tests {
         let store = RequestCorrelationStore::open(root.path()).unwrap();
         store
             .record_pending("orphan-record", "case.submit", Some("h"))
+            .unwrap();
+        assert!(migrate(root.path(), &store).is_err());
+    }
+
+    #[test]
+    fn migration_refuses_an_unclaimed_record_whose_request_id_looks_like_a_scope_key() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        // A legacy request id of 64 lowercase hex digits has the shape of a scope key but no claim.
+        store
+            .record_pending(&"a".repeat(64), "case.submit", Some("h"))
             .unwrap();
         assert!(migrate(root.path(), &store).is_err());
     }

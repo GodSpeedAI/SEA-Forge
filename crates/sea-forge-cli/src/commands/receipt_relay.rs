@@ -3,7 +3,12 @@ use sea_forge_core::errors::ForgeError;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
-pub fn run(socket: &Path, server_uid: u32, recover: Option<&str>) -> Result<(), ForgeError> {
+pub fn run(
+    socket: &Path,
+    server_uid: u32,
+    recover: Option<&str>,
+    operation: Option<&str>,
+) -> Result<(), ForgeError> {
     use std::io::{BufRead, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -42,7 +47,10 @@ pub fn run(socket: &Path, server_uid: u32, recover: Option<&str>) -> Result<(), 
         Some(request_id) => {
             validate_recover_request(object, request_id)?;
             Mode::Recover {
-                operation_id: operation_of_request_id(request_id)?,
+                operation_id: match operation {
+                    Some(operation) => bound_operation(operation)?,
+                    None => operation_of_request_id(request_id)?,
+                },
                 request_id: request_id.to_owned(),
             }
         }
@@ -169,6 +177,20 @@ fn validate_recover_request(
     Ok(())
 }
 
+/// An explicitly bound operation id: non-empty printable text, never taken from the reply.
+#[cfg(target_os = "linux")]
+fn bound_operation(operation: &str) -> Result<String, ForgeError> {
+    if operation.is_empty()
+        || operation.len() > 256
+        || operation
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(ForgeError::Input("invalid receipt recovery request".into()));
+    }
+    Ok(operation.to_owned())
+}
+
 /// Request ids are `settle:<operation id>:<uuid>`; the operation id the receipt must correlate to is the middle.
 #[cfg(target_os = "linux")]
 fn operation_of_request_id(request_id: &str) -> Result<String, ForgeError> {
@@ -274,7 +296,12 @@ fn exchange_over(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn run(_socket: &Path, _server_uid: u32, _recover: Option<&str>) -> Result<(), ForgeError> {
+pub fn run(
+    _socket: &Path,
+    _server_uid: u32,
+    _recover: Option<&str>,
+    _operation: Option<&str>,
+) -> Result<(), ForgeError> {
     Err(ForgeError::Input(
         "receipt relay requires Linux peer credentials".into(),
     ))
@@ -714,6 +741,15 @@ mod tests {
         server.join().unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(parsed, first_call);
+    }
+
+    #[test]
+    fn an_explicitly_bound_operation_serves_request_ids_of_any_shape() {
+        assert_eq!(super::bound_operation("op-7").unwrap(), "op-7");
+        for bad in ["", "has space", "ctl\u{7}char"] {
+            assert!(super::bound_operation(bad).is_err(), "{bad:?}");
+        }
+        assert!(super::operation_of_request_id("req").is_err());
     }
 
     #[test]

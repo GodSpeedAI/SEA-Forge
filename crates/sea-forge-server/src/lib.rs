@@ -2577,6 +2577,7 @@ async fn request_status(
                         let config = state.config();
                         let root = state.root.clone();
                         let operation_id = operation_id.clone();
+                        let admitted_profile = claim.authority_profile.clone();
                         let caller = sea_forge_core::types::Actor {
                             actor_id: actor.actor_id().to_owned(),
                             role: actor.role().clone(),
@@ -2587,6 +2588,7 @@ async fn request_status(
                                 &root,
                                 &operation_id,
                                 &caller,
+                                admitted_profile.as_deref(),
                             )
                         })
                         .await
@@ -2673,6 +2675,7 @@ async fn dispatch_admitted(
                     payload_hash: hash.clone(),
                     owner,
                     operation_id: request_admission_claim::operation_id_of(&raw_line),
+                    authority_profile: Some(cep_authority::profile_tag(&state.config()).to_owned()),
                 };
                 let root = state.root.clone();
                 let recorded = tokio::task::spawn_blocking(move || {

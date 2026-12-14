@@ -782,7 +782,13 @@ pub fn recovered_receipt_after_crash(
     root: &Path,
     operation_id: &str,
     caller: &Actor,
+    admitted_profile: Option<&str>,
 ) -> Option<Value> {
+    // The receipt carries the cell's profile tag. It is rebuilt from the current configuration, so it is
+    // only faithful when the cell still runs the profile the request was admitted under.
+    if admitted_profile != Some(profile_tag(config)) {
+        return None;
+    }
     let out = with_service(config, root, |service| {
         if service
             .require_settlement_authority(operation_id, caller)

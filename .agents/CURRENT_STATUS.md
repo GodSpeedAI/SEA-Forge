@@ -1,23 +1,30 @@
 # Current status
 
-**Status revision:** 552
+**Status revision:** 553
 
-**Stage:** #117 #253: Go live tests read the actor-scoped correlation record
+**Stage:** #117 #253: CodeRabbit round on recovery, migration and relay
 
-**Summary:** Hosted go live tests failed because they read requests/<request_id>.json; the kernel now stores requests/<sha256(actor 0x00 request_id)>.json. The livetest harness and the sfwp adapter live tests compute that file name for the live cells' admitting actor (operator_local).
+**Summary:** Crash recovery completes a pending rollback hold, uses only the authority profile recorded in the admission claim (withheld on a mismatch), and the migration attributes every retained correlation record through its own claim, including hex-shaped legacy ids. The relay accepts --operation for request ids that are not settle:<op>:<uuid>. The Go live harness reads the admitting actor's namespace.
 
 **Verified:**
 
-- go vet of internal/livetest and internal/adapters/sfwp; remote cargo job 20261214 (352 passed) for the Rust changes; hosted go tests re-run pending
+- Remote jobs: sea-forge-authority cep_m0_ordinary_case and request_status_audit, sea-forge-server --lib, conformance_cep_authority, conformance_sfwp, signing_surface, sea-forge-cli receipt_relay with test-seams: 354 passed, 0 failed
+- go vet of livetest, adapters/sfwp and server
 
 **Limits:**
 
-- Go live tests need the hosted stack; verified by CI only
+- Postgres-gated tests not run (hosted CI)
+- Go live tests verified by hosted CI only
+- Joined relay-binary plus real-server qualification not run; the relay refuses a same-uid server by design
+- The A/A run has not started and needs the lead's go-ahead
+- Recovery withholds a receipt when the cell now runs a different authority profile than at admission, or the claim predates the profile field
 
-**Next:** Hosted CI green, CodeRabbit.
+**Next:** Hosted CI green, resolve CodeRabbit threads, wait for owner merge go.
 
 **Evidence:**
 
+- crates/sea-forge-authority/src/cep.rs
+- crates/sea-forge-server/src/request_admission_claim.rs
+- crates/sea-forge-server/src/cep_authority.rs
+- crates/sea-forge-cli/src/commands/receipt_relay.rs
 - apps/godspeed-casework-go/internal/livetest/harness.go
-- apps/godspeed-casework-go/internal/adapters/sfwp/live_test.go
-- apps/godspeed-casework-go/internal/adapters/sfwp/live_recovery_test.go
