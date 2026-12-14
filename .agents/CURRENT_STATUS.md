@@ -1,25 +1,27 @@
 # Current status
 
-**Status revision:** 547
+**Status revision:** 548
 
-**Stage:** #117 hardening review fixes on #253: owner-scoped audit grant, append-free receipt retrieval
+**Stage:** #117 hardening fixes on #253: post-commit-crash receipt recovery
 
-**Summary:** The request_status_audit grant resource is now <owner actor id>:<request id>, so a grant for one actor's request does not reach another actor's request with the same id. Receipt retrieval re-checks settlement authority without recording an ALLOW, so status polling appends no authority_decision. The admission claim records the operation id the request named, as the key for locating a settlement committed before a crash. Crash-recovery of an unstored receipt is not yet implemented (waits on the settlement_receipt attestation function from #252).
+**Summary:** Status for the admitting actor of a settle_receipt whose server died after the settlement committed and before the outcome was stored now rebuilds the receipt from the ledger: CepAuthorityService::recover_settlement_receipt requires exactly one final settlement for the claim's operation and that the settlement-declaration ALLOW committed just before it names the caller; otherwise it fails closed (withheld). Another actor's request for the same operation is refused. It appends nothing.
 
 **Verified:**
 
-- Remote job (this commit): sea-forge-authority request_status_audit plus sea-forge-server conformance_sfwp and conformance_cep_authority, 68 passed, 0 failed
+- Remote job (this commit): sea-forge-authority cep_m0_ordinary_case and request_status_audit, sea-forge-server conformance_cep_authority and conformance_sfwp; 79 passed, 0 failed
 
 **Limits:**
 
-- Post-commit-crash recovery of a stored receipt not yet implemented
+- Recovery proof still targets the settlement entry; it moves to the settlement_receipt attestation when #252 lands it
+- The settler is identified from the preceding settlement_declaration ALLOW decision, so a concurrent same-operation race by another actor fails closed rather than recovering
 - Postgres-gated tests not run (hosted CI)
 
-**Next:** Implement crash recovery once the #252 attestation function is named; rebase onto main after #252 merges.
+**Next:** Switch to the #252 attestation function, rebase onto main after #252 merges, retarget #253 to main.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/request_admission_claim.rs
-- crates/sea-forge-authority/src/lib.rs
-- crates/sea-forge-authority/tests/request_status_audit.rs
-- crates/sea-forge-server/tests/conformance_sfwp.rs
+- crates/sea-forge-authority/src/cep.rs
+- crates/sea-forge-server/src/cep_authority.rs
+- crates/sea-forge-server/src/lib.rs
+- crates/sea-forge-authority/tests/cep_m0_ordinary_case.rs
+- crates/sea-forge-server/tests/conformance_cep_authority.rs

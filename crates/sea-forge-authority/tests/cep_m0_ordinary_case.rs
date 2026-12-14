@@ -474,3 +474,70 @@ fn the_attestation_is_created_after_a_simulated_crash_without_new_decisions() {
         Err(CepAuthorityError::Receipt(ReceiptRefusal::Replay))
     ));
 }
+
+/// #117 D6 (crash after the settlement commit, before the response is stored): the admitting caller gets the
+/// same receipt back from the ledger alone, and nothing is appended.
+#[test]
+fn the_settling_caller_recovers_the_committed_receipt_without_appending() {
+    let c = cell();
+    let p = packet(
+        &c.world,
+        "op-crash",
+        "env-evidence_packet-crash",
+        vec![item("ev-1", "supports", "high")],
+    );
+    case(&c, "op-crash", &p);
+    let first = receipt(&c, "op-crash").unwrap();
+    let entries = || {
+        sea_forge_ledger::LedgerStream::open(
+            c.root.path(),
+            sea_forge_authority::cep::LEDGER_ID,
+            "test",
+        )
+        .unwrap()
+        .read_entries()
+        .unwrap()
+        .len()
+    };
+    let before = entries();
+    let recovered = with(&c, &full_policy(), criteria(), |s| {
+        s.recover_settlement_receipt("op-crash", &svc()).unwrap()
+    });
+    assert_eq!(recovered.ledger_entry, first.ledger_entry);
+    assert_eq!(recovered.payload_hash, first.payload_hash);
+    assert_eq!(recovered.envelope_id, first.envelope_id);
+    assert_eq!(recovered.status, first.status);
+    assert_eq!(entries(), before);
+}
+
+/// The race: another actor's request names an operation the first actor settled. It is refused, as is an
+/// operation with no final settlement.
+#[test]
+fn another_actors_request_for_the_same_operation_is_refused_recovery() {
+    let c = cell();
+    let p = packet(
+        &c.world,
+        "op-race",
+        "env-evidence_packet-race",
+        vec![item("ev-1", "supports", "high")],
+    );
+    case(&c, "op-race", &p);
+    receipt(&c, "op-race").unwrap();
+    let other = Actor {
+        actor_id: "someone-else".into(),
+        role: ActorRole::Service,
+    };
+    with(&c, &full_policy(), criteria(), |s| {
+        for refused in [
+            s.recover_settlement_receipt("op-race", &other),
+            s.recover_settlement_receipt("op-never-settled", &svc()),
+        ] {
+            assert!(matches!(
+                refused,
+                Err(CepAuthorityError::Receipt(
+                    sea_forge_authority::cep::ReceiptRefusal::ReferenceMismatch
+                ))
+            ));
+        }
+    });
+}

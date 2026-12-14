@@ -805,6 +805,42 @@ fn receipt_from_projection(stored: &Value) -> Option<sea_forge_authority::cep::S
     })
 }
 
+/// The receipt of the admitting caller's committed settlement when the server died before storing the
+/// outcome (#117 D6, owner ruling 5). `None` unless settlement authority still holds and the ledger shows
+/// exactly one final settlement for the operation that this caller's own settlement gate preceded.
+pub fn recovered_receipt_after_crash(
+    config: &ServerConfig,
+    root: &Path,
+    operation_id: &str,
+    caller: &Actor,
+) -> Option<Value> {
+    let out = with_service(config, root, |service| {
+        if service
+            .require_settlement_authority(operation_id, caller)
+            .is_err()
+        {
+            return receipt_refusal(
+                "cep_evidence_refused",
+                "the settlement receipt request was refused",
+                false,
+            );
+        }
+        match service.recover_settlement_receipt(operation_id, caller) {
+            Ok(receipt) => {
+                let mut response =
+                    json!({"ok": true, "receipt": receipt_json_for(config, &receipt)});
+                attach_settlement_proof(&mut response, config, service, &receipt);
+                response
+            }
+            Err(e) => {
+                let (class, message) = receipt_error(&e);
+                receipt_refusal(class, message, false)
+            }
+        }
+    });
+    out.get("error").is_none().then_some(out)
+}
+
 /// Retrieval, not execution (#117 D6): the stored receipt projection of a committed settlement with a FRESH
 /// proof over the same committed ledger entry. Nothing is settled and no settlement row is written; like a
 /// decision proof, the checkpoint may append a checkpoint record. The proof is issued only if the entry binds

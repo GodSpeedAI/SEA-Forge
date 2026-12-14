@@ -2566,8 +2566,42 @@ async fn request_status(
                 view["outcome"] = proven;
             }
             None => {
-                view["outcome"] = serde_json::Value::Null;
-                view["outcome_withheld"] = serde_json::json!(true);
+                // The server may have died after the settlement committed and before the outcome was
+                // stored (#117 D6): find the committed settlement through the claim's operation, for the
+                // admitting actor only, and fail closed (withheld) if it is not exactly that.
+                let unstored = record.outcome.as_ref().is_none_or(|o| {
+                    o.get("error_class").and_then(|c| c.as_str()) == Some("request_interrupted")
+                });
+                let recovered = match (&claim.operation_id, unstored) {
+                    (Some(operation_id), true) => {
+                        let config = state.config();
+                        let root = state.root.clone();
+                        let operation_id = operation_id.clone();
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_owned(),
+                            role: actor.role().clone(),
+                        };
+                        tokio::task::spawn_blocking(move || {
+                            cep_authority::recovered_receipt_after_crash(
+                                &config,
+                                &root,
+                                &operation_id,
+                                &caller,
+                            )
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                    _ => None,
+                };
+                match recovered {
+                    Some(envelope) => view["outcome"] = envelope,
+                    None => {
+                        view["outcome"] = serde_json::Value::Null;
+                        view["outcome_withheld"] = serde_json::json!(true);
+                    }
+                }
             }
         }
         return view;
