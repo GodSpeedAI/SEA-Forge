@@ -34,7 +34,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Installer shell tests
@@ -54,7 +54,7 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$scratch" sh scripts/install/install.sh
           env -i PATH=/usr/bin:/bin HOME="$scratch" sh scripts/install/install.sh --uninstall
           test -z "$(find "$scratch" -mindepth 1 ! -path "$scratch/.local" ! -path "$scratch/.local/bin" ! -path "$scratch/.local/share" -print)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: clean-host-${{ matrix.arch }}
