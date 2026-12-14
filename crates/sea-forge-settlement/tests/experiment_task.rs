@@ -8,8 +8,9 @@ use sea_forge_settlement::comparison::{
 };
 use sea_forge_settlement::experiment_rules::{Rule, RuleDecision};
 use sea_forge_settlement::experiment_task::{
-    decide, paired_inputs, run_arm, ArmLedger, Ceilings, ContractTexts, ExperimentKind,
-    LegacyContract, LegacyTask, RunExecutor, RunObservation, RunStatus, StopBasis, ARM_STOP_KIND,
+    decide, derive_run_id, paired_inputs, run_arm, validate_control, verify_evidence, ArmLedger,
+    ArmStop, Ceilings, ContractTexts, ControlKind, ExperimentKind, LegacyContract, LegacyTask,
+    RunExecutor, RunObservation, RunStatus, StopBasis, ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
 };
 use sha2::{Digest, Sha256};
 
@@ -209,6 +210,10 @@ fn obs(
         overshoot_tokens: None,
         seconds_millis: 1,
         status,
+        run_id: None,
+        oracle_exit: None,
+        oracle_log_sha256: None,
+        workspace_head: None,
     }
 }
 
@@ -269,7 +274,6 @@ fn unknown_usage_a_cap_hit_and_an_overspent_run_each_stop_the_experiment() {
         (None, RunStatus::Ok, StopBasis::UsageUnknown),
         (Some(100), RunStatus::TimeCeiling, StopBasis::TimeCeiling),
         (Some(150), RunStatus::Ok, StopBasis::TokenCeiling),
-        (None, RunStatus::AgentFailed, StopBasis::AgentFailed),
     ] {
         let mut ledger = ArmLedger::new(small());
         ledger.admit("A").unwrap();
@@ -595,4 +599,431 @@ fn the_real_cognate_toolprune_1a_contract_maps_when_present() {
         .unwrap()
         .validate()
         .unwrap();
+}
+
+// ---- #166 measurement validity: termination conditions, controls, evidence ----
+
+fn run_with(
+    dir: &std::path::Path,
+    ledger: &mut ArmLedger,
+    exec: &mut dyn RunExecutor,
+    repeats: u32,
+) -> sea_forge_settlement::experiment_task::ArmRunSummary {
+    let contract = contract();
+    let comparison = contract.comparison_identity(ExperimentKind::Aa);
+    run_arm(
+        dir,
+        "runner",
+        &comparison,
+        "A",
+        &contract.tasks,
+        repeats,
+        None,
+        ledger,
+        exec,
+    )
+    .unwrap()
+}
+
+/// Returns a scripted status per call, with controls and a record of preserved stops.
+struct Scripted {
+    statuses: Vec<RunStatus>,
+    calls: usize,
+    tokens: u64,
+    controls: Option<(RunObservation, RunObservation)>,
+    control_calls: usize,
+    preserved: Vec<ArmStop>,
+}
+
+impl Scripted {
+    fn new(statuses: Vec<RunStatus>) -> Self {
+        Self {
+            statuses,
+            calls: 0,
+            tokens: 10,
+            controls: None,
+            control_calls: 0,
+            preserved: Vec::new(),
+        }
+    }
+}
+
+impl RunExecutor for Scripted {
+    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32) -> RunObservation {
+        let status = self.statuses[self.calls.min(self.statuses.len() - 1)];
+        self.calls += 1;
+        obs(
+            arm,
+            &task.task_id,
+            repeat,
+            status == RunStatus::Ok,
+            Some(self.tokens),
+            status,
+        )
+    }
+    fn control(&mut self, _task: &LegacyTask, kind: ControlKind) -> Option<RunObservation> {
+        self.control_calls += 1;
+        self.controls.as_ref().map(|(pass, fail)| match kind {
+            ControlKind::Pass => pass.clone(),
+            ControlKind::Fail => fail.clone(),
+        })
+    }
+    fn preserve_stop(&mut self, stop: &ArmStop) {
+        self.preserved.push(stop.clone());
+    }
+}
+
+fn control_obs(passed: bool, exit: Option<i32>, status: RunStatus) -> RunObservation {
+    RunObservation {
+        run_id: Some("control-x".into()),
+        oracle_exit: exit,
+        oracle_log_sha256: Some("ab".repeat(32)),
+        ..obs("control", "T001", 1, passed, Some(0), status)
+    }
+}
+
+fn good_controls() -> (RunObservation, RunObservation) {
+    (
+        control_obs(true, Some(0), RunStatus::Ok),
+        control_obs(false, Some(1), RunStatus::Ok),
+    )
+}
+
+#[test]
+fn consecutive_infrastructure_failures_beyond_the_limit_stop_the_experiment() {
+    assert_eq!(INFRASTRUCTURE_FAILURE_LIMIT, 3);
+    for failure in [
+        RunStatus::AgentFailed,
+        RunStatus::OracleError,
+        RunStatus::WorkspaceFailed,
+    ] {
+        let dir = tmp();
+        let mut ledger = ArmLedger::new(contract().ceilings(ExperimentKind::Aa));
+        let mut exec = Scripted::new(vec![failure]);
+        let summary = run_with(dir.path(), &mut ledger, &mut exec, 3);
+        assert_eq!(
+            exec.calls, 4,
+            "{failure:?}: the fourth consecutive failure stops it"
+        );
+        let stop = summary.stop.unwrap();
+        assert_eq!(stop.basis, StopBasis::InfrastructureFailure);
+        assert_eq!(exec.preserved, vec![stop]);
+        // Every observation, including the failed ones, is kept in the ledger.
+        assert_eq!(ledger.observations().len(), 4);
+    }
+}
+
+#[test]
+fn a_run_that_completes_resets_the_infrastructure_failure_count() {
+    let dir = tmp();
+    let mut ledger = ArmLedger::new(contract().ceilings(ExperimentKind::Aa));
+    let f = RunStatus::OracleError;
+    let mut exec = Scripted::new(vec![f, f, f, RunStatus::Ok, f, f, f, RunStatus::Ok]);
+    let summary = run_with(dir.path(), &mut ledger, &mut exec, 1);
+    // Three failures, a good run, three failures, a good run: never more than three in a row.
+    assert_eq!(exec.calls, ledger.observations().len());
+    assert!(exec.calls >= 8);
+    assert!(
+        summary.stop.is_none() || summary.stop.unwrap().basis != StopBasis::InfrastructureFailure
+    );
+}
+
+#[test]
+fn the_infrastructure_failure_count_survives_a_restart() {
+    let dir = tmp();
+    let mut ledger = ArmLedger::new(contract().ceilings(ExperimentKind::Aa));
+    let mut exec = Scripted::new(vec![RunStatus::OracleError]);
+    let comparison = contract().comparison_identity(ExperimentKind::Aa);
+    let contract = contract();
+    run_arm(
+        dir.path(),
+        "runner",
+        &comparison,
+        "A",
+        &contract.tasks,
+        3,
+        Some(3),
+        &mut ledger,
+        &mut exec,
+    )
+    .unwrap();
+    assert!(
+        ledger.stop().is_none(),
+        "three in a row is within the limit"
+    );
+    let mut resumed = ArmLedger::resume(
+        dir.path(),
+        &comparison,
+        contract.ceilings(ExperimentKind::Aa),
+    )
+    .unwrap();
+    let mut exec = Scripted::new(vec![RunStatus::OracleError]);
+    let summary = run_with(dir.path(), &mut resumed, &mut exec, 3);
+    assert_eq!(exec.calls, 1);
+    assert_eq!(
+        summary.stop.unwrap().basis,
+        StopBasis::InfrastructureFailure
+    );
+}
+
+#[test]
+fn an_invalid_control_stops_before_any_billed_run_and_keeps_the_evidence() {
+    let wrong: Vec<(&str, (RunObservation, RunObservation))> = vec![
+        (
+            "known-pass control recorded a fail",
+            (
+                control_obs(false, Some(1), RunStatus::Ok),
+                good_controls().1,
+            ),
+        ),
+        (
+            "known-fail control recorded a pass",
+            (good_controls().0, control_obs(true, Some(0), RunStatus::Ok)),
+        ),
+        (
+            "control with no oracle verdict",
+            (
+                good_controls().0,
+                control_obs(false, None, RunStatus::OracleError),
+            ),
+        ),
+    ];
+    for (why, controls) in wrong {
+        let dir = tmp();
+        let mut ledger = ArmLedger::new(contract().ceilings(ExperimentKind::Aa));
+        let mut exec = Scripted::new(vec![RunStatus::Ok]);
+        exec.controls = Some(controls);
+        let summary = run_with(dir.path(), &mut ledger, &mut exec, 3);
+        assert_eq!(exec.calls, 0, "{why}: nothing billed runs");
+        let stop = summary.stop.unwrap();
+        assert_eq!(stop.basis, StopBasis::InvalidMeasurement, "{why}");
+        assert_eq!(exec.preserved.len(), 1, "{why}");
+        // Sticky across a restart.
+        let comparison = contract().comparison_identity(ExperimentKind::Aa);
+        let resumed = ArmLedger::resume(
+            dir.path(),
+            &comparison,
+            contract().ceilings(ExperimentKind::Aa),
+        )
+        .unwrap();
+        assert_eq!(resumed.stop().unwrap().basis, StopBasis::InvalidMeasurement);
+    }
+}
+
+#[test]
+fn valid_controls_are_checked_once_per_call_and_the_runs_proceed() {
+    let dir = tmp();
+    let mut ledger = ArmLedger::new(contract().ceilings(ExperimentKind::Aa));
+    let mut exec = Scripted::new(vec![RunStatus::Ok]);
+    exec.controls = Some(good_controls());
+    let summary = run_with(dir.path(), &mut ledger, &mut exec, 2);
+    assert_eq!(exec.control_calls, 2, "pass and fail, once");
+    assert!(exec.calls > 0);
+    assert!(summary.stop.is_none() || summary.stop.unwrap().basis != StopBasis::InvalidMeasurement);
+}
+
+#[test]
+fn validate_control_demands_the_right_verdict_and_the_evidence_fields() {
+    let (pass, fail) = good_controls();
+    assert!(validate_control(ControlKind::Pass, &pass).is_ok());
+    assert!(validate_control(ControlKind::Fail, &fail).is_ok());
+    assert!(validate_control(ControlKind::Pass, &fail).is_err());
+    assert!(validate_control(ControlKind::Fail, &pass).is_err());
+    // A pass flag without exit 0 is not a pass; a fail with no exit code is not a recorded fail.
+    assert!(validate_control(
+        ControlKind::Pass,
+        &control_obs(true, Some(1), RunStatus::Ok)
+    )
+    .is_err());
+    assert!(validate_control(ControlKind::Fail, &control_obs(false, None, RunStatus::Ok)).is_err());
+    let mut unattributed = pass;
+    unattributed.run_id = None;
+    assert!(validate_control(ControlKind::Pass, &unattributed).is_err());
+}
+
+#[test]
+fn the_experiment_ceiling_stops_before_a_run_likely_to_cross_it_using_the_max_observed_run() {
+    let ceilings = Ceilings {
+        per_run_tokens: 400,
+        per_run_seconds: 10,
+        arm_tokens: 10_000,
+        experiment_tokens: 1000,
+    };
+    let mut ledger = ArmLedger::new(ceilings);
+    // The first run is admitted against the cap (0 + 400 <= 1000).
+    ledger.admit("A").unwrap();
+    for repeat in 1..=4 {
+        assert!(ledger
+            .record(obs("A", "T001", repeat, true, Some(100), RunStatus::Ok))
+            .is_none());
+    }
+    // 400 spent, biggest run 100: 400 + 100 <= 1000 although 400 + the 400 cap would also fit; push on.
+    for repeat in 5..=9 {
+        ledger.admit("A").unwrap();
+        ledger.record(obs("A", "T001", repeat, true, Some(100), RunStatus::Ok));
+    }
+    // 900 spent: 900 + 100 <= 1000 admits, though 900 + the 400 cap would not.
+    ledger.admit("A").unwrap();
+    ledger.record(obs("A", "T001", 10, true, Some(150), RunStatus::Ok));
+    // 1050 spent already past; 1050 + 150 > 1000 stops.
+    let stop = ledger.admit("A").unwrap_err();
+    assert_eq!(stop.basis, StopBasis::ExperimentTokenCeiling);
+    assert!(stop.detail.contains("estimated run 150"), "{}", stop.detail);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_run(
+    dir: &std::path::Path,
+    arm: &str,
+    task: &str,
+    repeat: u32,
+    exit: Option<i32>,
+    status: &str,
+    recorded_pass: bool,
+    control: Option<&str>,
+) -> String {
+    let (arm_commit, task_commit) = ("a".repeat(40), "b".repeat(40));
+    let run_id = derive_run_id(arm, task, repeat, &arm_commit, &task_commit);
+    let run_dir = dir.join(&run_id);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let log = format!(
+        "oracle output\nORACLE_EXIT={}\n",
+        exit.map_or("none".to_string(), |c| c.to_string())
+    );
+    std::fs::write(run_dir.join("oracle.log"), &log).unwrap();
+    let record = serde_json::json!({
+        "schema": 1, "run_id": run_id, "arm": arm, "task": task, "repeat": repeat,
+        "arm_commit": arm_commit, "task_commit": task_commit, "control": control,
+        "pass": recorded_pass, "tokens": 10, "overshoot_tokens": 0, "seconds": 1.0,
+        "status": status, "oracle_exit": exit, "oracle_log": format!("{run_id}/oracle.log"),
+        "oracle_log_sha256": sha(&log), "workspace_head": "c".repeat(40),
+    });
+    std::fs::write(
+        run_dir.join("run.json"),
+        serde_json::to_vec_pretty(&record).unwrap(),
+    )
+    .unwrap();
+    run_id
+}
+
+#[test]
+fn verify_evidence_rederives_pass_fail_and_attribution_from_the_stored_logs() {
+    let dir = tmp();
+    write_run(dir.path(), "A", "T003", 1, Some(0), "ok", true, None);
+    write_run(dir.path(), "B", "T003", 1, Some(1), "ok", false, None);
+    write_run(
+        dir.path(),
+        "control-pass",
+        "T003",
+        1,
+        Some(0),
+        "ok",
+        true,
+        Some("pass"),
+    );
+    write_run(
+        dir.path(),
+        "control-fail",
+        "T003",
+        1,
+        Some(1),
+        "ok",
+        false,
+        Some("fail"),
+    );
+    let runs = verify_evidence(dir.path(), None).unwrap();
+    assert_eq!(runs.len(), 4);
+    let a = runs.iter().find(|r| r.arm == "A").unwrap();
+    assert_eq!((a.task.as_str(), a.repeat, a.passed), ("T003", 1, true));
+}
+
+#[test]
+fn verify_evidence_fails_on_every_kind_of_tampering() {
+    // A recorded pass whose stored log says the oracle exited 1.
+    let dir = tmp();
+    write_run(dir.path(), "A", "T003", 1, Some(1), "ok", true, None);
+    assert!(verify_evidence(dir.path(), None).unwrap_err()[0].contains("recorded pass=true"));
+
+    // A log edited after recording no longer hashes to its digest.
+    let dir = tmp();
+    let id = write_run(dir.path(), "A", "T003", 1, Some(1), "ok", false, None);
+    std::fs::write(
+        dir.path().join(&id).join("oracle.log"),
+        "oracle output\nORACLE_EXIT=0\n",
+    )
+    .unwrap();
+    let problems = verify_evidence(dir.path(), None).unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("does not hash")),
+        "{problems:?}"
+    );
+
+    // A run record re-attributed to another repeat no longer matches its derived id.
+    let dir = tmp();
+    let id = write_run(dir.path(), "A", "T003", 1, Some(0), "ok", true, None);
+    let path = dir.path().join(&id).join("run.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"repeat\": 1", "\"repeat\": 2");
+    std::fs::write(&path, text).unwrap();
+    let problems = verify_evidence(dir.path(), None).unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("not derived")),
+        "{problems:?}"
+    );
+
+    // A control that recorded the wrong verdict.
+    let dir = tmp();
+    write_run(
+        dir.path(),
+        "control-pass",
+        "T003",
+        1,
+        Some(1),
+        "ok",
+        false,
+        Some("pass"),
+    );
+    assert!(verify_evidence(dir.path(), None).unwrap_err()[0].contains("known-pass control"));
+
+    // An oracle with no verdict cannot be a pass or a fail.
+    let dir = tmp();
+    write_run(dir.path(), "A", "T003", 1, None, "ok", false, None);
+    let ok = verify_evidence(dir.path(), None).unwrap();
+    assert!(!ok[0].passed);
+    let dir = tmp();
+    write_run(dir.path(), "A", "T003", 1, None, "ok", true, None);
+    assert!(verify_evidence(dir.path(), None).is_err());
+
+    // A missing directory is an error, not an empty success.
+    assert!(verify_evidence(&dir.path().join("absent"), None).is_err());
+}
+
+#[test]
+fn verify_evidence_matches_the_ledger_to_the_stored_runs() {
+    let dir = tmp();
+    let id = write_run(dir.path(), "A", "T003", 1, Some(0), "ok", true, None);
+    let log_sha = sha("oracle output\nORACLE_EXIT=0\n");
+    let matching = RunObservation {
+        run_id: Some(id.clone()),
+        oracle_exit: Some(0),
+        oracle_log_sha256: Some(log_sha),
+        ..obs("A", "T003", 1, true, Some(10), RunStatus::Ok)
+    };
+    assert!(verify_evidence(dir.path(), Some(std::slice::from_ref(&matching))).is_ok());
+    let wrong_verdict = RunObservation {
+        passed: false,
+        ..matching.clone()
+    };
+    assert!(verify_evidence(dir.path(), Some(&[wrong_verdict])).is_err());
+    let wrong_repeat = RunObservation {
+        repeat: 2,
+        ..matching.clone()
+    };
+    assert!(verify_evidence(dir.path(), Some(&[wrong_repeat])).is_err());
+    let unattributed = RunObservation {
+        run_id: None,
+        ..matching
+    };
+    assert!(verify_evidence(dir.path(), Some(&[unattributed])).is_err());
 }

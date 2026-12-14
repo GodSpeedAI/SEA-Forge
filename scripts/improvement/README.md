@@ -63,3 +63,16 @@ Evidence goes to `<repo>/.agents/evidence/improvement/<contract-id>/`: `observat
 
 Tests: `python3 -m unittest scripts/tests/test_improvement_rules.py scripts/tests/test_improvement_runner.py`
 (from `scripts/`: `python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py`).
+
+## Converged path: attribution, controls and stops (#166)
+
+`arm_run_once.py` stores every run under `<evidence>/<run_id>/` as `run.json` (run id, arm, task,
+repeat, arm and task commits, oracle exit, workspace head, oracle log sha256, tokens, status, pass) and
+`oracle.log` (the oracle's output ending in `ORACLE_EXIT=<n|none>`). `sea-forge experiment
+verify-evidence <dir> [--contract C --kind K]` re-hashes each log, re-reads its exit code, re-derives
+pass/fail and the run id, and with a contract also matches the settlement ledger; any mismatch exits 4.
+`--control pass|fail` runs the oracle with no model at the solution commit (must record a pass) or at the
+parent with the commit's tests applied (must record a fail). `run-arm` runs both before its first run
+(`--controls-only` runs just them). Stops, all recorded and with evidence kept: more than 3 consecutive
+infrastructure failures (`agent_failed`, `oracle_error`, `workspace_failed`), an invalid control, and an
+experiment token ceiling that the next run would cross (estimated at the largest per-run spend so far).

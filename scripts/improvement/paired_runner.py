@@ -220,16 +220,24 @@ def apply_commit_files(repo, wt, commit, files):
             os.remove(target)
 
 
-def run_tests(test_cmd, package, cwd, timeout, test_files=()):
+def run_tests_exit(test_cmd, package, cwd, timeout, test_files=()):
+    """The oracle's exit code (None when it produced no verdict: timeout or could not start) and log."""
     cmd = shlex.split(test_cmd.replace("{package}", package))
     try:
         # The test files go to the command too: a task whose commit also touches non-test files
         # resolves {package} to the repository root, which would run the whole suite.
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout,
                            env={**os.environ, "IMPROVEMENT_TEST_FILES": ";".join(test_files)})
-        return p.returncode == 0, p.stdout + p.stderr
+        return p.returncode, p.stdout + p.stderr
     except subprocess.TimeoutExpired as e:
-        return False, (e.stdout or b"") + b"\ntimeout"
+        return None, (e.stdout or b"") + b"\ntimeout"
+    except OSError as e:
+        return None, f"oracle could not start: {e}".encode()
+
+
+def run_tests(test_cmd, package, cwd, timeout, test_files=()):
+    code, log = run_tests_exit(test_cmd, package, cwd, timeout, test_files)
+    return code == 0, log
 
 
 # ---- build-tasks ------------------------------------------------------------------------------
@@ -355,8 +363,11 @@ def run_agent(cmd, wt, env, instruction, timeout):
     return timed_out
 
 
-def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
-    """Fresh worktree at the task's parent with the arm's configuration; agent; then the oracle."""
+def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=None):
+    """Fresh worktree at the task's parent with the arm's configuration; agent; then the oracle.
+
+    `record`, when given, is called with the oracle's exit code, log and the workspace head so the
+    caller can store them (the converged-path bridge does); the legacy runner passes nothing."""
     tests = [t for t in task["test_files"].split(";") if t]
     with Worktree(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
         for p in a.config_paths:
@@ -395,8 +406,12 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction):
         passed, digest = False, None
         if status == "ok":
             apply_commit_files(repo, wt, task["commit"], tests)
-            passed, log = run_tests(a.test_cmd, task["package"], wt, a.max_seconds, tests)
+            code, log = run_tests_exit(a.test_cmd, task["package"], wt, a.max_seconds, tests)
+            passed = code == 0
             digest = sha256_bytes(log)
+            if record is not None:
+                head = git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
+                digest = record(code, log, head)
         # The CLI cannot stop a run at the cap, so a run may spend past it; record by how much.
         overshoot = max(0, tokens - a.max_tokens) if tokens is not None else None
         return {"pass": passed, "tokens": tokens, "overshoot_tokens": overshoot, "seconds": round(seconds, 3),
