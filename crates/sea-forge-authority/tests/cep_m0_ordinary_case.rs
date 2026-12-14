@@ -528,6 +528,10 @@ fn another_actors_request_for_the_same_operation_is_refused_recovery() {
         role: ActorRole::Service,
     };
     with(&c, &full_policy(), criteria(), |s| {
+        // The other actor also passes the settlement gate (its ALLOW is on the ledger). The packet's own
+        // `declared_by` decides who settled, not which ALLOW is nearest to it.
+        let _ = s.authorize_settlement_replay("op-race", &other);
+        assert!(s.recover_settlement_receipt("op-race", &svc()).is_ok());
         for refused in [
             s.recover_settlement_receipt("op-race", &other),
             s.recover_settlement_receipt("op-never-settled", &svc()),

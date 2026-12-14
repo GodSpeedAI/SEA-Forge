@@ -3295,8 +3295,7 @@ impl CepAuthorityService<'_> {
     /// ADMITTING caller of a settle_receipt whose server died after the commit and before the response was
     /// stored (#117 D6, owner ruling 5). Executes and appends nothing. Fails closed with
     /// `ReferenceMismatch` unless ALL hold: exactly one final settlement exists for the operation, and the
-    /// settlement-declaration ALLOW decision committed immediately before it (the gate `settle` runs right
-    /// before it commits) names `caller`. A settlement another actor made is never handed to this caller.
+    /// settlement packet's own `declared_by` is `caller`. A settlement another actor made is never handed to this caller.
     pub fn recover_settlement_receipt(
         &self,
         operation_id: &str,
@@ -3315,31 +3314,14 @@ impl CepAuthorityService<'_> {
         let (Some(settlement), None) = (finals.next(), finals.next()) else {
             return Err(mismatch());
         };
-        let settler = entries
-            .iter()
-            .filter(|e| {
-                e.record_kind == "authority_decision"
-                    && e.append_ordinal < settlement.append_ordinal
-                    && e.subject_refs == ["cognate", operation_id]
-            })
-            .filter_map(|e| serde_json::from_value::<AuthorityDecision>(e.payload.clone()).ok())
-            .filter(|d| {
-                matches!(
-                    &d.operation,
-                    AuthorityAction::Reserved { resource_type, .. }
-                        if resource_type == "settlement_declaration"
-                )
-            })
-            .last()
-            .ok_or_else(mismatch)?;
-        if settler.verdict != Verdict::Allow
-            || settler
-                .action_request
-                .actor
-                .get("actor_id")
-                .and_then(Value::as_str)
-                != Some(caller.actor_id.as_str())
-        {
+        // The packet names who declared it (both the evidence and the obligation settlement write
+        // `declared_by`). Under concurrent settles another actor's gate ALLOW can sit between the winner's
+        // gate and its packet, so the packet itself, not the ledger order, says who settled.
+        let declared_by = settlement
+            .payload
+            .pointer("/extensions/godspeed.settlement_packet/declared_by")
+            .and_then(Value::as_str);
+        if declared_by != Some(caller.actor_id.as_str()) {
             return Err(mismatch());
         }
         self.receipt_of(

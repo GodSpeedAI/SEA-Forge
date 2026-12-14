@@ -48,3 +48,12 @@ fn request_status_audit_requires_an_exact_owner_and_request_rule() {
     assert_eq!(verdict(exact, "bob", "req-one"), Verdict::Deny);
     assert_eq!(verdict(broad, "alice", "req-one"), Verdict::Deny);
 }
+
+/// `<owner>:<request>` is ambiguous when the owner contains `:`. Owner `a:b` with request `c` and owner `a`
+/// with request `b:c` would name the same resource; the first is never granted.
+#[test]
+fn an_owner_id_containing_the_separator_cannot_collide_with_another_pair() {
+    let policy = "version: '0.1'\nrules:\n  - name: audit\n    verdict: allow\n    actor_role: operator\n    operation_kind: request_status_audit\n    resources: ['a:b:c']\n";
+    assert_eq!(verdict(policy, "a", "b:c"), Verdict::Allow);
+    assert_eq!(verdict(policy, "a:b", "c"), Verdict::Deny);
+}

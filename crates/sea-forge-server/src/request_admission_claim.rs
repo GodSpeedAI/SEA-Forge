@@ -294,6 +294,11 @@ pub(crate) fn authorize_audit(
         actor_id: actor.actor_id().into(),
         role: actor.role().clone(),
     };
+    // `:` separates the owner from the request id in the grant resource; an owner id containing one is
+    // ambiguous and never audited.
+    if owner_actor_id.contains(':') {
+        return Ok(false);
+    }
     // #117 D4: the grant names the admitting actor AND the request: `<owner actor id>:<request id>`.
     // A grant for one actor's request id says nothing about another actor's request with the same id.
     let resource = audit_resource(owner_actor_id, request_id);

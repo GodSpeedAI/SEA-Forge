@@ -3071,7 +3071,10 @@ fn matches_rule_inner(
                                 parameter_str(parameters, "request_id")
                             ),
                             (Some(owner), Some(request))
-                                if format!("{owner}:{request}") == *resource_id
+                                // `:` separates owner from request id, so an owner id containing one could
+                                // collide with a different (owner, request) pair; it is never granted.
+                                if !owner.contains(':')
+                                    && format!("{owner}:{request}") == *resource_id
                         ) && rule
                             .resources
                             .as_ref()
