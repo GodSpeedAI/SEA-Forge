@@ -429,6 +429,92 @@ impl RequestCorrelationStore {
         Ok(stems)
     }
 
+    /// Where a retired legacy record is archived: `<root>/migrated/request-correlation/`.
+    fn retired_dir(&self) -> Option<PathBuf> {
+        self.dir
+            .parent()
+            .map(|root| root.join("migrated").join("request-correlation"))
+    }
+
+    /// Retire a terminal correlation record that predates admission claims (migration only, #117 D4).
+    /// Such a record names no actor, so it cannot be re-keyed to one; it is moved, byte for byte, into
+    /// `<root>/migrated/request-correlation/` and its request id is refused for every actor from then on
+    /// (see [`Self::is_retired_legacy`]), so the work it recorded can never run again. A pending record is
+    /// never retired: `Ok(false)` leaves it in place for the caller to refuse. Safe to run again after a crash:
+    /// an identical archived copy completes the move, a different one is refused.
+    ///
+    /// `stem` is the record's file stem as [`Self::record_stems`] lists it: the file-safe form of the request
+    /// id, which differs from the stored id when the id held other characters (`horizon:apr-…`). A stem that is
+    /// not itself file-safe is refused.
+    pub fn retire_legacy(&self, stem: &str) -> Result<bool, ForgeError> {
+        let file_safe = !stem.is_empty()
+            && stem
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !file_safe {
+            return Err(ForgeError::Internal(
+                "legacy request correlation file name is not file-safe".into(),
+            ));
+        }
+        let from = self.dir.join(format!("{stem}.json"));
+        let bytes = match std::fs::read(&from) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(ForgeError::io("read legacy request correlation", error)),
+        };
+        let record: RequestRecord = serde_json::from_slice(&bytes)?;
+        if self.path_for(&record.request_id) != from {
+            return Err(ForgeError::Internal(
+                "legacy request correlation is stored under another id's name".into(),
+            ));
+        }
+        if record.status == RequestStatus::Pending {
+            return Ok(false);
+        }
+        let dir = self
+            .retired_dir()
+            .ok_or_else(|| ForgeError::Internal("request correlation store has no root".into()))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| ForgeError::io("create legacy correlation archive", error))?;
+        let to = dir.join(format!("{stem}.json"));
+        match std::fs::read(&to) {
+            Ok(existing) if existing == bytes => {}
+            Ok(_) => {
+                return Err(ForgeError::Internal(
+                    "legacy request correlation archive holds a different record".into(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let tmp = to.with_extension("json.tmp");
+                std::fs::write(&tmp, &bytes)
+                    .map_err(|error| ForgeError::io("write legacy correlation archive", error))?;
+                std::fs::rename(&tmp, &to)
+                    .map_err(|error| ForgeError::io("rename legacy correlation archive", error))?;
+            }
+            Err(error) => return Err(ForgeError::io("read legacy correlation archive", error)),
+        }
+        std::fs::remove_file(&from)
+            .map_err(|error| ForgeError::io("remove retired request correlation", error))?;
+        Ok(true)
+    }
+
+    /// Whether `request_id` belonged to a legacy record retired by [`Self::retire_legacy`]. Admission refuses
+    /// such an id for every actor. The archive is matched by the same file-safe name the store uses, so two
+    /// ids that differ only in unsafe characters are both refused: over-refusal, never a second run.
+    pub fn is_retired_legacy(&self, request_id: &str) -> Result<bool, ForgeError> {
+        let Some(dir) = self.retired_dir() else {
+            return Ok(false);
+        };
+        let Some(name) = self.path_for(request_id).file_name().map(ToOwned::to_owned) else {
+            return Ok(false);
+        };
+        match std::fs::symlink_metadata(dir.join(name)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(ForgeError::io("read legacy correlation archive", error)),
+        }
+    }
+
     /// Move the record stored under `old_key` to `new_key` (migration only). `Ok(false)` when there is no
     /// record under `old_key`. A record already at `new_key` is refused unless it is byte-identical in content
     /// to the one being moved, which makes a crashed migration safe to run again.

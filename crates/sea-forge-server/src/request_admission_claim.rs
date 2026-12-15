@@ -124,9 +124,12 @@ pub(crate) fn lookup(
 
 /// One-shot startup migration (#117 D4, no dual read): re-key every pre-actor-scoping admission ledger and its
 /// correlation record from the actor the claim recorded. The legacy ledger is moved to
-/// `<root>/migrated/request-admission/` as evidence, never deleted. Fails closed, so the server does not start,
-/// on a legacy claim that cannot be read or names no actor, and on a correlation record that no claim accounts
-/// for: the next request with that id would otherwise run again.
+/// `<root>/migrated/request-admission/` as evidence, never deleted. A terminal correlation record that predates
+/// admission claims (no claim, not scope-key shaped) is retired instead: archived to
+/// `<root>/migrated/request-correlation/` and its id refused for every actor, so it never runs again. Fails
+/// closed, so the server does not start, on a legacy claim that cannot be read or names no actor, and on a
+/// pending correlation record that no claim accounts for: the next request with that id would otherwise run
+/// again. Returns the number of ledgers re-keyed plus records retired.
 pub(crate) fn migrate(
     root: &Path,
     store: &crate::sfwp::correlation::RequestCorrelationStore,
@@ -181,6 +184,7 @@ pub(crate) fn migrate(
         std::fs::rename(ledgers.join(name), archive.join(name))
             .map_err(|e| ForgeError::io("archive legacy request admission ledger", e))?;
     }
+    let mut retired = 0;
     for stem in store.record_stems()? {
         // A retained record is attributable only through its own claim: a legacy request id can itself
         // look like a scope key (64 hex digits), so the filename shape proves nothing.
@@ -188,11 +192,31 @@ pub(crate) fn migrate(
             && read_claim(root, format!("request-admission-actor-{stem}"))
                 .map_err(|_| unattributable(&format!("requests/{stem}.json")))?
                 .is_some();
-        if !claimed {
+        if claimed {
+            continue;
+        }
+        // A record written before admission claims existed names no actor. When it is terminal, its work is
+        // over: retire it (archived, and its id refused for every actor) so it can never run again. A
+        // scope-key-shaped stem is ambiguous (a legacy client id of 64 hex digits, or a post-migration record
+        // whose claim is missing); admission refuses an archived name whether it matches the raw id or the
+        // actor-scoped key, so both readings stay refused. A pending record is not retired, because its work
+        // may still be in flight: it keeps the server from starting.
+        if !store
+            .retire_legacy(&stem)
+            .map_err(|_| unattributable(&format!("requests/{stem}.json")))?
+        {
             return Err(unattributable(&format!("requests/{stem}.json")));
         }
+        retired += 1;
     }
-    Ok(legacy.len())
+    if retired > 0 {
+        tracing::warn!(
+            retired,
+            "request admission migration: retired terminal correlation records that predate admission claims; \
+             their request ids are refused for every actor (archive: migrated/request-correlation/)"
+        );
+    }
+    Ok(legacy.len() + retired)
 }
 
 /// What a non-owner holding the audit grant may learn about a request (#117 D3): that it exists, who admitted
@@ -577,6 +601,142 @@ mod tests {
             .record_pending("orphan-record", "case.submit", Some("h"))
             .unwrap();
         assert!(migrate(root.path(), &store).is_err());
+    }
+
+    #[test]
+    fn migration_retires_terminal_records_that_predate_claims_and_refuses_their_ids_for_every_actor(
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        // The shape a pre-#117 gateway left behind: records keyed by the raw request id, with no claim.
+        for (id, outcome) in [
+            ("op-done", serde_json::json!({"ok": true})),
+            ("op-failed", serde_json::json!({"error": "boom"})),
+        ] {
+            store
+                .record_pending(id, "authority.settle", Some("h"))
+                .unwrap();
+            store
+                .record_outcome(id, "authority.settle", &outcome)
+                .unwrap();
+        }
+        let before = std::fs::read(root.path().join("requests/op-done.json")).unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 2);
+        for id in ["op-done", "op-failed"] {
+            assert!(store.get(id).unwrap().is_none(), "{id} left in the store");
+            assert!(store.is_retired_legacy(id).unwrap(), "{id} not refused");
+        }
+        // Archived byte for byte, never deleted.
+        assert_eq!(
+            std::fs::read(
+                root.path()
+                    .join("migrated/request-correlation/op-done.json")
+            )
+            .unwrap(),
+            before
+        );
+        assert!(!store.is_retired_legacy("op-never-seen").unwrap());
+        // Running it again is a no-op.
+        assert_eq!(migrate(root.path(), &store).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_retirement_interrupted_after_archiving_completes_on_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        store
+            .record_pending("op-done", "authority.settle", Some("h"))
+            .unwrap();
+        store
+            .record_outcome(
+                "op-done",
+                "authority.settle",
+                &serde_json::json!({"ok": true}),
+            )
+            .unwrap();
+        let archive = root.path().join("migrated/request-correlation");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::copy(
+            root.path().join("requests/op-done.json"),
+            archive.join("op-done.json"),
+        )
+        .unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 1);
+        assert!(store.get("op-done").unwrap().is_none());
+        // A different record already archived under the same name is refused, never overwritten.
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        store
+            .record_pending("op-done", "authority.settle", Some("h"))
+            .unwrap();
+        store
+            .record_outcome(
+                "op-done",
+                "authority.settle",
+                &serde_json::json!({"ok": true}),
+            )
+            .unwrap();
+        let archive = root.path().join("migrated/request-correlation");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("op-done.json"), b"{}").unwrap();
+        assert!(migrate(root.path(), &store).is_err());
+        assert!(store.get("op-done").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_terminal_unclaimed_record_shaped_like_a_scope_key_is_retired_and_refused_under_both_readings(
+    ) {
+        // Real pre-#117 gateways hold client request ids of 64 hex digits (the 2026-12-12 records).
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        let id = "b".repeat(64);
+        store
+            .record_pending(&id, "authority.request", Some("h"))
+            .unwrap();
+        store
+            .record_outcome(
+                &id,
+                "authority.request",
+                &serde_json::json!({"error": "denied"}),
+            )
+            .unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 1);
+        assert!(store.get(&id).unwrap().is_none());
+        // Read as a raw legacy id, it is refused directly; read as a scope key, admission checks the
+        // actor-scoped key against the same archive, which also matches.
+        assert!(store.is_retired_legacy(&id).unwrap());
+    }
+
+    #[test]
+    fn a_legacy_id_with_characters_outside_the_file_safe_set_is_retired_by_its_file_name() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        let id = "horizon:apr-op-b37231b9:approved";
+        store
+            .record_pending(id, "authority.approval", Some("h"))
+            .unwrap();
+        store
+            .record_outcome(id, "authority.approval", &serde_json::json!({"ok": true}))
+            .unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 1);
+        assert!(store.get(id).unwrap().is_none());
+        assert!(root
+            .path()
+            .join("migrated/request-correlation/horizon_apr-op-b37231b9_approved.json")
+            .is_file());
+        assert!(store.is_retired_legacy(id).unwrap());
+    }
+
+    #[test]
+    fn a_pending_unclaimed_legacy_record_still_keeps_the_server_from_starting() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        store
+            .record_pending("op-in-flight", "authority.request", Some("h"))
+            .unwrap();
+        assert!(migrate(root.path(), &store).is_err());
+        assert!(store.get("op-in-flight").unwrap().is_some());
+        assert!(!store.is_retired_legacy("op-in-flight").unwrap());
     }
 
     #[test]
