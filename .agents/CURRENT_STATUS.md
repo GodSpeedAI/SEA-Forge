@@ -8,7 +8,9 @@
 
 **Verified:**
 
-- Remote (aarch64) cargo test -p sea-forge-server request_admission_claim and correlation unit tests, and conformance_sfwp: pending (see evidence)
+- Remote (aarch64) job 20261215-053518-4e5a10: cargo test -p sea-forge-server --lib request_admission_claim:: sfwp::correlation:: 31 passed; --test conformance_sfwp 30 passed (incl. the pre-#117 upgrade journey); aarch64 clippy stops only on pre-existing platform-gated dead_code in sea-forge-sandbox socket_policy.rs (hosted x86_64 CI authoritative)
+- cargo test -p sea-forge-settlement all pass; cargo clippy -p sea-forge-settlement -p sea-forge-cli --all-targets -D warnings clean; cargo fmt --all
+- 1a A/A evidence (12 runs) verifies with the pre-change and the #256 binary
 
 **Limits:**
 
@@ -16,6 +18,7 @@
 - Go live tests verified by hosted CI only
 - Joined relay-binary plus real-server qualification not run; the relay refuses a same-uid server by design
 - Recovery withholds a receipt when the cell now runs a different authority profile than at admission, or the claim predates the profile field
+- The 1b A/A is running unattended (supervise2.sh, probe-gated after two account usage-limit outages)
 - request.get_status for a retired legacy id answers unknown; the record survives only in the archive
 
 **Next:** Hosted CI green, merge, rebuild the gateway server, owner reinstalls with the printed command.

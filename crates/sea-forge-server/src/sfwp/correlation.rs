@@ -508,6 +508,12 @@ impl RequestCorrelationStore {
         let Some(name) = self.path_for(request_id).file_name().map(ToOwned::to_owned) else {
             return Ok(false);
         };
+        // Every archived name was the name of a real file, so a name longer than any file name can be was
+        // never retired. Answer that directly: probing it would fail with ENAMETOOLONG and refuse a fresh,
+        // admissible long id as unverifiable.
+        if name.len() > 255 {
+            return Ok(false);
+        }
         match std::fs::symlink_metadata(dir.join(name)) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),

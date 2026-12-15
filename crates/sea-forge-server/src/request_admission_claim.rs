@@ -728,6 +728,15 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_request_id_too_long_to_be_a_file_name_is_not_retired() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        std::fs::create_dir_all(root.path().join("migrated/request-correlation")).unwrap();
+        assert!(!store.is_retired_legacy(&"r".repeat(251)).unwrap());
+        assert!(!store.is_retired_legacy(&"r".repeat(4096)).unwrap());
+    }
+
+    #[test]
     fn a_pending_unclaimed_legacy_record_still_keeps_the_server_from_starting() {
         let root = tempfile::tempdir().unwrap();
         let store = RequestCorrelationStore::open(root.path()).unwrap();
