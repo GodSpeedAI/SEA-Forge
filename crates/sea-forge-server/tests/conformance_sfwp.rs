@@ -1722,3 +1722,58 @@ async fn an_audit_grant_is_scoped_to_the_admitting_actor_and_the_request() {
     server.abort();
     stub.abort();
 }
+
+/// #117 D4 upgrade path, from a real pre-#117 gateway: terminal correlation records keyed by the raw request id,
+/// with no admission claim (ids with `:` and ids of 64 hex digits among them). The server starts, retires them
+/// to `migrated/request-correlation/`, and refuses each old id for every actor without side effects. New ids
+/// are unaffected.
+#[tokio::test]
+async fn terminal_records_from_before_admission_claims_are_retired_and_their_ids_refused() {
+    let (endpoint, stub) = stub_endpoint(
+        r#"{"choices":[{"message":{"content":"step complete"}}],"usage":{"total_tokens":1}}"#,
+    );
+    let root = tempfile::tempdir().unwrap();
+    let requests = root.path().join("requests");
+    std::fs::create_dir_all(&requests).unwrap();
+    let hex_id = "d247d115b715a097ca551feab52c28c29e083bcf9870ba4bae02c0028b8d0fe7";
+    for (file, id, status) in [
+        ("legacy-target", "legacy-target", "completed"),
+        (
+            "horizon_apr-op-1_approved",
+            "horizon:apr-op-1:approved",
+            "completed",
+        ),
+        (hex_id, hex_id, "failed"),
+    ] {
+        let record = json!({"request_id": id, "method": "case.submit", "status": status,
+            "submitted_at": "2026-11-05T23:02:52Z", "completed_at": "2026-11-05T23:02:53Z",
+            "outcome": {"ok": true}, "payload_hash": "legacy-hash"});
+        std::fs::write(requests.join(format!("{file}.json")), record.to_string()).unwrap();
+    }
+    let (socket, server) = boot_on(root.path(), Some(endpoint)).await;
+    for file in ["legacy-target", "horizon_apr-op-1_approved", hex_id] {
+        assert!(
+            !requests.join(format!("{file}.json")).exists(),
+            "{file} not retired"
+        );
+        assert!(root
+            .path()
+            .join("migrated/request-correlation")
+            .join(format!("{file}.json"))
+            .is_file());
+    }
+    let mut client = Client::connect(&socket).await;
+    for id in ["legacy-target", hex_id] {
+        let refused = client.call(success_submit(root.path(), Some(id))).await;
+        assert_eq!(refused["reason_code"], "legacy_retired", "{refused}");
+        assert_eq!(refused["no_side_effect"], true, "{refused}");
+    }
+    assert_eq!(cases_committed(root.path()), 0);
+    assert!(claim_ledger_lengths(root.path()).is_empty());
+    let fresh = client
+        .call(success_submit(root.path(), Some("fresh-id")))
+        .await;
+    assert!(fresh.get("error").is_none(), "{fresh}");
+    server.abort();
+    stub.abort();
+}

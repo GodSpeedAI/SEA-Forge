@@ -2670,6 +2670,22 @@ async fn dispatch_admitted(
         let record = state.correlation.get(&scope_key);
         match (claim, record) {
             (Ok(None), Ok(None)) => {
+                // A request id retired by the #117 D4 migration recorded work that already ended under no
+                // actor; no actor may start it again. The archive is checked under both the raw id and the
+                // actor-scoped key, because a retired 64-hex name may have been either.
+                let retired = state
+                    .correlation
+                    .is_retired_legacy(&request_id)
+                    .and_then(|raw| Ok(raw || state.correlation.is_retired_legacy(&scope_key)?));
+                match retired {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        return serde_json::json!({"error":"request id was used before admission claims and is retired", "error_class":"idempotency_unverifiable", "reason_code":"legacy_retired", "no_side_effect":true});
+                    }
+                    Err(_) => {
+                        return serde_json::json!({"error":"request admission cannot be verified", "error_class":"idempotency_unverifiable", "reason_code":"admission_unverifiable", "no_side_effect":true});
+                    }
+                }
                 let claim = request_admission_claim::AdmissionClaim {
                     request_id: request_id.clone(),
                     payload_hash: hash.clone(),
