@@ -5607,7 +5607,7 @@ struct LedgerRecordResolver<'a> {
     case_id: &'a str,
     /// F-24: the case ledger is opened and read once per resolver — one scan
     /// covers a whole precondition bundle instead of one scan per record.
-    entries: std::cell::RefCell<Option<std::sync::Arc<Vec<sea_forge_ledger::types::LedgerEntry>>>>,
+    entries: std::cell::RefCell<Option<std::sync::Arc<sea_forge_ledger::Entries>>>,
 }
 
 impl sfwp::precondition::RecordResolver for LedgerRecordResolver<'_> {

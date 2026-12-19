@@ -45,7 +45,7 @@ use sea_forge_domainforge::WorldRegistry;
 use sea_forge_ledger::signing::SigningKey;
 use sea_forge_ledger::types::MmrState;
 use sea_forge_ledger::{
-    CommittedRecordRef, LedgerCheckpoint, LedgerEntry, LedgerStream, MerkleProof,
+    CommittedRecordRef, Entries, LedgerCheckpoint, LedgerEntry, LedgerStream, MerkleProof,
 };
 use serde_json::{json, Value};
 use std::fmt;
@@ -1249,17 +1249,14 @@ fn deny(decision: &mut AuthorityDecision, code: &str, reason: String) {
 }
 
 /// The settlement packet ledger entry `entry_id`, if it is one.
-fn packet_entry<'a>(entries: &'a [LedgerEntry], entry_id: &str) -> Option<&'a LedgerEntry> {
+fn packet_entry<'a>(entries: &'a Entries, entry_id: &str) -> Option<&'a LedgerEntry> {
     entries
         .iter()
         .find(|e| e.entry_ulid == entry_id && e.record_kind == "settlement_packet")
 }
 
 /// The scope a settled operation ran in: its residue's, else its contract's, else owner.
-fn packet_scope(
-    entries: &[LedgerEntry],
-    entry: &LedgerEntry,
-) -> Option<sea_forge_core::contract::Scope> {
+fn packet_scope(entries: &Entries, entry: &LedgerEntry) -> Option<sea_forge_core::contract::Scope> {
     use sea_forge_core::contract::Scope;
     let ext = "/extensions/godspeed.settlement_packet";
     if let Some(s) = entry
@@ -1280,17 +1277,14 @@ fn packet_scope(
     }
 }
 
-fn receipt_scope(
-    entries: &[LedgerEntry],
-    entry_id: &str,
-) -> Option<sea_forge_core::contract::Scope> {
+fn receipt_scope(entries: &Entries, entry_id: &str) -> Option<sea_forge_core::contract::Scope> {
     packet_scope(entries, packet_entry(entries, entry_id)?)
 }
 
 /// DR-6: a condition holds when the request cites the final, settled packet of another operation
 /// that settled a claim of this name as supported, in the request's scope.
 fn condition_holds(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     name: &str,
     entry_id: &str,
     scope: &sea_forge_core::contract::Scope,
@@ -1367,10 +1361,8 @@ fn text_at(value: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-fn find_entry<'e>(entries: &'e [LedgerEntry], key: &str) -> Option<&'e LedgerEntry> {
-    entries
-        .iter()
-        .find(|e| e.idempotency_key.as_deref() == Some(key))
+fn find_entry<'e>(entries: &'e Entries, key: &str) -> Option<&'e LedgerEntry> {
+    entries.with_key(key).next()
 }
 
 impl CepAuthorityService<'_> {
@@ -1385,7 +1377,7 @@ impl CepAuthorityService<'_> {
     /// The standing of one approval, from the ledger. `None` if no such approvable escalation exists.
     fn standing_in(
         &self,
-        entries: &[LedgerEntry],
+        entries: &Entries,
         approval_id: &str,
         now: time::OffsetDateTime,
     ) -> Option<ApprovalStanding> {
@@ -1464,7 +1456,7 @@ impl CepAuthorityService<'_> {
 
 /// [`CepAuthorityService::transitions`] over entries already read, so a read-only caller never opens a
 /// writable ledger.
-fn transitions_in(entries: &[LedgerEntry]) -> Vec<TransitionFact> {
+fn transitions_in(entries: &Entries) -> Vec<TransitionFact> {
     {
         let mut out = Vec::new();
         for entry in entries {
@@ -1524,7 +1516,7 @@ impl CepAuthorityService<'_> {
     fn check_lineage_worlds(
         &self,
         request: &ParsedRequest,
-        entries: &[LedgerEntry],
+        entries: &Entries,
     ) -> Result<(), CepAuthorityError> {
         if request.lineage_refs.is_empty() {
             return Ok(());
@@ -1586,6 +1578,8 @@ impl CepAuthorityService<'_> {
         let now = sea_forge_core::timefmt::now();
         let ids: Vec<String> = entries
             .iter()
+            // Only an escalation can be approved, and most decisions are none.
+            .filter(|e| e.payload.get("verdict").and_then(Value::as_str) == Some("escalate"))
             .filter_map(|e| {
                 e.idempotency_key
                     .as_deref()?
@@ -1628,7 +1622,7 @@ impl CepAuthorityService<'_> {
         &self,
         request: &ParsedRequest,
         caller: &Actor,
-        entries: &[LedgerEntry],
+        entries: &Entries,
         decision: &mut AuthorityDecision,
     ) {
         let Some(raw) = &request.admission_binding else {
@@ -1779,7 +1773,7 @@ impl CepAuthorityService<'_> {
     fn check_scope(
         &self,
         request: &ParsedRequest,
-        entries: &[LedgerEntry],
+        entries: &Entries,
         decision: &mut AuthorityDecision,
     ) {
         if decision.verdict == Verdict::Deny {
@@ -1815,7 +1809,7 @@ impl CepAuthorityService<'_> {
     fn triage(
         &self,
         request: &ParsedRequest,
-        entries: &[LedgerEntry],
+        entries: &Entries,
         holds: &dyn Fn() -> Result<std::collections::BTreeSet<String>, ForgeError>,
         decision: &mut AuthorityDecision,
     ) {
@@ -1947,10 +1941,7 @@ impl CepAuthorityService<'_> {
     ) -> Result<Option<CepDecision>, CepAuthorityError> {
         let key = escalation_key(&request.operation_id);
         let entries = ledger.read_entries()?;
-        let Some(entry) = entries.iter().find(|e| {
-            e.record_kind == "authority_decision"
-                && e.idempotency_key.as_deref() == Some(key.as_str())
-        }) else {
+        let Some(entry) = entries.of_kind("authority_decision", &key) else {
             return Ok(None);
         };
         let stored: AuthorityDecision = serde_json::from_value(entry.payload.clone())
@@ -2213,14 +2204,7 @@ impl CepAuthorityService<'_> {
     ) -> Result<CepDecision, CepAuthorityError> {
         let key = format!("{ENVELOPE_KEY}{}", committed.entry_ulid());
         let find = || -> Result<Option<LedgerEntry>, CepAuthorityError> {
-            Ok(ledger
-                .read_entries()?
-                .iter()
-                .find(|e| {
-                    e.record_kind == ENVELOPE_KIND
-                        && e.idempotency_key.as_deref() == Some(key.as_str())
-                })
-                .cloned())
+            Ok(ledger.read_entries()?.of_kind(ENVELOPE_KIND, &key).cloned())
         };
         let entry = match find()? {
             Some(entry) => entry,
@@ -2270,7 +2254,7 @@ impl CepAuthorityService<'_> {
         engine: &PolicyAuthorityEngine,
         request: &ParsedRequest,
         caller: &Actor,
-        entries: &[LedgerEntry],
+        entries: &Entries,
         holds: &dyn Fn() -> Result<std::collections::BTreeSet<String>, ForgeError>,
     ) -> Result<(AuthorityDecision, bool), CepAuthorityError> {
         let mut decision = self.evaluate_with(engine, request, caller)?;
@@ -2318,7 +2302,7 @@ impl CepAuthorityService<'_> {
         let request = parse_request(envelope, self.worlds)?;
         let ledger = self.ledger()?;
         if !request.lineage_refs.is_empty() {
-            self.check_lineage_worlds(&request, &ledger.read_entries()?)?;
+            self.check_lineage_worlds(&request, &*ledger.read_entries()?)?;
         }
         if request.approval_ref.is_none() {
             if let Some(replay) = self.replay_decision(&ledger, envelope, &request)? {
@@ -2477,7 +2461,7 @@ impl CepAuthorityService<'_> {
     /// The decision ledger's entries for a preview: verified against their chain and read under the shared
     /// stream lock, without creating anything. A stream that does not exist yet is empty history; a stream
     /// that exists but cannot be inspected, locked or verified is an error.
-    fn preview_snapshot(&self) -> Result<std::sync::Arc<Vec<LedgerEntry>>, CepAuthorityError> {
+    fn preview_snapshot(&self) -> Result<std::sync::Arc<Entries>, CepAuthorityError> {
         Ok(crate::decision_holds::verified_entries_or_empty(
             self.root, LEDGER_ID,
         )?)
@@ -2511,10 +2495,7 @@ impl CepAuthorityService<'_> {
         sea_forge_ledger::types::check_redaction(
             &serde_json::to_value(&fresh).map_err(ForgeError::from)?,
         )?;
-        let decision = if let Some(entry) = entries.iter().find(|e| {
-            e.record_kind == "authority_decision"
-                && e.idempotency_key.as_deref() == Some(key.as_str())
-        }) {
+        let decision = if let Some(entry) = entries.of_kind("authority_decision", &key) {
             // A retry returns the recorded decision; preview says the same, but only to the actor that
             // asked, and only while a fresh evaluation still agrees with it.
             let stored: AuthorityDecision =
@@ -3178,7 +3159,7 @@ pub fn operation_subject(entry: &LedgerEntry) -> Option<&str> {
     }
 }
 
-pub fn allowed_operation(entries: &[LedgerEntry], operation_id: &str) -> Option<AllowedOperation> {
+pub fn allowed_operation(entries: &Entries, operation_id: &str) -> Option<AllowedOperation> {
     entries.iter().find_map(|entry| {
         let key = entry.idempotency_key.as_deref()?;
         if entry.record_kind != "authority_decision"
@@ -3313,10 +3294,9 @@ impl CepAuthorityService<'_> {
             .verified_snapshot_locked()
             .map_err(|_| CepAuthorityError::Receipt(ReceiptRefusal::IntegrityFailed))?;
         let key = format!("{SETTLE_SUFFIX_FINAL}{operation_id}");
-        let mut finals = entries.iter().filter(|e| {
-            e.record_kind == "settlement_packet"
-                && e.idempotency_key.as_deref() == Some(key.as_str())
-        });
+        let mut finals = entries
+            .with_key(&key)
+            .filter(|e| e.record_kind == "settlement_packet");
         let (Some(settlement), None) = (finals.next(), finals.next()) else {
             return Err(mismatch());
         };
@@ -3997,10 +3977,7 @@ impl CepAuthorityService<'_> {
         } else {
             // The same evidence set gives the same unsettled answer: return the recorded one.
             let key = format!("cep-settle:{operation_id}:{set_hash}");
-            if let Some(done) = entries
-                .iter()
-                .find(|e| e.idempotency_key.as_deref() == Some(key.as_str()))
-            {
+            if let Some(done) = entries.with_key(&key).next() {
                 return Ok(SettlementOutcome {
                     status,
                     final_status: false,
@@ -4027,7 +4004,7 @@ impl CepAuthorityService<'_> {
     /// decision's operation type. A rollback of an owner-approved decision holds nothing.
     fn record_rollback(
         &self,
-        entries: &[LedgerEntry],
+        entries: &Entries,
         operation_id: &str,
         allowed: &AllowedOperation,
     ) -> Result<(), CepAuthorityError> {
@@ -4458,7 +4435,7 @@ pub fn record_command_launch(
 /// The launch evidence recorded for one attempt. `None`: no entry (a claim from before this evidence existed).
 /// `Some(Err)`: an entry exists but cannot be read, which must never be treated as "no entry".
 fn recorded_launch(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     record: &SettlementPendingRecord,
     attempt: u32,
 ) -> Option<Result<CommandLaunch, String>> {
@@ -4619,7 +4596,7 @@ fn malformed_pending() -> CepAuthorityError {
 }
 
 fn pending_record_in(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     pending_id: &str,
 ) -> Result<Option<SettlementPendingRecord>, CepAuthorityError> {
     entries
@@ -4638,7 +4615,7 @@ fn pending_record_in(
 }
 
 fn require_pending(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     pending_id: &str,
 ) -> Result<SettlementPendingRecord, CepAuthorityError> {
     pending_record_in(entries, pending_id)?.ok_or_else(|| {
@@ -4649,7 +4626,7 @@ fn require_pending(
 /// Derive where one pending record stands from the ledger. Terminal records win; then an open claim; then the
 /// approval resolution; then the window. Nothing here is cached.
 fn status_in(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     record: &SettlementPendingRecord,
     now: time::OffsetDateTime,
 ) -> SettlementStatus {
@@ -5051,7 +5028,7 @@ fn gate_on_status(
 /// attempt number, and an approval is spent by exactly one claim.
 fn claim_resume(
     ledger: &LedgerStream,
-    entries: &[LedgerEntry],
+    entries: &Entries,
     record: &SettlementPendingRecord,
     class: SettlementAuthorityClass,
 ) -> Result<SettlementGate, CepAuthorityError> {
@@ -5613,7 +5590,7 @@ pub fn resolve_uncertain_settlement_with_hook(
 /// attempt calls the authority. `SETTLEMENT_CLAIM_LEASE_SECS` is longer than the longest authority timeout a
 /// descriptor may carry (validated on load), so a lapsed lease means that call has ended.
 fn claim_lease_lapsed(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     record: &SettlementPendingRecord,
     attempt: u32,
     now: time::OffsetDateTime,
@@ -5668,7 +5645,7 @@ fn record_settlement_pending(
     decision_ref: &str,
     approval_ttl: Duration,
 ) -> Result<(SettlementPendingRecord, bool), CepAuthorityError> {
-    if let Some(existing) = pending_record_in(&ledger.read_entries()?, &identity.pending_id)? {
+    if let Some(existing) = pending_record_in(&*ledger.read_entries()?, &identity.pending_id)? {
         return Ok((existing, true));
     }
     let caller = ingress.caller();
@@ -5700,7 +5677,7 @@ fn record_settlement_pending(
     ) {
         Ok(_) => Ok((record, false)),
         Err(error) => match existing_pending_after_conflict(
-            || pending_record_in(&ledger.read_entries()?, &identity.pending_id),
+            || pending_record_in(&*ledger.read_entries()?, &identity.pending_id),
             RACE_READ_ATTEMPTS,
         )? {
             Some(existing) => Ok((existing, true)),
@@ -5724,7 +5701,7 @@ pub fn settlement_pending_records(
 
 /// Standing of a settlement approval, derived from its pending record and the ledger.
 fn settlement_standing_in(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     approval_id: &str,
     now: time::OffsetDateTime,
 ) -> Option<ApprovalStanding> {

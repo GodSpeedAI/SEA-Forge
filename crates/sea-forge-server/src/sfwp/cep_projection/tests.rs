@@ -235,7 +235,7 @@ fn final_packets_reemit_as_is_and_nonfinal_and_contradicted_are_excluded_with_re
         packet_entry(4, "op-2", "unsettled", false),
         criterion_entry(5, "op-2", "contradicted"),
     ];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert_eq!(export.summary.exported_settlement_packets, 1, "{export:?}");
     assert_eq!(export.envelopes.len(), 1);
     // Re-emitted as-is (R1): the committed envelope, byte for byte.
@@ -262,7 +262,7 @@ fn accepted_criterion_synthesizes_a_deterministic_governed_envelope() {
         allow_entry(1, "op-2", json!([])),
         criterion_entry(2, "op-2", "accepted"),
     ];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert_eq!(export.summary.exported_criterion_decisions, 1, "{export:?}");
     assert!(export.summary.excluded.is_empty(), "{export:?}");
     let envelope = &export.envelopes[0];
@@ -281,7 +281,7 @@ fn accepted_criterion_synthesizes_a_deterministic_governed_envelope() {
     assert_eq!(ext["criteria_sha256"], "e".repeat(64));
     assert!(validate_export_envelope(envelope).is_ok());
     // Deterministic: a second projection is byte-identical.
-    let again = project_entries(&entries);
+    let again = project_entries(&Entries::from(entries.clone()));
     assert_eq!(
         serde_json::to_vec(&export.envelopes).unwrap(),
         serde_json::to_vec(&again.envelopes).unwrap()
@@ -292,7 +292,7 @@ fn accepted_criterion_synthesizes_a_deterministic_governed_envelope() {
 #[test]
 fn accepted_criterion_without_governing_allow_is_excluded_never_fabricated() {
     let entries = vec![criterion_entry(1, "op-9", "accepted")];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert!(export.envelopes.is_empty());
     assert_eq!(export.summary.excluded.len(), 1);
     assert_eq!(export.summary.excluded[0].reason, "missing_governing_scope");
@@ -312,7 +312,7 @@ fn q48_disqualification_at_export_excludes_criterion_and_relying_packet() {
             "observation withdrawn after settlement",
         ),
     ];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert!(export.envelopes.is_empty(), "{export:?}");
     assert_eq!(
         export.summary.excluded_count(),
@@ -398,7 +398,7 @@ fn supported_comparison_synthesizes_and_ineligible_is_excluded() {
             },
         ),
     ];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert_eq!(
         export.summary.exported_comparison_settlements, 1,
         "{export:?}"
@@ -480,7 +480,7 @@ fn final_packet_missing_evidence_type_is_rejected_as_profile_invalid() {
         payload,
     );
     let entries = vec![allow_entry(1, "op-1", json!([])), bad];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert!(export.envelopes.is_empty(), "{export:?}");
     assert_eq!(export.summary.excluded.len(), 1, "{export:?}");
     assert_eq!(
@@ -558,7 +558,7 @@ fn lineage_reference_with_wrong_kind_does_not_attach_scope() {
         criterion_entry(2, "op-2", "accepted"),
         comparison_entry(3, payload),
     ];
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert_eq!(export.summary.exported_criterion_decisions, 1, "{export:?}");
     assert_eq!(
         export.summary.exported_comparison_settlements, 0,
@@ -599,7 +599,7 @@ fn nested_comparison_entries(a_revision: &str) -> Vec<LedgerEntry> {
 
 #[test]
 fn nested_comparison_exports_when_qualified_and_revision_mismatch_excludes() {
-    let qualified = project_entries(&nested_comparison_entries("rev-1"));
+    let qualified = project_entries(&Entries::from(nested_comparison_entries("rev-1")));
     assert_eq!(
         qualified.summary.exported_comparison_settlements, 2,
         "{qualified:?}"
@@ -607,7 +607,7 @@ fn nested_comparison_exports_when_qualified_and_revision_mismatch_excludes() {
     assert!(qualified.summary.excluded.is_empty(), "{qualified:?}");
 
     // A's lineage ref declares a revision B's stored record does not establish.
-    let mismatched = project_entries(&nested_comparison_entries("rev-9"));
+    let mismatched = project_entries(&Entries::from(nested_comparison_entries("rev-9")));
     assert_eq!(
         mismatched.summary.exported_comparison_settlements, 1,
         "{mismatched:?}"
@@ -632,7 +632,7 @@ fn loss_on_nested_comparison_declaration_source_disqualifies_parent_and_child() 
         ),
         "frozen declaration withdrawn",
     ));
-    let export = project_entries(&entries);
+    let export = project_entries(&Entries::from(entries.clone()));
     assert_eq!(export.summary.exported_criterion_decisions, 1, "{export:?}");
     assert_eq!(
         export.summary.exported_comparison_settlements, 0,

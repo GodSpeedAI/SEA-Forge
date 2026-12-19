@@ -7,6 +7,7 @@ mod parsed;
 pub mod signing;
 pub mod types;
 
+pub use parsed::Entries;
 pub use types::{
     canonical_json, global_root, AssuranceLevel, CommittedRecordRef, CompatibilityViewState,
     GlobalCheckpoint, LedgerCheckpoint, LedgerEntry, LedgerManager, LedgerRow, LedgerStream,

@@ -673,10 +673,7 @@ impl CepAuthorityService<'_> {
             );
         };
         // The escalation this approval resolves.
-        let Some(escalation) = entries
-            .iter()
-            .find(|e| e.idempotency_key.as_deref() == Some(&escalation_key(op)))
-        else {
+        let Some(escalation) = entries.with_key(&escalation_key(op)).next() else {
             return refuse(
                 "AUTHORITY_UNAVAILABLE",
                 format!("no decision is recorded for {approval_id}: unknown is never approved"),

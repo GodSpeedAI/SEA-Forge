@@ -925,10 +925,9 @@ fn resume_artifact_transition(
     let execution_key = format!("{}:artifact-transition-execution", pending.pending_key);
     let settlement_key = format!("{}:artifact-transition-settlement", pending.pending_key);
     let mut settlement_authority_refs = Vec::new();
-    let execution = if let Some(entry) = entries.iter().find(|entry| {
-        entry.record_kind == "artifact_transition_execution"
-            && entry.idempotency_key.as_deref() == Some(execution_key.as_str())
-    }) {
+    let execution = if let Some(entry) =
+        entries.of_kind("artifact_transition_execution", &execution_key)
+    {
         // Recover evaluator decision refs from the committed execution linkage.
         settlement_authority_refs.extend(entry.authority_refs.iter().cloned());
         serde_json::from_value(entry.payload.clone())?
@@ -1021,10 +1020,7 @@ fn resume_artifact_transition(
     };
     let score =
         sea_forge_sandbox::environment::parse_evaluator_score(&score_from, &execution, &run_dir)?;
-    let settlement = if let Some(entry) = entries.iter().find(|entry| {
-        entry.record_kind == "settlement_event"
-            && entry.idempotency_key.as_deref() == Some(settlement_key.as_str())
-    }) {
+    let settlement = if let Some(entry) = entries.of_kind("settlement_event", &settlement_key) {
         serde_json::from_value(entry.payload.clone())?
     } else {
         let settlement = sea_forge_settlement::settle(

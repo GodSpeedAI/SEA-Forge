@@ -1,24 +1,23 @@
 # Current status
 
-**Status revision:** 565
+**Status revision:** 569
 
-**Stage:** Case actions do not read every request admission ledger
+**Stage:** One key index in the ledger cache replaces searches of the whole history
 
-**Summary:** Each case action looked through every ledger for opaque constraints, and there is one admission ledger for every request ever made. With 2,756 of them one added step opened about 15,000 files, and the walk pushed the authority ledger out of the parsed streams, so the next request read all of it again. The lookup and the mirror rebuild now leave admission ledgers out: each holds one claim and its reader refuses anything else.
+**Summary:** Each question about one operation or approval searched the whole ledger, in about fifteen hand-written places, so listing approvals cost the square of the history. The cache of parsed entries now also knows where each idempotency key is, and every such lookup uses it. Plain reads still skip an unchanged file for up to 10 s, and checked reads still compare the whole file. An append now takes the last line from the file itself before it builds on it, and no write copies the history while a caller holds it.
 
 **Verified:**
 
-- Worker: all sea-forge-case-runner tests pass, with a new one that finds a constraint beside an unreadable admission ledger and still refuses a damaged stream that can hold decisions
-- Before the change, on a copy of a connected cell: a dry run of one added step took 1.0 to 1.9 s and the step itself 2.0 to 3.6 s
+- Worker: all sea-forge-ledger and sea-forge-authority tests pass, and their lints
+- Connected stack with the first two changes: idle SEA-Forge fell from 35 to 4.4 percent of a core and from 50 to 3.9 MB read per second
 
 **Limits:**
 
-- Time after the change is not measured yet
-- Clippy for the whole workspace runs in hosted CI only
+- Where the system has no change time (Windows), every read compares as before
 
-**Next:** Hosted CI, the x86 package in the connected stack, then release 0.8.1
+**Next:** Hosted CI, merge, release 0.8.2
 
 **Evidence:**
 
 - crates/sea-forge-ledger/src/parsed.rs
-- crates/sea-forge-ledger/src/types.rs
+- crates/sea-forge-authority/src/cep.rs
