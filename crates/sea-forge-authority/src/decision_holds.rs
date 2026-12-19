@@ -40,7 +40,7 @@ pub fn active_read_only(
 pub fn verified_entries_or_empty(
     root: &Path,
     ledger_id: &str,
-) -> Result<std::sync::Arc<Vec<LedgerEntry>>, sea_forge_core::errors::ForgeError> {
+) -> Result<std::sync::Arc<sea_forge_ledger::Entries>, sea_forge_core::errors::ForgeError> {
     use sea_forge_core::errors::ForgeError;
     let stream = LedgerStream::open_existing(root, ledger_id, "sea-forge-cep-authority")?;
     let dir = root.join("ledgers").join(ledger_id);

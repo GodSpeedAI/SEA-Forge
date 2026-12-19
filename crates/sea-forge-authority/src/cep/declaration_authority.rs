@@ -213,7 +213,7 @@ pub fn verify_case_declarations(
 }
 
 fn verify_one(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     now: time::OffsetDateTime,
     declaration: &SettlementDeclaration,
     named: &HashMap<&str, usize>,

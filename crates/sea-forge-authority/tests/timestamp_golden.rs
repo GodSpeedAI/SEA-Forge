@@ -326,14 +326,14 @@ fn baseline(completed: &str) -> SourceRow {
     obs_row(5, "obs-d", "2019-12-31T23:00:00Z", Some(completed), 1)
 }
 
-fn ledger_entries(c: &Cell, id: &str) -> std::sync::Arc<Vec<sea_forge_ledger::LedgerEntry>> {
+fn ledger_entries(c: &Cell, id: &str) -> std::sync::Arc<sea_forge_ledger::Entries> {
     sea_forge_ledger::LedgerStream::open(c.root.path(), id, "test")
         .unwrap()
         .read_entries()
         .unwrap()
 }
 
-fn authority_entries(c: &Cell) -> std::sync::Arc<Vec<sea_forge_ledger::LedgerEntry>> {
+fn authority_entries(c: &Cell) -> std::sync::Arc<sea_forge_ledger::Entries> {
     ledger_entries(c, sea_forge_authority::cep::LEDGER_ID)
 }
 

@@ -1,3 +1,4 @@
+use crate::parsed::Entries;
 use crate::signing::{
     load_or_create_signing_key, sign_bytes, verify_signature, SigningKey, VerifyingKey,
 };
@@ -1366,10 +1367,10 @@ impl LedgerStream {
         let expected_payload_hash = payload_hash(&payload)?;
 
         self.with_exclusive_lock(|| {
-            if let Some(entry) = self.read_entries_unlocked()?.iter().find(|entry| {
-                entry.record_kind == record_kind
-                    && entry.idempotency_key.as_deref() == Some(idempotency_key.as_str())
-            }) {
+            if let Some(entry) = self
+                .read_entries_unlocked()?
+                .of_kind(&record_kind, &idempotency_key)
+            {
                 if entry.payload_hash != expected_payload_hash
                     || entry.subject_refs != subject_refs
                     || entry.authority_refs != authority_refs
@@ -1408,10 +1409,8 @@ impl LedgerStream {
         check_redaction(&payload)?;
 
         self.with_exclusive_lock(|| {
-            if self.read_entries_unlocked()?.iter().any(|entry| {
-                entry.record_kind == record_kind
-                    && entry.idempotency_key.as_deref() == Some(idempotency_key.as_str())
-            }) {
+            let entries = self.read_entries_unlocked()?;
+            if entries.of_kind(&record_kind, &idempotency_key).is_some() {
                 return Err(ForgeError::Internal(
                     "ledger_integrity_error: idempotency key already committed".into(),
                 ));
@@ -1693,7 +1692,7 @@ impl LedgerStream {
     }
 
     /// Read all entries from the stream, serialized with appenders (shared stream lock).
-    pub fn read_entries(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+    pub fn read_entries(&self) -> Result<Arc<Entries>, ForgeError> {
         if !self.entries_path().exists() {
             return Ok(Arc::default());
         }
@@ -1702,7 +1701,7 @@ impl LedgerStream {
 
     /// `read_entries` without taking the stream lock: only for callers that already hold it
     /// (or that run crash recovery on a stream no appender can reach).
-    fn read_entries_unlocked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+    fn read_entries_unlocked(&self) -> Result<Arc<Entries>, ForgeError> {
         let path = self.entries_path();
         if !path.exists() {
             return Ok(Arc::default());
@@ -2002,7 +2001,7 @@ impl LedgerStream {
     }
 
     /// The entries the file holds now, with their chain and MMR checked. The caller holds the stream lock.
-    fn verified_entries_unlocked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+    fn verified_entries_unlocked(&self) -> Result<Arc<Entries>, ForgeError> {
         let (entries, mmr) = crate::parsed::verified_entries(&self.entries_path())?;
         if self.load_mmr()? != mmr {
             return Err(ForgeError::Internal(
@@ -2021,7 +2020,7 @@ impl LedgerStream {
     /// A symbolic link at the stream directory, entries, lock or MMR path is refused. That is a
     /// check-then-open, not an anchored no-follow open (the standard library offers none without
     /// platform code), so a link swapped in between the check and the read is residual risk.
-    pub fn verified_snapshot_locked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+    pub fn verified_snapshot_locked(&self) -> Result<Arc<Entries>, ForgeError> {
         let dir = self.root.join("ledgers").join(&self.ledger_id);
         for path in [
             dir.clone(),

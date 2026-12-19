@@ -55,7 +55,7 @@ use sea_forge_authority::qualification::{
     QualificationFact,
 };
 use sea_forge_core::errors::ForgeError;
-use sea_forge_ledger::{LedgerEntry, LedgerStream};
+use sea_forge_ledger::{Entries, LedgerEntry, LedgerStream};
 use sea_forge_settlement::comparison::{
     ComparisonOutcome, ComparisonSettlement, COMPARISON_SETTLEMENT_KIND,
 };
@@ -136,7 +136,7 @@ pub fn export_qualifying_settlements(root: &Path) -> Result<CepExport, ForgeErro
 /// Project a set of committed authority-ledger entries into qualifying CEP envelopes plus the
 /// exclusion summary. Pure and deterministic: the same entries always yield byte-identical
 /// envelopes (ids derived from source payload hashes, timestamps from `committed_at`).
-pub fn project_entries(entries: &[LedgerEntry]) -> CepExport {
+pub fn project_entries(entries: &Entries) -> CepExport {
     let facts = qualification_losses_in(entries);
     // Accepted criterion dependencies indexed once per snapshot, by operation and in ledger
     // order, so a settled packet's Q48 check never rescans the whole snapshot per packet.
@@ -502,11 +502,7 @@ fn asserts_obligation(allowed: &AllowedOperation) -> bool {
 /// Lineage for a synthesized envelope: the governing decision, preceded by the operation's final
 /// packet envelope when one was committed for the same operation (never for an obligation, whose
 /// lineage is exactly its decision).
-fn synthesized_lineage(
-    entries: &[LedgerEntry],
-    allowed: &AllowedOperation,
-    op: &str,
-) -> Vec<String> {
+fn synthesized_lineage(entries: &Entries, allowed: &AllowedOperation, op: &str) -> Vec<String> {
     if asserts_obligation(allowed) {
         return vec![allowed.decision_envelope_id.clone()];
     }
@@ -655,7 +651,7 @@ fn finish_envelope(
 
 fn project_packet(
     entry: &LedgerEntry,
-    entries: &[LedgerEntry],
+    entries: &Entries,
     facts: &[QualificationFact],
     accepted_deps_by_operation: &std::collections::HashMap<String, Vec<RecordRef>>,
     envelopes: &mut Vec<Value>,
@@ -754,7 +750,7 @@ fn project_packet(
 
 fn project_criterion(
     entry: &LedgerEntry,
-    entries: &[LedgerEntry],
+    entries: &Entries,
     facts: &[QualificationFact],
     envelopes: &mut Vec<Value>,
     summary: &mut CepExportSummary,
@@ -883,7 +879,7 @@ fn criterion_envelope(
     decision: &CriterionDecision,
     op: &str,
     allowed: &AllowedOperation,
-    entries: &[LedgerEntry],
+    entries: &Entries,
 ) -> Value {
     let suffix = deterministic_suffix(entry);
     let question_id = format!("q-criterion-{op}");
@@ -1046,7 +1042,7 @@ fn criterion_envelope(
 /// must resolve to a committed criterion decision or comparison settlement (recursively); all
 /// resolved rounds must join to one governing operation.
 fn comparison_join(
-    entries: &[LedgerEntry],
+    entries: &Entries,
     settlement: &ComparisonSettlement,
 ) -> Result<(String, Vec<RecordRef>), String> {
     let mut ops: BTreeSet<String> = BTreeSet::new();
@@ -1175,7 +1171,7 @@ fn render_exclusions(settlement: &ComparisonSettlement) -> Vec<String> {
 
 fn project_comparison(
     entry: &LedgerEntry,
-    entries: &[LedgerEntry],
+    entries: &Entries,
     facts: &[QualificationFact],
     envelopes: &mut Vec<Value>,
     summary: &mut CepExportSummary,
@@ -1312,7 +1308,7 @@ fn comparison_envelope(
     settlement: &ComparisonSettlement,
     op: &str,
     allowed: &AllowedOperation,
-    entries: &[LedgerEntry],
+    entries: &Entries,
 ) -> Value {
     let suffix = deterministic_suffix(entry);
     let question_id = format!("q-comparison-{op}");

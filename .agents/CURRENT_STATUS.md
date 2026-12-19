@@ -1,22 +1,21 @@
 # Current status
 
-**Status revision:** 567
+**Status revision:** 568
 
-**Stage:** Listing approvals no longer costs the square of the ledger
+**Stage:** One key index in the ledger cache replaces searches of the whole history
 
-**Summary:** The desk and the Workbench ask for open approvals every two seconds. Each answer took every decision ever made and searched the whole ledger for each, which kept an idle SEA-Forge at 35% of a core with 2,800 ledgers. It now looks decisions up by key and considers escalations only. Plain ledger reads also skip reading an unchanged file again for up to 10 s; checked reads still compare the whole file every time.
+**Summary:** Each question about one operation or approval searched the whole ledger, in about fifteen hand-written places, so listing approvals cost the square of the history. The cache of parsed entries now also knows where each idempotency key is, and every such lookup uses it. Plain reads still skip an unchanged file for up to 10 s, and checked reads still compare the whole file.
 
 **Verified:**
 
-- Worker: all sea-forge-ledger and sea-forge-authority tests pass
-- Packaged build of the first change alone: idle reads fell from 50 to 3.7 MB per second, processor use stayed at 35%
+- Worker: the whole workspace compiles with all targets
+- Connected stack with the first two changes: idle SEA-Forge fell from 35 to 4.4 percent of a core and from 50 to 3.9 MB read per second
 
 **Limits:**
 
 - Where the system has no change time (Windows), every read compares as before
-- Processor use after the second change is not measured yet
 
-**Next:** Hosted CI, measure the x86 package in the connected stack, release 0.8.2
+**Next:** Hosted CI, merge, release 0.8.2
 
 **Evidence:**
 

@@ -660,12 +660,11 @@ pub fn settle(
             "cep-evidence:{}",
             packet["envelope_id"].as_str().unwrap_or_default()
         );
-        let stored = entries
-            .iter()
-            .find(|e| e.idempotency_key.as_deref() == Some(key.as_str()));
-        let settled = entries.iter().any(|e| {
-            e.idempotency_key.as_deref() == Some(format!("cep-settle-final:{op}").as_str())
-        });
+        let stored = entries.with_key(&key).next();
+        let settled = entries
+            .with_key(&format!("cep-settle-final:{op}"))
+            .next()
+            .is_some();
         match stored {
             Some(done) => packet = done.payload.clone(),
             None if settled => {

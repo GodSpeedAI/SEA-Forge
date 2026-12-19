@@ -14,12 +14,72 @@
 use crate::types::{parse_entry_lines, EntryChain, LedgerEntry, MmrState};
 use sea_forge_core::errors::ForgeError;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, Read, Seek},
+    ops::Deref,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
+
+/// The entries of a stream in order, and where each idempotency key is. A lookup by key does not grow with the
+/// stream, so no caller searches the history to answer what is true now.
+#[derive(Debug, Default, Clone)]
+pub struct Entries {
+    list: Vec<LedgerEntry>,
+    by_key: HashMap<String, Vec<usize>>,
+}
+
+impl Entries {
+    /// The entries with this idempotency key, oldest first. Records of different kinds may share one.
+    pub fn with_key<'e>(&'e self, key: &str) -> impl Iterator<Item = &'e LedgerEntry> + 'e {
+        let places = self.by_key.get(key).map_or(&[][..], Vec::as_slice);
+        places.iter().map(|at| &self.list[*at])
+    }
+
+    /// The first entry of this kind with this idempotency key.
+    pub fn of_kind<'e>(&'e self, record_kind: &str, key: &str) -> Option<&'e LedgerEntry> {
+        self.with_key(key).find(|e| e.record_kind == record_kind)
+    }
+}
+
+impl Extend<LedgerEntry> for Entries {
+    fn extend<I: IntoIterator<Item = LedgerEntry>>(&mut self, entries: I) {
+        for entry in entries {
+            if let Some(key) = &entry.idempotency_key {
+                self.by_key
+                    .entry(key.clone())
+                    .or_default()
+                    .push(self.list.len());
+            }
+            self.list.push(entry);
+        }
+    }
+}
+
+impl From<Vec<LedgerEntry>> for Entries {
+    fn from(list: Vec<LedgerEntry>) -> Self {
+        let mut entries = Self::default();
+        entries.extend(list);
+        entries
+    }
+}
+
+impl Deref for Entries {
+    type Target = [LedgerEntry];
+    fn deref(&self) -> &[LedgerEntry] {
+        &self.list
+    }
+}
+
+impl<'e> IntoIterator for &'e Entries {
+    type Item = &'e LedgerEntry;
+    type IntoIter = std::slice::Iter<'e, LedgerEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
 
 /// Streams kept at once. The one read longest ago makes room for a new one.
 const KEPT_STREAMS: usize = 32;
@@ -58,7 +118,7 @@ pub(crate) fn stamp(_: &File) -> Option<Stamp> {
 struct Parsed {
     /// Whole lines only: an unfinished last line is parsed again on each read.
     bytes: Vec<u8>,
-    entries: Arc<Vec<LedgerEntry>>,
+    entries: Arc<Entries>,
     /// What was checked of `entries`, when a reader asked for checked entries.
     chain: EntryChain,
     /// The file that holds exactly `bytes`, and when all of it was last compared.
@@ -86,7 +146,7 @@ fn slot(path: &Path) -> Slot {
 }
 
 /// All entries of the stream file at `path`. The caller holds the stream lock, as for any read of the file.
-pub(crate) fn read_entries(path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+pub(crate) fn read_entries(path: &Path) -> Result<Arc<Entries>, ForgeError> {
     let slot = slot(path);
     let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((known, compared)) = parsed.known {
@@ -118,9 +178,7 @@ pub(crate) fn appended(path: &Path, file: &File, before: Option<Stamp>, line: &[
 }
 
 /// The same entries with their chain checked, and the MMR they commit to.
-pub(crate) fn verified_entries(
-    path: &Path,
-) -> Result<(Arc<Vec<LedgerEntry>>, MmrState), ForgeError> {
+pub(crate) fn verified_entries(path: &Path) -> Result<(Arc<Entries>, MmrState), ForgeError> {
     let slot = slot(path);
     let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
     let entries = parsed.read(path)?;
@@ -156,7 +214,7 @@ fn continues(file: &mut File, seen: &[u8]) -> io::Result<bool> {
 }
 
 impl Parsed {
-    fn read(&mut self, path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+    fn read(&mut self, path: &Path) -> Result<Arc<Entries>, ForgeError> {
         let failed = |e| ForgeError::io("read entries", e);
         let mut file = File::open(path).map_err(failed)?;
         let compared = Instant::now();
@@ -218,6 +276,51 @@ mod tests {
     /// Files changed twice within one tick of the system clock can have the same change time.
     fn tick() {
         std::thread::sleep(Duration::from_millis(20));
+    }
+
+    #[test]
+    fn a_key_finds_its_entries_after_appends_by_anyone_and_after_an_edit_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        let check = |entries: &Entries| {
+            for entry in entries.iter() {
+                let Some(key) = entry.idempotency_key.as_deref() else {
+                    continue;
+                };
+                let searched: Vec<_> = entries
+                    .iter()
+                    .filter(|e| e.idempotency_key.as_deref() == Some(key))
+                    .collect();
+                assert_eq!(entries.with_key(key).collect::<Vec<_>>(), searched);
+                assert_eq!(
+                    entries.of_kind(&entry.record_kind, key),
+                    searched
+                        .iter()
+                        .copied()
+                        .find(|e| e.record_kind == entry.record_kind)
+                );
+            }
+        };
+        let commit = |kind: &str, key: &str| {
+            stream
+                .commit_typed_new(kind, key, vec![], &json!({"kind": kind}), vec![])
+                .unwrap();
+        };
+        commit("first", "shared");
+        check(&stream.read_entries().unwrap());
+        commit("second", "shared");
+        commit("second", "own");
+        let entries = stream.read_entries().unwrap();
+        check(&entries);
+        assert_eq!(entries.with_key("shared").count(), 2);
+        assert!(entries.of_kind("first", "own").is_none());
+        assert!(entries.with_key("absent").next().is_none());
+
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("\"shared\"", "\"edited\"")).unwrap();
+        let entries = stream.read_entries().unwrap();
+        assert_eq!(entries.with_key("shared").count(), 0);
+        assert_eq!(entries.with_key("edited").count(), 2);
     }
 
     #[test]

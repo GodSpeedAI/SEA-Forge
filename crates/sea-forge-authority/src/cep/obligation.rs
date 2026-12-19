@@ -159,7 +159,7 @@ fn inline(row: &SourceRow) -> Option<&Value> {
 
 /// When SEA-Forge first received execution evidence for the operation: no run before it saw the effect.
 fn execution_floor(
-    entries: &[sea_forge_ledger::LedgerEntry],
+    entries: &sea_forge_ledger::Entries,
     operation_id: &str,
 ) -> Result<Option<time::OffsetDateTime>, CepAuthorityError> {
     entries
@@ -319,7 +319,7 @@ pub struct ClosureAck {
 impl CepAuthorityService<'_> {
     fn obligation_for(
         &self,
-        entries: &[sea_forge_ledger::LedgerEntry],
+        entries: &sea_forge_ledger::Entries,
         operation_id: &str,
     ) -> Result<(super::AllowedOperation, Obligation), CepAuthorityError> {
         let allowed = allowed_operation(entries, operation_id).ok_or_else(|| {
@@ -361,9 +361,7 @@ impl CepAuthorityService<'_> {
         let entries = ledger.read_entries()?;
         let (_, obligation) = self.obligation_for(&entries, operation_id)?;
         let key = format!("{CLOSURE_KEY}{operation_id}");
-        if let Some(done) = entries.iter().find(|e| {
-            e.record_kind == CLOSURE_KIND && e.idempotency_key.as_deref() == Some(key.as_str())
-        }) {
+        if let Some(done) = entries.of_kind(CLOSURE_KIND, &key) {
             // A stored closure is released only to a caller still authorized to settle.
             self.authorize_settlement_replay(operation_id, caller)?;
             return Ok(closure_ack(done, &obligation, true));
@@ -416,10 +414,7 @@ impl CepAuthorityService<'_> {
         let _ = ledger.commit_typed_new(CLOSURE_KIND, key.clone(), subjects, &record, vec![]);
         let entries = ledger.read_entries()?;
         let done = entries
-            .iter()
-            .find(|e| {
-                e.record_kind == CLOSURE_KIND && e.idempotency_key.as_deref() == Some(key.as_str())
-            })
+            .of_kind(CLOSURE_KIND, &key)
             .ok_or_else(|| CepAuthorityError::Internal("closure was not committed".into()))?;
         Ok(closure_ack(done, &obligation, false))
     }
@@ -446,10 +441,7 @@ impl CepAuthorityService<'_> {
         let entries = ledger.read_entries()?;
         let (allowed, obligation) = self.obligation_for(&entries, operation_id)?;
         let final_key = format!("{SETTLE_SUFFIX_FINAL}{operation_id}");
-        if let Some(done) = entries
-            .iter()
-            .find(|e| e.idempotency_key.as_deref() == Some(final_key.as_str()))
-        {
+        if let Some(done) = entries.with_key(&final_key).next() {
             let ingress = VerifiedSettlementIngress::verified(
                 SettlementIngress::ObligationClosure,
                 SettlementTransport::None,
@@ -658,12 +650,9 @@ impl CepAuthorityService<'_> {
             Err(_) => {
                 // A concurrent settlement won: report it, never a second one.
                 let entries = ledger.read_entries()?;
-                let done = entries
-                    .iter()
-                    .find(|e| e.idempotency_key.as_deref() == Some(final_key.as_str()))
-                    .ok_or_else(|| {
-                        CepAuthorityError::Internal("settlement was not committed".into())
-                    })?;
+                let done = entries.with_key(&final_key).next().ok_or_else(|| {
+                    CepAuthorityError::Internal("settlement was not committed".into())
+                })?;
                 return Ok(SettlementOutcome {
                     status: settlement_status_of(&done.payload),
                     final_status: true,
@@ -718,11 +707,11 @@ mod execution_floor_tests {
 
     #[test]
     fn execution_floor_selects_earliest_matching_timestamp() {
-        let rows = vec![
+        let rows = sea_forge_ledger::Entries::from(vec![
             entry("2024-01-02T04:04:05+01:00", "op"),
             entry("2024-01-02T03:04:06Z", "op"),
             entry("invalid", "other"),
-        ];
+        ]);
         assert_eq!(
             execution_floor(&rows, "op").unwrap(),
             parse_time("2024-01-02T03:04:05Z")
@@ -733,7 +722,7 @@ mod execution_floor_tests {
     fn execution_floor_rejects_invalid_matching_evidence_instead_of_shifting() {
         let valid = entry("2017-01-01T00:00:00Z", "op");
         for invalid in ["2016-12-31T23:59:60Z", "invalid"] {
-            let rows = vec![valid.clone(), entry(invalid, "op")];
+            let rows = sea_forge_ledger::Entries::from(vec![valid.clone(), entry(invalid, "op")]);
             assert!(execution_floor(&rows, "op").is_err());
         }
     }

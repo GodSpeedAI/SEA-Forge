@@ -711,11 +711,7 @@ pub fn commit_transition_terminal(
         let stream = LedgerStream::open(root, format!("case-{}", terminal.case_id), actor)?;
         let prior = stream
             .read_entries()?
-            .iter()
-            .find(|entry| {
-                entry.record_kind == "artifact_transition_terminal"
-                    && entry.idempotency_key.as_deref() == Some(terminal.pending_key.as_str())
-            })
+            .of_kind("artifact_transition_terminal", &terminal.pending_key)
             .cloned()
             .ok_or_else(|| {
                 m8_error(
