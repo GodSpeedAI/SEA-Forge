@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.8.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.7.0...v0.8.0) (2026-12-19)
+
+
+### Features
+
+* **authority:** actor-scoped request identity, audit allowlist and receipt recovery ([#117](https://github.com/GodSpeedAI/SEA-Forge/issues/117)) ([#253](https://github.com/GodSpeedAI/SEA-Forge/issues/253)) ([bccaf6f](https://github.com/GodSpeedAI/SEA-Forge/commit/bccaf6f58ebd7bec6196b39e6620b8a2d71d03d3))
+* **authority:** prove settlement receipts and keep signing away from workload uids ([#117](https://github.com/GodSpeedAI/SEA-Forge/issues/117)) ([#252](https://github.com/GodSpeedAI/SEA-Forge/issues/252)) ([bbd63ea](https://github.com/GodSpeedAI/SEA-Forge/commit/bbd63ea16ae4cd79ab2ee8ba7f2cf99e57a60f61))
+* **authority:** read-only authority_preview verb ([#111](https://github.com/GodSpeedAI/SEA-Forge/issues/111)) ([#248](https://github.com/GodSpeedAI/SEA-Forge/issues/248)) ([1a5e090](https://github.com/GodSpeedAI/SEA-Forge/commit/1a5e0908912912acbdaaa26fff7188102e1c9746))
+* **authority:** trace correlation through CEP decisions and dispatch logs ([#142](https://github.com/GodSpeedAI/SEA-Forge/issues/142)) ([#243](https://github.com/GodSpeedAI/SEA-Forge/issues/243)) ([360f465](https://github.com/GodSpeedAI/SEA-Forge/commit/360f465c30cf7f154d613ba250f27a66e2d0976c))
+* converge governed execution on the evidence-chain path ([#201](https://github.com/GodSpeedAI/SEA-Forge/issues/201)) ([#236](https://github.com/GodSpeedAI/SEA-Forge/issues/236)) ([297a313](https://github.com/GodSpeedAI/SEA-Forge/commit/297a31333039f8374f3100533d61ea035a1a82b5)), closes [#203](https://github.com/GodSpeedAI/SEA-Forge/issues/203) [#210](https://github.com/GodSpeedAI/SEA-Forge/issues/210) [#212](https://github.com/GodSpeedAI/SEA-Forge/issues/212) [#216](https://github.com/GodSpeedAI/SEA-Forge/issues/216) [#223](https://github.com/GodSpeedAI/SEA-Forge/issues/223) [#228](https://github.com/GodSpeedAI/SEA-Forge/issues/228) [#230](https://github.com/GodSpeedAI/SEA-Forge/issues/230)
+* experiment rules ([#208](https://github.com/GodSpeedAI/SEA-Forge/issues/208)), evidence-path driver ([#204](https://github.com/GodSpeedAI/SEA-Forge/issues/204)) and EGM packages ([#235](https://github.com/GodSpeedAI/SEA-Forge/issues/235)) ([05762ed](https://github.com/GodSpeedAI/SEA-Forge/commit/05762ed64773faf8dad82fd2ad2ec891577835d8))
+* **experiment:** measurement validity and T003 qualification ([#166](https://github.com/GodSpeedAI/SEA-Forge/issues/166)) ([#251](https://github.com/GodSpeedAI/SEA-Forge/issues/251)) ([0fe9454](https://github.com/GodSpeedAI/SEA-Forge/commit/0fe9454092676fd87b2ef4bfde5ba4524db2f52f))
+* **experiment:** per-run cap hit counts as a failed run when the contract declares it ([#166](https://github.com/GodSpeedAI/SEA-Forge/issues/166)) ([#256](https://github.com/GodSpeedAI/SEA-Forge/issues/256)) ([7e7a6e4](https://github.com/GodSpeedAI/SEA-Forge/commit/7e7a6e4de865a15a863525fb65ac62be8051edde))
+* **experiment:** run Loop 1 as an experiment Task on the converged path ([#166](https://github.com/GodSpeedAI/SEA-Forge/issues/166)) ([#250](https://github.com/GodSpeedAI/SEA-Forge/issues/250)) ([1847c7c](https://github.com/GodSpeedAI/SEA-Forge/commit/1847c7c45987a4e6bde31599bf8e6d71e0d6d180))
+* **godspeed:** implement godspeed pair --bootstrap ([#141](https://github.com/GodSpeedAI/SEA-Forge/issues/141)) ([#244](https://github.com/GodSpeedAI/SEA-Forge/issues/244)) ([56ba360](https://github.com/GodSpeedAI/SEA-Forge/commit/56ba360dbfd27e251bc0c293833cdb129b867671))
+* **godspeed:** safe-mode counter and outer-safe-mode doctor check ([#147](https://github.com/GodSpeedAI/SEA-Forge/issues/147)) ([#245](https://github.com/GodSpeedAI/SEA-Forge/issues/245)) ([7234c48](https://github.com/GodSpeedAI/SEA-Forge/commit/7234c48647c9541673bd1dd6191912fa22d1ef0e))
+* **install:** prebuilt sudo-free installer and clean-host acceptance ([#149](https://github.com/GodSpeedAI/SEA-Forge/issues/149)) ([#247](https://github.com/GodSpeedAI/SEA-Forge/issues/247)) ([78934eb](https://github.com/GodSpeedAI/SEA-Forge/commit/78934eb6f4a88b054d879f085937faf20f9e9ddd))
+* **realitytrace:** pin evidence-anchor revision ([#215](https://github.com/GodSpeedAI/SEA-Forge/issues/215)) ([#239](https://github.com/GodSpeedAI/SEA-Forge/issues/239)) ([07af27e](https://github.com/GodSpeedAI/SEA-Forge/commit/07af27e996c2f6d2f298ecf4b5d181872d5c84ec))
+* **realitytrace:** pin the new observation revision and verify the recorded row ([#201](https://github.com/GodSpeedAI/SEA-Forge/issues/201)) ([#237](https://github.com/GodSpeedAI/SEA-Forge/issues/237)) ([217be98](https://github.com/GodSpeedAI/SEA-Forge/commit/217be98bb9a2552d80223601d5c7b8efec7fad06))
+* **realitytrace:** pin WP-33 revision; record Q50-Q53 cutover rulings ([#215](https://github.com/GodSpeedAI/SEA-Forge/issues/215)) ([#238](https://github.com/GodSpeedAI/SEA-Forge/issues/238)) ([39c9ae6](https://github.com/GodSpeedAI/SEA-Forge/commit/39c9ae6e3c8f1821239f03f48fd67686b0174536))
+* **sfwp:** export qualifying settlements through CEP profiles ([#231](https://github.com/GodSpeedAI/SEA-Forge/issues/231)) ([#242](https://github.com/GodSpeedAI/SEA-Forge/issues/242)) ([01bdf73](https://github.com/GodSpeedAI/SEA-Forge/commit/01bdf733b570dddfa61d72bc024fa27d50e332ae))
+* **sfwp:** land wp-23 verified-assignment slice ([#120](https://github.com/GodSpeedAI/SEA-Forge/issues/120)) ([#240](https://github.com/GodSpeedAI/SEA-Forge/issues/240)) ([7c48962](https://github.com/GodSpeedAI/SEA-Forge/commit/7c48962346c234767137c913084d7e8113acdc99))
+* **sfwp:** record-only delegate admission for verified assignments ([#226](https://github.com/GodSpeedAI/SEA-Forge/issues/226)) ([#241](https://github.com/GodSpeedAI/SEA-Forge/issues/241)) ([7e9f9e6](https://github.com/GodSpeedAI/SEA-Forge/commit/7e9f9e6a19d5cc650f52172a8a92713c324fd5ee))
+
+
+### Bug Fixes
+
+* **deps:** bump serde_json to 1.0.157 past RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#194](https://github.com/GodSpeedAI/SEA-Forge/issues/194)) ([26fd568](https://github.com/GodSpeedAI/SEA-Forge/commit/26fd568a7479acaebc24344a3387e92cd9cab63e))
+* **server,cli:** truthful relay refusals, residue digests, rebuilt relay request, planted-uid probe ([#117](https://github.com/GodSpeedAI/SEA-Forge/issues/117)) ([#249](https://github.com/GodSpeedAI/SEA-Forge/issues/249)) ([7db0853](https://github.com/GodSpeedAI/SEA-Forge/commit/7db08533bc3656ffa3ddb5f24c179967c429afe9))
+* **server:** load the governed worlds before the socket opens ([#258](https://github.com/GodSpeedAI/SEA-Forge/issues/258)) ([2ac391b](https://github.com/GodSpeedAI/SEA-Forge/commit/2ac391bc836abaa648d1d7462942db37bb12f52f))
+* **server:** retire terminal correlation records that predate admission claims ([#117](https://github.com/GodSpeedAI/SEA-Forge/issues/117) D4 upgrade path) ([#257](https://github.com/GodSpeedAI/SEA-Forge/issues/257)) ([b27f3c7](https://github.com/GodSpeedAI/SEA-Forge/commit/b27f3c7963bc3a4ed193902eb45d7bc55025c409))
+
+
+### Performance Improvements
+
+* **ledger:** parse only the rows added since the last read ([#259](https://github.com/GodSpeedAI/SEA-Forge/issues/259)) ([13c1901](https://github.com/GodSpeedAI/SEA-Forge/commit/13c1901fe51bd101648915eb834d4e2e206cd211))
+
 ## [0.7.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.6.0...v0.7.0) (2026-12-06)
 
 
