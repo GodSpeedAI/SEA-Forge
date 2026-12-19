@@ -1893,6 +1893,10 @@ async fn run_inner(
     if let Some(signing) = &config.ledger_signing {
         cep_authority::publish_ledger_trust(signing, &socket_path, socket_gid)?;
     }
+    {
+        let (config, root) = (config.clone(), config.root.clone());
+        tokio::task::spawn_blocking(move || cep_authority::preload_worlds(&config, &root)).await?;
+    }
     // The case-advance supervisor is opt-in (D-3): capture the startup
     // snapshot before `config` moves into the state. A config reload does
     // not spawn, stop, resize, or re-attribute a running supervisor — that
