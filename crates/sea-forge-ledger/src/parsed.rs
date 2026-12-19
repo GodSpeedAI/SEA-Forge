@@ -1,10 +1,15 @@
 //! Ledger files already parsed, and checked, by this process.
 //!
 //! Every authority decision reads its stream several times, and a stream only grows. Parsing and hashing it from
-//! the start each time made one decision cost as much as the whole history before it. A read here still takes the
-//! whole file from disk and compares it with the bytes seen before, so it returns exactly what the file holds now,
-//! an edit in place included: the first byte that differs makes every line new again. Only work on lines that are
-//! the same bytes is saved, and parsing and hashing the same bytes gives the same answer.
+//! the start each time made one decision cost as much as the whole history before it.
+//!
+//! A checked read still takes the whole file from disk and compares it with the bytes seen before, so it judges
+//! exactly what the file holds now, an edit in place included: the first byte that differs makes every line new
+//! again. Only work on lines that are the same bytes is saved.
+//!
+//! A plain read proves nothing about its lines. It skips even the comparison while the system says that the file has
+//! not changed since the last one, for `COMPARED_FOR` at most: a server that is asked for its open approvals every
+//! two seconds would otherwise read its whole history each time. A write by anyone else changes what the system says.
 
 use crate::types::{parse_entry_lines, EntryChain, LedgerEntry, MmrState};
 use sea_forge_core::errors::ForgeError;
@@ -13,10 +18,41 @@ use std::{
     io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// Streams kept at once. The one read longest ago makes room for a new one.
 const KEPT_STREAMS: usize = 32;
+
+/// How long plain reads may rely on the last comparison of the whole file.
+const COMPARED_FOR: Duration = Duration::from_secs(10);
+
+/// Which file this is, its size, and when it was last changed. A program cannot set the change time (ctime).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Stamp {
+    file: (u64, u64),
+    size: u64,
+    changed: [(i64, i64); 2],
+}
+
+/// `None` where the system has no change time: every read compares there.
+#[cfg(unix)]
+pub(crate) fn stamp(file: &File) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(Stamp {
+        file: (meta.dev(), meta.ino()),
+        size: meta.size(),
+        changed: [
+            (meta.mtime(), meta.mtime_nsec()),
+            (meta.ctime(), meta.ctime_nsec()),
+        ],
+    })
+}
+#[cfg(not(unix))]
+pub(crate) fn stamp(_: &File) -> Option<Stamp> {
+    None
+}
 
 #[derive(Default)]
 struct Parsed {
@@ -25,6 +61,8 @@ struct Parsed {
     entries: Arc<Vec<LedgerEntry>>,
     /// What was checked of `entries`, when a reader asked for checked entries.
     chain: EntryChain,
+    /// The file that holds exactly `bytes`, and when all of it was last compared.
+    known: Option<(Stamp, Instant)>,
 }
 
 type Slot = Arc<Mutex<Parsed>>;
@@ -51,7 +89,32 @@ fn slot(path: &Path) -> Slot {
 pub(crate) fn read_entries(path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
     let slot = slot(path);
     let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((known, compared)) = parsed.known {
+        let now = File::open(path).map_err(|e| ForgeError::io("read entries", e))?;
+        if compared.elapsed() < COMPARED_FOR && stamp(&now) == Some(known) {
+            return Ok(parsed.entries.clone());
+        }
+    }
     parsed.read(path)
+}
+
+/// This process has just added `line` to `file`, which had the stamp `before`. The caller holds the exclusive stream
+/// lock since before it took that stamp.
+pub(crate) fn appended(path: &Path, file: &File, before: Option<Stamp>, line: &[u8]) {
+    let slot = slot(path);
+    let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some((known, compared)) = parsed.known.take() else {
+        return;
+    };
+    let (Some(after), Ok(added)) = (stamp(file), parse_entry_lines(line)) else {
+        return;
+    };
+    if before != Some(known) || after.size != known.size + line.len() as u64 {
+        return;
+    }
+    parsed.bytes.extend_from_slice(line);
+    Arc::make_mut(&mut parsed.entries).extend(added);
+    parsed.known = Some((after, compared));
 }
 
 /// The same entries with their chain checked, and the MMR they commit to.
@@ -96,6 +159,9 @@ impl Parsed {
     fn read(&mut self, path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         let failed = |e| ForgeError::io("read entries", e);
         let mut file = File::open(path).map_err(failed)?;
+        let compared = Instant::now();
+        let before = stamp(&file);
+        self.known = None;
         if !continues(&mut file, &self.bytes).map_err(failed)? {
             *self = Self::default();
             file.rewind().map_err(failed)?;
@@ -113,6 +179,9 @@ impl Parsed {
             Arc::make_mut(&mut self.entries).extend(added);
         }
         self.bytes.extend_from_slice(&bytes[..whole]);
+        if whole == bytes.len() && stamp(&file) == before {
+            self.known = before.map(|stamp| (stamp, compared));
+        }
         let mut entries = self.entries.clone();
         if !unfinished.is_empty() {
             Arc::make_mut(&mut entries).extend(unfinished);
@@ -146,6 +215,40 @@ mod tests {
             .collect()
     }
 
+    /// Files changed twice within one tick of the system clock can have the same change time.
+    fn tick() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    #[test]
+    fn plain_reads_compare_the_file_again_after_a_while_and_checked_reads_always() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 2);
+        let slot = slot(&path);
+        let compared = || slot.lock().unwrap().known.map(|(_, at)| at);
+        assert_eq!(numbers(&stream), [0, 1]);
+        let first = compared();
+        assert_eq!(first.is_some(), cfg!(unix));
+        if !cfg!(unix) {
+            return;
+        }
+        // A line of this process is known without reading the others again.
+        stream
+            .append("note", vec![], json!({ "n": 2 }), vec![])
+            .unwrap();
+        assert_eq!(numbers(&stream), [0, 1, 2]);
+        assert_eq!(compared(), first);
+        stream.verify().unwrap();
+        assert!(compared() > first);
+        let long_ago = Instant::now().checked_sub(COMPARED_FOR);
+        if let (Some((_, at)), Some(long_ago)) = (&mut slot.lock().unwrap().known, long_ago) {
+            *at = long_ago;
+        }
+        let second = compared();
+        assert_eq!(numbers(&stream), [0, 1, 2]);
+        assert!(compared() > second);
+    }
+
     #[test]
     fn every_read_says_what_the_file_holds_now() {
         let root = tempfile::tempdir().unwrap();
@@ -154,6 +257,7 @@ mod tests {
         let original = fs::read_to_string(&path).unwrap();
 
         // Same length, same last line: only the bytes of an early row differ.
+        tick();
         fs::write(&path, original.replacen("{\"n\":0}", "{\"n\":7}", 1)).unwrap();
         assert_eq!(numbers(&stream), [7, 1, 2]);
         assert!(stream.verify().is_err());

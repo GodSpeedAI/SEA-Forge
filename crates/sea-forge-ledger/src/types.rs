@@ -1969,6 +1969,7 @@ impl LedgerStream {
             .append(true)
             .open(&path)
             .map_err(|e| ForgeError::io("open entries", e))?;
+        let before = crate::parsed::stamp(&file);
         let mut bytes =
             serde_json::to_vec(entry).map_err(|e| ForgeError::Serialization(e.to_string()))?;
         bytes.push(b'\n');
@@ -1976,6 +1977,7 @@ impl LedgerStream {
             .and_then(|_| file.flush())
             .and_then(|_| file.sync_all())
             .map_err(|e| ForgeError::io("write entry", e))?;
+        crate::parsed::appended(&path, &file, before, &bytes);
         drop(file);
         if let Some(parent) = path.parent() {
             let _ = fs::File::open(parent).and_then(|f| f.sync_all());
