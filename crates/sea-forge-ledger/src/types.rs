@@ -217,8 +217,52 @@ impl MmrState {
     }
 }
 
+/// One committed entry. A clone shares the row, so a list of a whole stream is cheap to copy. A change through a
+/// clone makes its own row first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerEntry(Arc<LedgerRow>);
+
+impl LedgerEntry {
+    /// The row itself, copied only while another clone still shares it.
+    pub fn into_row(self) -> LedgerRow {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
+impl From<LedgerRow> for LedgerEntry {
+    fn from(row: LedgerRow) -> Self {
+        Self(Arc::new(row))
+    }
+}
+
+impl std::ops::Deref for LedgerEntry {
+    type Target = LedgerRow;
+    fn deref(&self) -> &LedgerRow {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for LedgerEntry {
+    fn deref_mut(&mut self) -> &mut LedgerRow {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for LedgerEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LedgerEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        LedgerRow::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// What an entry holds, as written on its line.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct LedgerEntry {
+pub struct LedgerRow {
     pub version: String,
     pub ledger_id: String,
     pub entry_ulid: String,
@@ -242,7 +286,15 @@ pub struct LedgerEntry {
 
 impl LedgerEntry {
     pub fn committed_ref(&self) -> CommittedRecordRef {
-        committed_record_ref(self.clone())
+        CommittedRecordRef {
+            ledger_id: self.ledger_id.clone(),
+            record_kind: self.record_kind.clone(),
+            entry_ulid: self.entry_ulid.clone(),
+            record_ulid: self.record_ulid.clone(),
+            append_ordinal: self.append_ordinal,
+            entry_hash: self.entry_hash.clone(),
+            payload_hash: self.payload_hash.clone(),
+        }
     }
 }
 
@@ -1260,7 +1312,7 @@ impl LedgerStream {
                 };
                 (
                     acknowledged.end_offset,
-                    Some(acknowledged_entry.entry_hash),
+                    Some(acknowledged_entry.entry_hash.clone()),
                     Some(acknowledged.clone()),
                 )
             } else {
@@ -1296,15 +1348,7 @@ impl LedgerStream {
     ) -> Result<CommittedRecordRef, ForgeError> {
         let payload = serde_json::to_value(record)?;
         let entry = self.append(record_kind, subject_refs, payload, authority_refs)?;
-        Ok(CommittedRecordRef {
-            ledger_id: entry.ledger_id,
-            record_kind: entry.record_kind,
-            entry_ulid: entry.entry_ulid,
-            record_ulid: entry.record_ulid,
-            append_ordinal: entry.append_ordinal,
-            entry_hash: entry.entry_hash,
-            payload_hash: entry.payload_hash,
-        })
+        Ok(entry.committed_ref())
     }
 
     pub fn commit_typed_once<T: Serialize>(
@@ -1334,7 +1378,7 @@ impl LedgerStream {
                         "ledger_integrity_error: idempotency key payload conflict".into(),
                     ));
                 }
-                return Ok(committed_record_ref(entry.clone()));
+                return Ok(entry.committed_ref());
             }
 
             self.append_under_lock(
@@ -1344,7 +1388,7 @@ impl LedgerStream {
                 payload,
                 authority_refs,
             )
-            .map(committed_record_ref)
+            .map(|entry| entry.committed_ref())
         })
     }
 
@@ -1380,7 +1424,7 @@ impl LedgerStream {
                 payload,
                 authority_refs,
             )
-            .map(committed_record_ref)
+            .map(|entry| entry.committed_ref())
         })
     }
 
@@ -1894,7 +1938,7 @@ impl LedgerStream {
         let mmr_state = self.load_mmr()?;
         let mmr_leaf_index = mmr_state.leaf_count;
 
-        let mut entry = LedgerEntry {
+        let mut entry = LedgerRow {
             version: RECORD_VERSION.into(),
             ledger_id: self.ledger_id.clone(),
             entry_ulid,
@@ -1916,6 +1960,7 @@ impl LedgerStream {
         };
         let payload_hash_value = payload_hash(&entry.payload)?;
         entry.payload_hash = payload_hash_value;
+        let mut entry = LedgerEntry::from(entry);
         entry.entry_hash = entry_hash(&entry)?;
         let mmr_state = mmr_state.append(&entry.entry_hash)?;
         // F-04: `entries.jsonl` is the single source of truth; `mmr.json` is a
@@ -2500,18 +2545,6 @@ impl EntryChain {
 
 fn hash_entry(entry: &LedgerEntry) -> String {
     entry.entry_hash.clone()
-}
-
-fn committed_record_ref(entry: LedgerEntry) -> CommittedRecordRef {
-    CommittedRecordRef {
-        ledger_id: entry.ledger_id,
-        record_kind: entry.record_kind,
-        entry_ulid: entry.entry_ulid,
-        record_ulid: entry.record_ulid,
-        append_ordinal: entry.append_ordinal,
-        entry_hash: entry.entry_hash,
-        payload_hash: entry.payload_hash,
-    }
 }
 
 /// Manages multiple ledger streams and creates/verifies global checkpoints.

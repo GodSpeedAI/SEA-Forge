@@ -535,7 +535,8 @@ fn conformance_m3_approve_uses_ledger_truth_not_tampered_compatibility_view() {
             .find(|entry| entry.record_kind == "approval_request")
             .cloned()
             .unwrap()
-            .payload,
+            .payload
+            .clone(),
     )
     .unwrap();
     wrong.approval_id = "apr_wrong_criteria".into();
@@ -591,7 +592,8 @@ fn conformance_m3_approve_uses_ledger_truth_not_tampered_compatibility_view() {
             .rfind(|entry| entry.record_kind == "approval_resolution")
             .cloned()
             .unwrap()
-            .payload,
+            .payload
+            .clone(),
     )
     .unwrap();
     assert_ne!(resolution.decision_id, "auth_tampered");

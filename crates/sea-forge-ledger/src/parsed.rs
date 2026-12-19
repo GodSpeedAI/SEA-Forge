@@ -9,7 +9,8 @@
 use crate::types::{parse_entry_lines, EntryChain, LedgerEntry, MmrState};
 use sea_forge_core::errors::ForgeError;
 use std::{
-    fs,
+    fs::File,
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -70,24 +71,48 @@ pub(crate) fn verified_entries(
     Ok((entries, chain.mmr))
 }
 
+/// Whether `file` starts with `seen`, leaving it just after. The bytes pass through one small buffer, because a
+/// buffer as large as the stream cost more to fill than the comparison itself.
+fn continues(file: &mut File, seen: &[u8]) -> io::Result<bool> {
+    let mut buffer = [0; 64 * 1024];
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let wanted = rest.len().min(buffer.len());
+        let (now, later) = rest.split_at(match file.read(&mut buffer[..wanted]) {
+            Ok(0) => return Ok(false),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        });
+        if buffer[..now.len()] != *now {
+            return Ok(false);
+        }
+        rest = later;
+    }
+    Ok(true)
+}
+
 impl Parsed {
     fn read(&mut self, path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
-        let mut bytes = fs::read(path).map_err(|e| ForgeError::io("read entries", e))?;
-        if !bytes.starts_with(&self.bytes) {
+        let failed = |e| ForgeError::io("read entries", e);
+        let mut file = File::open(path).map_err(failed)?;
+        if !continues(&mut file, &self.bytes).map_err(failed)? {
             *self = Self::default();
+            file.rewind().map_err(failed)?;
         }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(failed)?;
         let whole = bytes
             .iter()
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |at| at + 1);
-        let added = parse_entry_lines(&bytes[self.bytes.len()..whole])?;
+        let added = parse_entry_lines(&bytes[..whole])?;
         let unfinished = parse_entry_lines(&bytes[whole..])?;
-        bytes.truncate(whole);
         if !added.is_empty() {
             // Copies the list only while another caller still holds the one from before.
             Arc::make_mut(&mut self.entries).extend(added);
         }
-        self.bytes = bytes;
+        self.bytes.extend_from_slice(&bytes[..whole]);
         let mut entries = self.entries.clone();
         if !unfinished.is_empty() {
             Arc::make_mut(&mut entries).extend(unfinished);
@@ -101,7 +126,7 @@ mod tests {
     use super::*;
     use crate::types::LedgerStream;
     use serde_json::json;
-    use std::{io::Write, path::PathBuf};
+    use std::{fs, io::Write, path::PathBuf};
 
     fn stream(root: &Path, entries: u64) -> (LedgerStream, PathBuf) {
         let stream = LedgerStream::open(root, "parsed", "test").unwrap();
@@ -165,7 +190,7 @@ mod tests {
         let good = fs::read_to_string(&path).unwrap();
         let mut again = added.clone();
         again.append_ordinal = 4;
-        again.previous_entry_hash = Some(added.entry_hash);
+        again.previous_entry_hash = Some(added.entry_hash.clone());
         let row = serde_json::to_string(&again).unwrap();
         fs::write(&path, format!("{good}{row}\n")).unwrap();
         for _ in 0..2 {
@@ -203,6 +228,21 @@ mod tests {
         }
         fs::write(&path, &original).unwrap();
         assert_eq!(numbers(&stream), [0, 1]);
+    }
+
+    #[test]
+    fn a_grown_list_shares_the_rows_of_the_one_before() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, _) = stream(root.path(), 3);
+        let before = stream.read_entries().unwrap();
+        stream
+            .append("note", vec![], json!({ "n": 3 }), vec![])
+            .unwrap();
+        let after = stream.read_entries().unwrap();
+        assert_eq!((before.len(), after.len()), (3, 4));
+        for (old, new) in before.iter().zip(after.iter()) {
+            assert!(std::ptr::eq(&**old, &**new));
+        }
     }
 
     #[test]

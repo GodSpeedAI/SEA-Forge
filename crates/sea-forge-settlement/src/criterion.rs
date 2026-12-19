@@ -329,8 +329,7 @@ pub fn committed_criterion_decision(
                     .as_deref()
                     .is_some_and(|key| key.starts_with(&prefix))
         })
-        .cloned()
-        .and_then(|entry| serde_json::from_value(entry.payload).ok()))
+        .and_then(|entry| serde::Deserialize::deserialize(&entry.payload).ok()))
 }
 
 /// Every supporting reference a new acceptance relies on: the qualifying observation, the

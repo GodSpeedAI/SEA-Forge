@@ -9,6 +9,6 @@ pub mod types;
 
 pub use types::{
     canonical_json, global_root, AssuranceLevel, CommittedRecordRef, CompatibilityViewState,
-    GlobalCheckpoint, LedgerCheckpoint, LedgerEntry, LedgerManager, LedgerStream, MerkleProof,
-    PreActionAssurance, ViewStatus, WitnessReceipt, SECRET_SENTINELS,
+    GlobalCheckpoint, LedgerCheckpoint, LedgerEntry, LedgerManager, LedgerRow, LedgerStream,
+    MerkleProof, PreActionAssurance, ViewStatus, WitnessReceipt, SECRET_SENTINELS,
 };

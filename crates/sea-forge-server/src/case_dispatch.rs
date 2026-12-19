@@ -681,7 +681,7 @@ fn commit_item_criteria(
             })
             .cloned();
         if let Some(entry) = committed {
-            return serde_json::from_value(entry.payload).map_err(Into::into);
+            return serde_json::from_value(entry.into_row().payload).map_err(Into::into);
         }
     }
 

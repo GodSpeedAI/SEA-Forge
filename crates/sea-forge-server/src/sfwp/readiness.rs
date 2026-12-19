@@ -367,27 +367,23 @@ fn committed_snapshot_source(
         return Ok(None);
     }
     let stream = LedgerStream::open(project_root, "self-model", "readiness-inspect")?;
-    let Some(entry) = stream
-        .read_entries()?
-        .iter()
-        .find(|entry| {
-            entry.record_kind == "self_model_snapshot"
-                && entry
-                    .payload
-                    .get("snapshot_id")
-                    .and_then(|value| value.as_str())
-                    == Some(snapshot.snapshot_id.as_str())
-        })
-        .cloned()
-    else {
+    let entries = stream.read_entries()?;
+    let Some(entry) = entries.iter().find(|entry| {
+        entry.record_kind == "self_model_snapshot"
+            && entry
+                .payload
+                .get("snapshot_id")
+                .and_then(|value| value.as_str())
+                == Some(snapshot.snapshot_id.as_str())
+    }) else {
         return Ok(None);
     };
     Ok(Some(SourceRecordRef {
-        ledger_id: entry.ledger_id,
-        entry_id: entry.entry_ulid,
-        record_kind: entry.record_kind,
+        ledger_id: entry.ledger_id.clone(),
+        entry_id: entry.entry_ulid.clone(),
+        record_kind: entry.record_kind.clone(),
         record_id: snapshot.snapshot_id,
-        digest: entry.payload_hash,
+        digest: entry.payload_hash.clone(),
         freshness: if stale {
             SourceFreshness::Stale
         } else {

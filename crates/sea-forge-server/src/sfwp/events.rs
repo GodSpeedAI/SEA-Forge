@@ -84,7 +84,7 @@ pub fn append_event(
         case_id: stored.case_id,
         run_id: stored.run_id,
         detail: stored.detail,
-        committed_at: entry.committed_at,
+        committed_at: entry.committed_at.clone(),
     })
 }
 

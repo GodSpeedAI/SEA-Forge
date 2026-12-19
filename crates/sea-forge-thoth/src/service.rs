@@ -223,7 +223,7 @@ impl SnapshotView for LedgerSnapshotView {
                     return None;
                 }
                 let decision: RecordedAuthorityDecision =
-                    serde_json::from_value(entry.payload).ok()?;
+                    serde_json::from_value(entry.payload.clone()).ok()?;
                 (decision.authority_decision_ref == authority_decision_ref).then_some(decision)
             })
     }
