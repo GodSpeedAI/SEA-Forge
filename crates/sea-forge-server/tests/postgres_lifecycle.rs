@@ -382,7 +382,6 @@ fn exposure_transition_revokes_issued_sessions_across_episodes_before_gate_retur
         .unwrap()
         .iter()
         .filter(|e| e.record_kind == "database_session_revoked")
-        .cloned()
         .map(|e| e.payload["reason"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(

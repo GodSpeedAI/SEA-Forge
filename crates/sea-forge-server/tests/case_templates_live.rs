@@ -174,8 +174,7 @@ fn ledger_entry_kinds(root: &Path, case_id: &str) -> Vec<String> {
         .read_entries()
         .expect("read case ledger")
         .iter()
-        .cloned()
-        .map(|entry| entry.record_kind)
+        .map(|entry| entry.record_kind.clone())
         .collect()
 }
 

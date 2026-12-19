@@ -5718,8 +5718,7 @@ pub fn settlement_pending_records(
         .read_entries()?
         .iter()
         .filter(|entry| entry.record_kind == SETTLEMENT_PENDING_KIND)
-        .cloned()
-        .map(|entry| serde_json::from_value(entry.payload).map_err(|_| malformed_pending()))
+        .map(|entry| serde_json::from_value(entry.payload.clone()).map_err(|_| malformed_pending()))
         .collect()
 }
 

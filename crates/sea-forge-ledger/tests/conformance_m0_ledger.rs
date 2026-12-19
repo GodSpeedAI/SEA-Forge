@@ -57,10 +57,9 @@ fn prove_and_verify(
                 .read_entries()
                 .unwrap()
                 .iter()
-                .cloned()
                 .skip(start as usize)
                 .take(*size as usize)
-                .map(|e| e.entry_hash)
+                .map(|e| e.entry_hash.clone())
                 .collect();
             let tree = build_tree(&leaves);
             peak_root = tree.last().and_then(|level| level.first()).cloned();

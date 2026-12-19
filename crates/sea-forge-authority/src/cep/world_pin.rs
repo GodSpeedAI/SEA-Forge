@@ -310,8 +310,7 @@ impl CepAuthorityService<'_> {
             .read_entries()?
             .iter()
             .filter(|e| e.record_kind == PIN_ATTEMPT_KIND)
-            .cloned()
-            .map(|e| e.payload)
+            .map(|e| e.payload.clone())
             .collect())
     }
 

@@ -1058,8 +1058,13 @@ async fn t16_4d_isolated_agent_gets_workload_bound_database_session() {
         .map(|entries| {
             entries
                 .iter()
-                .cloned()
-                .map(|e| (e.record_kind, e.payload["reason"].clone(), e.committed_at))
+                .map(|e| {
+                    (
+                        e.record_kind.clone(),
+                        e.payload["reason"].clone(),
+                        e.committed_at.clone(),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1135,8 +1140,7 @@ async fn t16_4d_isolated_agent_gets_workload_bound_database_session() {
         .read_entries()
         .unwrap()
         .iter()
-        .cloned()
-        .map(|e| e.record_kind)
+        .map(|e| e.record_kind.clone())
         .collect();
     // The case context is now exposed to what the issued scope can read.
     let registry =

@@ -722,8 +722,7 @@ mod tests {
         .unwrap()
         .iter()
         .filter(|e| e.record_kind == CRITERION_DECISION_KIND)
-        .cloned()
-        .map(|e| serde_json::from_value(e.payload).unwrap())
+        .map(|e| serde_json::from_value(e.payload.clone()).unwrap())
         .collect();
         assert!(decisions
             .iter()

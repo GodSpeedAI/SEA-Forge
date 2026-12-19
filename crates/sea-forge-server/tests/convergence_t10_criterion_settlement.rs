@@ -313,8 +313,7 @@ fn criterion_decisions(root: &Path) -> Vec<CriterionDecision> {
         .unwrap()
         .iter()
         .filter(|e| e.record_kind == "criterion_decision")
-        .cloned()
-        .map(|e| serde_json::from_value(e.payload).unwrap())
+        .map(|e| serde_json::from_value(e.payload.clone()).unwrap())
         .collect()
 }
 

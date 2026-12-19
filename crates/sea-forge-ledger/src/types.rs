@@ -1963,16 +1963,19 @@ impl LedgerStream {
         if !path.exists() {
             return Ok(());
         }
-        let entries = self.read_entries_unlocked()?;
-        let mmr = check_entry_chain(&entries)?;
-        let stored_mmr = self.load_mmr()?;
-        if stored_mmr != mmr {
+        self.verified_entries_unlocked().map(|_| ())
+    }
+
+    /// The entries the file holds now, with their chain and MMR checked. The caller holds the stream lock.
+    fn verified_entries_unlocked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+        let (entries, mmr) = crate::parsed::verified_entries(&self.entries_path())?;
+        if self.load_mmr()? != mmr {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: mmr root mismatch".into(),
             ));
         }
-        self.verify_legacy_files()?;
-        Ok(())
+        self.verify_legacy_files(&entries)?;
+        Ok(entries)
     }
 
     /// One verified, pinned read of the whole stream, for callers that export a projection of what it
@@ -2008,17 +2011,7 @@ impl LedgerStream {
         lock_file
             .lock_shared()
             .map_err(|error| ForgeError::io("lock ledger stream (shared)", error))?;
-        let result = (|| {
-            let entries = self.read_entries_unlocked()?;
-            let mmr = check_entry_chain(&entries)?;
-            if self.load_mmr()? != mmr {
-                return Err(ForgeError::Internal(
-                    "ledger_integrity_error: mmr root mismatch".into(),
-                ));
-            }
-            self.verify_legacy_files()?;
-            Ok(entries)
-        })();
+        let result = self.verified_entries_unlocked();
         let unlock_result = lock_file
             .unlock()
             .map_err(|error| ForgeError::io("unlock ledger stream", error));
@@ -2028,9 +2021,8 @@ impl LedgerStream {
         }
     }
 
-    fn verify_legacy_files(&self) -> Result<(), ForgeError> {
-        let entries = self.read_entries_unlocked()?;
-        for entry in entries.iter() {
+    fn verify_legacy_files(&self, entries: &[LedgerEntry]) -> Result<(), ForgeError> {
+        for entry in entries {
             if entry.record_kind != "legacy_import" {
                 continue;
             }
@@ -2429,50 +2421,81 @@ fn diagnose_entries(content: &[u8]) -> Result<TailDiagnosis, ForgeError> {
     Ok(TailDiagnosis { scan, entries, mmr })
 }
 
-/// Check ordinals, predecessor links, ULID uniqueness, payload and entry hashes, and MMR leaf indices
-/// of complete entries, returning the MMR they commit to.
+/// Check every complete entry, returning the MMR they commit to.
 fn check_entry_chain(entries: &[LedgerEntry]) -> Result<MmrState, ForgeError> {
-    let mut seen_ulids = std::collections::HashSet::new();
-    let mut previous_hash: Option<String> = None;
-    let mut mmr = MmrState::empty();
-    for (index, entry) in entries.iter().enumerate() {
-        let expected_ordinal = index as u64;
+    let mut chain = EntryChain::default();
+    chain.extend(entries)?;
+    Ok(chain.mmr)
+}
+
+/// The entries of one stream checked so far, from the first: ordinals, predecessor links, ULID uniqueness,
+/// payload and entry hashes, and MMR leaf indices. An entry is judged by its own bytes and by those before
+/// it, so a stream that only grew is checked by checking what was added.
+#[derive(Clone)]
+pub(crate) struct EntryChain {
+    seen_ulids: std::collections::HashSet<String>,
+    previous_hash: Option<String>,
+    pub(crate) mmr: MmrState,
+}
+
+impl Default for EntryChain {
+    fn default() -> Self {
+        Self {
+            seen_ulids: std::collections::HashSet::new(),
+            previous_hash: None,
+            mmr: MmrState::empty(),
+        }
+    }
+}
+
+impl EntryChain {
+    /// Checks the entries of `entries`, the whole stream, that were not checked before. It stops at the first
+    /// bad one, which is then checked again by the next call.
+    pub(crate) fn extend(&mut self, entries: &[LedgerEntry]) -> Result<(), ForgeError> {
+        for entry in &entries[self.seen_ulids.len()..] {
+            self.push(entry)?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, entry: &LedgerEntry) -> Result<(), ForgeError> {
+        let expected_ordinal = self.seen_ulids.len() as u64;
         if entry.append_ordinal != expected_ordinal {
             return Err(ForgeError::Internal(format!(
                 "ledger_integrity_error: ordinal gap at {expected_ordinal}"
             )));
         }
-        if previous_hash.as_ref() != entry.previous_entry_hash.as_ref() {
+        if self.previous_hash.as_ref() != entry.previous_entry_hash.as_ref() {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: predecessor chain break".into(),
             ));
         }
-        if !seen_ulids.insert(entry.entry_ulid.clone()) {
+        if self.seen_ulids.contains(&entry.entry_ulid) {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: duplicate entry_ulid".into(),
             ));
         }
-        let expected_payload_hash = payload_hash(&entry.payload)?;
-        if expected_payload_hash != entry.payload_hash {
+        if payload_hash(&entry.payload)? != entry.payload_hash {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: payload hash mismatch".into(),
             ));
         }
-        let expected_entry_hash = entry_hash(entry)?;
-        if expected_entry_hash != entry.entry_hash {
+        if entry_hash(entry)? != entry.entry_hash {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: entry hash mismatch".into(),
             ));
         }
-        mmr = mmr.append(&entry.entry_hash)?;
+        let mmr = self.mmr.append(&entry.entry_hash)?;
         if mmr.leaf_count - 1 != entry.mmr_leaf_index {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: mmr leaf index mismatch".into(),
             ));
         }
-        previous_hash = Some(entry.entry_hash.clone());
+        self.mmr = mmr;
+        self.seen_ulids.insert(entry.entry_ulid.clone());
+        self.previous_hash = Some(entry.entry_hash.clone());
+        Ok(())
     }
-    Ok(mmr)
 }
 
 fn hash_entry(entry: &LedgerEntry) -> String {

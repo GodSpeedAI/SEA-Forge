@@ -140,8 +140,7 @@ impl Episode {
             .unwrap()
             .iter()
             .filter(|entry| entry.record_kind == kind)
-            .cloned()
-            .map(|entry| entry.payload)
+            .map(|entry| entry.payload.clone())
             .collect()
     }
 

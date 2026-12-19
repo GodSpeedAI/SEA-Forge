@@ -1077,8 +1077,7 @@ pub fn resume_pending_transition(
         .read_entries()?
         .iter()
         .filter(|entry| entry.record_kind == "settlement_declaration")
-        .cloned()
-        .map(|entry| serde_json::from_value::<SettlementDeclaration>(entry.payload))
+        .map(|entry| serde_json::from_value::<SettlementDeclaration>(entry.payload.clone()))
         .collect::<Result<Vec<_>, _>>()?;
     let matching = declarations
         .into_iter()

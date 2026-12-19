@@ -1,11 +1,12 @@
-//! Ledger files already parsed by this process.
+//! Ledger files already parsed, and checked, by this process.
 //!
-//! Every authority decision reads its stream several times, and a stream only grows. Parsing it from the start
-//! each time made one decision cost as much as the whole history before it. A read here still takes the whole
-//! file from disk and compares it with the bytes parsed before, so it returns exactly what the file holds now,
-//! an edit in place included. Only the parsing of lines already parsed is saved.
+//! Every authority decision reads its stream several times, and a stream only grows. Parsing and hashing it from
+//! the start each time made one decision cost as much as the whole history before it. A read here still takes the
+//! whole file from disk and compares it with the bytes seen before, so it returns exactly what the file holds now,
+//! an edit in place included: the first byte that differs makes every line new again. Only work on lines that are
+//! the same bytes is saved, and parsing and hashing the same bytes gives the same answer.
 
-use crate::types::{parse_entry_lines, LedgerEntry};
+use crate::types::{parse_entry_lines, EntryChain, LedgerEntry, MmrState};
 use sea_forge_core::errors::ForgeError;
 use std::{
     fs,
@@ -21,6 +22,8 @@ struct Parsed {
     /// Whole lines only: an unfinished last line is parsed again on each read.
     bytes: Vec<u8>,
     entries: Arc<Vec<LedgerEntry>>,
+    /// What was checked of `entries`, when a reader asked for checked entries.
+    chain: EntryChain,
 }
 
 type Slot = Arc<Mutex<Parsed>>;
@@ -47,27 +50,50 @@ fn slot(path: &Path) -> Slot {
 pub(crate) fn read_entries(path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
     let slot = slot(path);
     let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut bytes = fs::read(path).map_err(|e| ForgeError::io("read entries", e))?;
-    if !bytes.starts_with(&parsed.bytes) {
-        *parsed = Parsed::default();
+    parsed.read(path)
+}
+
+/// The same entries with their chain checked, and the MMR they commit to.
+pub(crate) fn verified_entries(
+    path: &Path,
+) -> Result<(Arc<Vec<LedgerEntry>>, MmrState), ForgeError> {
+    let slot = slot(path);
+    let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let entries = parsed.read(path)?;
+    let parsed = &mut *parsed;
+    parsed.chain.extend(&parsed.entries)?;
+    if entries.len() == parsed.entries.len() {
+        return Ok((entries, parsed.chain.mmr.clone()));
     }
-    let whole = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |at| at + 1);
-    let added = parse_entry_lines(&bytes[parsed.bytes.len()..whole])?;
-    let unfinished = parse_entry_lines(&bytes[whole..])?;
-    bytes.truncate(whole);
-    if !added.is_empty() {
-        // Copies the list only while another caller still holds the one from before.
-        Arc::make_mut(&mut parsed.entries).extend(added);
+    let mut chain = parsed.chain.clone();
+    chain.extend(&entries)?;
+    Ok((entries, chain.mmr))
+}
+
+impl Parsed {
+    fn read(&mut self, path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+        let mut bytes = fs::read(path).map_err(|e| ForgeError::io("read entries", e))?;
+        if !bytes.starts_with(&self.bytes) {
+            *self = Self::default();
+        }
+        let whole = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        let added = parse_entry_lines(&bytes[self.bytes.len()..whole])?;
+        let unfinished = parse_entry_lines(&bytes[whole..])?;
+        bytes.truncate(whole);
+        if !added.is_empty() {
+            // Copies the list only while another caller still holds the one from before.
+            Arc::make_mut(&mut self.entries).extend(added);
+        }
+        self.bytes = bytes;
+        let mut entries = self.entries.clone();
+        if !unfinished.is_empty() {
+            Arc::make_mut(&mut entries).extend(unfinished);
+        }
+        Ok(entries)
     }
-    parsed.bytes = bytes;
-    let mut entries = parsed.entries.clone();
-    if !unfinished.is_empty() {
-        Arc::make_mut(&mut entries).extend(unfinished);
-    }
-    Ok(entries)
 }
 
 #[cfg(test)]
@@ -114,6 +140,50 @@ mod tests {
         fs::write(&path, &original).unwrap();
         assert_eq!(numbers(&stream), [0, 1, 2]);
         assert!(stream.verify().is_ok());
+    }
+
+    #[test]
+    fn a_checked_stream_is_checked_again_where_it_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        assert_eq!(stream.verified_snapshot_locked().unwrap().len(), 3);
+        let original = fs::read_to_string(&path).unwrap();
+
+        // An early row, long checked, is changed in place. Then it is put back, and a row is added.
+        fs::write(&path, original.replacen("{\"n\":1}", "{\"n\":8}", 1)).unwrap();
+        for _ in 0..2 {
+            let error = stream.verified_snapshot_locked().unwrap_err().to_string();
+            assert!(error.contains("payload hash mismatch"), "{error}");
+        }
+        fs::write(&path, &original).unwrap();
+        let added = stream
+            .append("note", vec![], json!({ "n": 3 }), vec![])
+            .unwrap();
+        assert_eq!(stream.verified_snapshot_locked().unwrap().len(), 4);
+
+        // A bad row after checked ones: the rows before it stay good, and it is refused every time.
+        let good = fs::read_to_string(&path).unwrap();
+        let mut again = added.clone();
+        again.append_ordinal = 4;
+        again.previous_entry_hash = Some(added.entry_hash);
+        let row = serde_json::to_string(&again).unwrap();
+        fs::write(&path, format!("{good}{row}\n")).unwrap();
+        for _ in 0..2 {
+            let error = stream.verify().unwrap_err().to_string();
+            assert!(error.contains("duplicate entry_ulid"), "{error}");
+        }
+        fs::write(&path, &good).unwrap();
+        assert!(stream.verify().is_ok());
+
+        // The kept MMR is compared each time too.
+        let mmr = root.path().join("ledgers/parsed/mmr.json");
+        let kept = fs::read_to_string(&mmr).unwrap();
+        fs::write(
+            &mmr,
+            kept.replacen("\"leaf_count\":4", "\"leaf_count\":5", 1),
+        )
+        .unwrap();
+        assert!(stream.verify().is_err());
     }
 
     #[test]

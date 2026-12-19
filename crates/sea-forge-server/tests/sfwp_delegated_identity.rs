@@ -246,8 +246,7 @@ fn delegation_audit(root: &Path) -> Vec<Value> {
         .read_entries()
         .expect("read delegation audit ledger")
         .iter()
-        .cloned()
-        .map(|entry| entry.payload)
+        .map(|entry| entry.payload.clone())
         .collect()
 }
 

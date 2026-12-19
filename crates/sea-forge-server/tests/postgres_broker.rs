@@ -587,8 +587,7 @@ echo done; }} > {ws}/results"#
         .read_entries()
         .unwrap()
         .iter()
-        .cloned()
-        .map(|e| e.record_kind)
+        .map(|e| e.record_kind.clone())
         .collect();
     assert_eq!(
         kinds
@@ -713,8 +712,7 @@ fn renewal_redecides_and_a_refused_renewal_ends_the_live_session() {
         .read_entries()
         .unwrap()
         .iter()
-        .cloned()
-        .map(|e| e.record_kind)
+        .map(|e| e.record_kind.clone())
         .collect();
     assert!(kinds.iter().any(|k| k == "database_session_renewed"));
     assert!(kinds.iter().any(|k| k == "database_session_revoked"));
@@ -796,7 +794,6 @@ fn expired_sessions_without_a_reaper_end_at_the_next_issuance() {
         .unwrap()
         .iter()
         .filter(|e| e.record_kind == "database_session_revoked")
-        .cloned()
         .map(|e| e.payload["reason"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(reasons, ["expired_unreaped"]);

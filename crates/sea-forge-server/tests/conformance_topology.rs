@@ -108,8 +108,7 @@ fn settlement_events(root: &Path, case_id: &str) -> Vec<serde_json::Value> {
         .unwrap()
         .iter()
         .filter(|entry| entry.record_kind == "settlement_event")
-        .cloned()
-        .map(|entry| entry.payload)
+        .map(|entry| entry.payload.clone())
         .collect()
 }
 
@@ -121,8 +120,7 @@ fn case_events(root: &Path, case_id: &str) -> Vec<serde_json::Value> {
         .unwrap()
         .iter()
         .filter(|entry| entry.record_kind == "case_event")
-        .cloned()
-        .map(|entry| entry.payload)
+        .map(|entry| entry.payload.clone())
         .collect()
 }
 
