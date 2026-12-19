@@ -44,6 +44,55 @@ fn spawn_server(root: &Path) -> std::process::Child {
         .expect("failed to spawn sea-forge-server")
 }
 
+/// Compiling a world takes seconds and clients time out in seconds, so a socket that exists must mean the worlds are
+/// ready: the first action after a start is answered like any other.
+#[test]
+fn the_socket_opens_only_after_the_governed_worlds_are_loaded() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("worlds")).unwrap();
+    fs::write(
+        root.path().join("worlds/ready.sea"),
+        "@namespace \"com.example.ready\"\n@version \"1.0.0\"\nEntity \"Order\" in demo\n",
+    )
+    .unwrap();
+    let socket = root.path().join("ready.sock");
+    fs::write(
+        root.path().join("server.yaml"),
+        json!({
+            "socket_path": socket,
+            "root": root.path(),
+            "cep_authority": {
+                "enabled": true,
+                "policy": "policy.yaml",
+                "worlds": [{ "name": "ready", "base": "worlds", "entry": "ready.sea", "files": ["ready.sea"] }],
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut server = spawn_server(root.path());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !socket.exists() && server.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    server.kill().unwrap();
+    let output = server.wait_with_output().unwrap();
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let loaded = log
+        .find("cep_authority world loaded")
+        .unwrap_or_else(|| panic!("no world was loaded:\n{log}"));
+    let listening = log
+        .find("server listening on")
+        .unwrap_or_else(|| panic!("the server never listened:\n{log}"));
+    assert!(loaded < listening, "{log}");
+}
+
 #[test]
 fn a_malformed_server_yaml_blocks_startup() {
     let root = tempfile::tempdir().unwrap();

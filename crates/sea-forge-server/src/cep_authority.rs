@@ -50,7 +50,8 @@ const CACHE_LIMIT: usize = 8;
 
 /// The registry and every configured `(name, world_ref)`, in configuration order.
 type Loaded = (Arc<WorldRegistry>, Vec<(String, String)>);
-type RegistryCache = Mutex<HashMap<String, Loaded>>;
+/// Keyed by configuration and content, which decide the outcome, so a world that does not compile is remembered too.
+type RegistryCache = Mutex<HashMap<String, Result<Loaded, String>>>;
 
 /// Largest prior-identity document read. A `DomainModelIdentity` is a few hundred bytes.
 const MAX_PRIOR_IDENTITY_BYTES: u64 = 64 * 1024;
@@ -58,6 +59,25 @@ const MAX_PRIOR_IDENTITY_BYTES: u64 = 64 * 1024;
 fn cache() -> &'static RegistryCache {
     static CACHE: OnceLock<RegistryCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
+}
+
+fn cached(key: &str) -> Option<Result<Loaded, String>> {
+    match cache().lock() {
+        Ok(cache) => cache.get(key).cloned(),
+        Err(_) => Some(Err("world cache poisoned".to_string())),
+    }
+}
+
+/// Compile the configured worlds before the socket opens, so the first governed request is answered as fast as any
+/// other. Clients time out in seconds; without this the first action after every start could be reported as lost.
+/// A world that does not load does not stop the server: each request is refused with the reason, as it always was.
+pub(crate) fn preload_worlds(config: &ServerConfig, root: &Path) {
+    if !config.cep_authority.enabled {
+        return;
+    }
+    if let Err(reason) = load_worlds(config, root) {
+        tracing::warn!(%reason, "cep_authority worlds did not load; governed requests will be refused");
+    }
 }
 
 /// Build (or reuse) the registry for the configured worlds. The cache key covers the
@@ -104,13 +124,32 @@ fn load_worlds(config: &ServerConfig, root: &Path) -> Result<Loaded, String> {
         sets.push((world.name.clone(), world.entry.clone(), files));
     }
     let key = hex::encode(key.finalize());
-    if let Some(hit) = cache()
-        .lock()
-        .map_err(|_| "world cache poisoned".to_string())?
-        .get(&key)
-    {
-        return Ok((Arc::clone(&hit.0), hit.1.clone()));
+    if let Some(outcome) = cached(&key) {
+        return outcome;
     }
+    // Compiling the worlds takes seconds. One caller does it and the rest wait for its result, so a burst of first
+    // requests does not compile the same worlds once each. The lock guards no data, so a poisoned one is still usable.
+    static COMPILING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(outcome) = cached(&key) {
+        return outcome;
+    }
+    let outcome = compile_worlds(sets, priors);
+    let mut guard = cache()
+        .lock()
+        .map_err(|_| "world cache poisoned".to_string())?;
+    if guard.len() >= CACHE_LIMIT {
+        guard.clear();
+    }
+    guard.insert(key, outcome.clone());
+    outcome
+}
+
+/// Register every `(name, entry, files)` world, then every `(name, path, document)` prior identity.
+fn compile_worlds(
+    sets: Vec<(String, String, Vec<SourceFile>)>,
+    priors: Vec<(String, String, String)>,
+) -> Result<Loaded, String> {
     let mut registry = WorldRegistry::new();
     let mut loaded = Vec::new();
     for (name, entry, files) in sets {
@@ -136,19 +175,11 @@ fn load_worlds(config: &ServerConfig, root: &Path) -> Result<Loaded, String> {
     for (name, world_ref) in &loaded {
         tracing::info!(world = %name, world_ref = %world_ref, "cep_authority world loaded");
     }
-    let registry = Arc::new(registry);
     let baseline = loaded
-        .iter()
-        .map(|(name, world_ref)| (name.clone(), world_ref.to_string()))
-        .collect::<Vec<_>>();
-    let mut guard = cache()
-        .lock()
-        .map_err(|_| "world cache poisoned".to_string())?;
-    if guard.len() >= CACHE_LIMIT {
-        guard.clear();
-    }
-    guard.insert(key, (Arc::clone(&registry), baseline.clone()));
-    Ok((registry, baseline))
+        .into_iter()
+        .map(|(name, world_ref)| (name, world_ref.to_string()))
+        .collect();
+    Ok((Arc::new(registry), baseline))
 }
 
 /// Read one prior-identity document under the cell root, size-bounded. Fails closed on a bad path or an
@@ -1254,6 +1285,64 @@ mod tests {
     use sea_forge_authority::cep::CepAuthorityError;
 
     // Receipt behaviour is tested against the real ledger in `receipt_tests` below.
+
+    /// A cell with one world file. The cache is process-wide and keyed by content, so each test names its own world.
+    fn cell_with_world(name: &str, source: &str) -> (tempfile::TempDir, ServerConfig) {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("worlds")).unwrap();
+        let file = format!("{name}.sea");
+        std::fs::write(root.path().join("worlds").join(&file), source).unwrap();
+        let mut config = ServerConfig::default();
+        config.cep_authority.worlds = vec![crate::config::CepWorldConfig {
+            name: name.into(),
+            base: "worlds".into(),
+            entry: file.clone(),
+            files: vec![file],
+            prior_identities: Vec::new(),
+        }];
+        (root, config)
+    }
+
+    #[test]
+    fn a_world_that_does_not_compile_is_compiled_once_and_again_after_an_edit() {
+        let (root, config) = cell_with_world("broken", "this is not a rulebook\n");
+        let reason = load_worlds(&config, root.path()).err().unwrap();
+        let remembered = |reason: &str| {
+            cache()
+                .lock()
+                .unwrap()
+                .values()
+                .any(|outcome| outcome.as_ref().is_err_and(|e| e == reason))
+        };
+        assert!(remembered(&reason), "{reason}");
+        std::fs::write(
+            root.path().join("worlds/broken.sea"),
+            "@namespace \"com.example.mended\"\n@version \"1.0.0\"\nEntity \"Order\" in demo\n",
+        )
+        .unwrap();
+        assert!(load_worlds(&config, root.path()).is_ok());
+    }
+
+    #[test]
+    fn a_burst_of_first_requests_compiles_the_worlds_once() {
+        let (root, config) = cell_with_world(
+            "burst",
+            "@namespace \"com.example.burst\"\n@version \"1.0.0\"\nEntity \"Order\" in demo\n",
+        );
+        let gate = std::sync::Barrier::new(8);
+        let registries: Vec<_> = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        load_worlds(&config, root.path()).unwrap().0
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert!(registries.iter().all(|r| Arc::ptr_eq(r, &registries[0])));
+    }
 
     #[test]
     fn sockets_with_one_stem_get_different_trust_paths() {
