@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.1...v0.8.2) (2026-12-19)
+
+
+### Performance Improvements
+
+* make listing approvals and idle ledger reads cheap ([#262](https://github.com/GodSpeedAI/SEA-Forge/issues/262)) ([a66f305](https://github.com/GodSpeedAI/SEA-Forge/commit/a66f3053d210c90afe41ec637ef657f6d09fa13e))
+
 ## [0.8.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.0...v0.8.1) (2026-12-19)
 
 
