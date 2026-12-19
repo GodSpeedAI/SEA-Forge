@@ -239,8 +239,9 @@ fn assert_refused(c: &Cell, op: &str, binding: Value, code: &str) {
     let entries: Vec<_> = ledger
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.subject_refs.get(1).map(String::as_str) == Some(op))
+        .cloned()
         .collect();
     assert!(
         entries

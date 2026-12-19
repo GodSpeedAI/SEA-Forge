@@ -276,8 +276,9 @@ fn supervisor_ends_resisting_connections_at_expiry_without_issuance_or_launcher(
     let revoked: Vec<_> = supervised
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "database_session_revoked")
+        .cloned()
         .collect();
     assert_eq!(revoked.len(), 1);
     assert_eq!(revoked[0].payload["native_role"], session.role.as_str());
@@ -379,8 +380,9 @@ fn exposure_transition_revokes_issued_sessions_across_episodes_before_gate_retur
         .ledger
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "database_session_revoked")
+        .cloned()
         .map(|e| e.payload["reason"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(

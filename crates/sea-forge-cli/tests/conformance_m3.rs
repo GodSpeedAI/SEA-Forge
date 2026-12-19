@@ -531,8 +531,9 @@ fn conformance_m3_approve_uses_ledger_truth_not_tampered_compatibility_view() {
         stream
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .find(|entry| entry.record_kind == "approval_request")
+            .cloned()
             .unwrap()
             .payload,
     )
@@ -586,8 +587,9 @@ fn conformance_m3_approve_uses_ledger_truth_not_tampered_compatibility_view() {
         stream
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .rfind(|entry| entry.record_kind == "approval_resolution")
+            .cloned()
             .unwrap()
             .payload,
     )

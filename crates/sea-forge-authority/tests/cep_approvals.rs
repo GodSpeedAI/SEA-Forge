@@ -326,8 +326,9 @@ fn self_resolution_is_refused_before_policy_even_when_policy_allows_the_role() {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "approval_self_resolution_refused")
+        .cloned()
         .collect();
     assert_eq!(refusals.len(), 1);
     assert!(refusals[0].subject_refs.iter().any(|r| r == &id));

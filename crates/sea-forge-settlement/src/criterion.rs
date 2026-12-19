@@ -321,7 +321,7 @@ pub fn committed_criterion_decision(
     )?;
     Ok(ledger
         .read_entries()?
-        .into_iter()
+        .iter()
         .find(|entry| {
             entry.record_kind == CRITERION_DECISION_KIND
                 && entry
@@ -329,6 +329,7 @@ pub fn committed_criterion_decision(
                     .as_deref()
                     .is_some_and(|key| key.starts_with(&prefix))
         })
+        .cloned()
         .and_then(|entry| serde_json::from_value(entry.payload).ok()))
 }
 
@@ -719,8 +720,9 @@ mod tests {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == CRITERION_DECISION_KIND)
+        .cloned()
         .map(|e| serde_json::from_value(e.payload).unwrap())
         .collect();
         assert!(decisions

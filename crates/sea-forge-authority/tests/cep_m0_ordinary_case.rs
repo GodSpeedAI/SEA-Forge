@@ -327,8 +327,9 @@ fn attestations(c: &Cell) -> Vec<sea_forge_ledger::LedgerEntry> {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == sea_forge_authority::cep::SETTLEMENT_RECEIPT_KIND)
+        .cloned()
         .collect()
 }
 

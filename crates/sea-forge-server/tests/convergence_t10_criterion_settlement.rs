@@ -311,8 +311,9 @@ fn criterion_decisions(root: &Path) -> Vec<CriterionDecision> {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "criterion_decision")
+        .cloned()
         .map(|e| serde_json::from_value(e.payload).unwrap())
         .collect()
 }

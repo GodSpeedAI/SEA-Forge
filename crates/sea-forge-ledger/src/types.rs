@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -1322,7 +1322,7 @@ impl LedgerStream {
         let expected_payload_hash = payload_hash(&payload)?;
 
         self.with_exclusive_lock(|| {
-            if let Some(entry) = self.read_entries_unlocked()?.into_iter().find(|entry| {
+            if let Some(entry) = self.read_entries_unlocked()?.iter().find(|entry| {
                 entry.record_kind == record_kind
                     && entry.idempotency_key.as_deref() == Some(idempotency_key.as_str())
             }) {
@@ -1334,7 +1334,7 @@ impl LedgerStream {
                         "ledger_integrity_error: idempotency key payload conflict".into(),
                     ));
                 }
-                return Ok(committed_record_ref(entry));
+                return Ok(committed_record_ref(entry.clone()));
             }
 
             self.append_under_lock(
@@ -1364,7 +1364,7 @@ impl LedgerStream {
         check_redaction(&payload)?;
 
         self.with_exclusive_lock(|| {
-            if self.read_entries_unlocked()?.into_iter().any(|entry| {
+            if self.read_entries_unlocked()?.iter().any(|entry| {
                 entry.record_kind == record_kind
                     && entry.idempotency_key.as_deref() == Some(idempotency_key.as_str())
             }) {
@@ -1514,8 +1514,9 @@ impl LedgerStream {
     ) -> Result<CompatibilityViewState, ForgeError> {
         let entry = self
             .read_entries()?
-            .into_iter()
+            .iter()
             .find(|entry| entry.entry_ulid == committed.entry_ulid)
+            .cloned()
             .ok_or_else(|| ForgeError::Input("committed record not found in ledger".into()))?;
         if entry.payload_hash != committed.payload_hash {
             return Err(ForgeError::Internal(
@@ -1644,41 +1645,25 @@ impl LedgerStream {
     }
 
     fn read_last_entry(&self) -> Result<Option<LedgerEntry>, ForgeError> {
-        let path = self.entries_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let file = File::open(&path).map_err(|e| ForgeError::io("open entries", e))?;
-        let mut last = None;
-        for line in BufReader::new(file).lines() {
-            let line = line.map_err(|e| ForgeError::io("read entries", e))?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let entry: LedgerEntry = serde_json::from_str(&line)
-                .map_err(|e| ForgeError::Serialization(format!("parse entry: {e}")))?;
-            last = Some(entry);
-        }
-        Ok(last)
+        Ok(self.read_entries_unlocked()?.last().cloned())
     }
 
     /// Read all entries from the stream, serialized with appenders (shared stream lock).
-    pub fn read_entries(&self) -> Result<Vec<LedgerEntry>, ForgeError> {
+    pub fn read_entries(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         if !self.entries_path().exists() {
-            return Ok(Vec::new());
+            return Ok(Arc::default());
         }
         self.with_shared_lock(|| self.read_entries_unlocked())
     }
 
     /// `read_entries` without taking the stream lock: only for callers that already hold it
     /// (or that run crash recovery on a stream no appender can reach).
-    fn read_entries_unlocked(&self) -> Result<Vec<LedgerEntry>, ForgeError> {
+    fn read_entries_unlocked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         let path = self.entries_path();
         if !path.exists() {
-            return Ok(Vec::new());
+            return Ok(Arc::default());
         }
-        let bytes = fs::read(&path).map_err(|e| ForgeError::io("read entries", e))?;
-        parse_entry_lines(&bytes)
+        crate::parsed::read_entries(&path)
     }
 
     /// Read all checkpoints from the stream.
@@ -1703,8 +1688,20 @@ impl LedgerStream {
 
     /// Read the last checkpoint from the stream.
     pub fn read_last_checkpoint(&self) -> Result<Option<LedgerCheckpoint>, ForgeError> {
-        let checkpoints = self.read_checkpoints()?;
-        Ok(checkpoints.into_iter().last())
+        let path = self.checkpoints_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let bytes = fs::read(&path).map_err(|e| ForgeError::io("read checkpoints", e))?;
+        // Only the last row is needed, and each append asks for it: the rows before it are left unparsed.
+        bytes
+            .rsplit(|byte| *byte == b'\n')
+            .find(|line| !line.iter().all(u8::is_ascii_whitespace))
+            .map(|line| {
+                serde_json::from_slice(line)
+                    .map_err(|e| ForgeError::Serialization(format!("parse checkpoint: {e}")))
+            })
+            .transpose()
     }
 
     /// Append a checkpoint to `checkpoints.jsonl` with durable fsync.
@@ -1986,7 +1983,7 @@ impl LedgerStream {
     /// A symbolic link at the stream directory, entries, lock or MMR path is refused. That is a
     /// check-then-open, not an anchored no-follow open (the standard library offers none without
     /// platform code), so a link swapped in between the check and the read is residual risk.
-    pub fn verified_snapshot_locked(&self) -> Result<Vec<LedgerEntry>, ForgeError> {
+    pub fn verified_snapshot_locked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         let dir = self.root.join("ledgers").join(&self.ledger_id);
         for path in [
             dir.clone(),
@@ -2033,7 +2030,7 @@ impl LedgerStream {
 
     fn verify_legacy_files(&self) -> Result<(), ForgeError> {
         let entries = self.read_entries_unlocked()?;
-        for entry in entries {
+        for entry in entries.iter() {
             if entry.record_kind != "legacy_import" {
                 continue;
             }
@@ -2413,7 +2410,7 @@ fn scan_entries_tail(content: &[u8]) -> Result<(TailScan, Vec<LedgerEntry>), For
     Ok((scan, entries))
 }
 
-fn parse_entry_lines(content: &[u8]) -> Result<Vec<LedgerEntry>, ForgeError> {
+pub(crate) fn parse_entry_lines(content: &[u8]) -> Result<Vec<LedgerEntry>, ForgeError> {
     let mut entries = Vec::new();
     for line in content.split(|byte| *byte == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -2784,7 +2781,7 @@ impl LedgerManager {
             stream.verify()?;
             let mut state = MmrState::empty();
             let mut target_ordinal = None;
-            for entry in stream.read_entries()? {
+            for entry in stream.read_entries()?.iter() {
                 state = state.append(&entry.entry_hash)?;
                 if entry.record_kind == record_kind && entry.payload == expected_payload {
                     target_ordinal = Some(entry.append_ordinal);

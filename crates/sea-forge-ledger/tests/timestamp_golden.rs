@@ -92,7 +92,7 @@ fn entry_committed_at_is_plus_zero_with_an_automatic_fraction_and_is_monotone() 
     let after = now_ns();
     let entries = stream.read_entries().unwrap();
     let mut previous = 0;
-    for e in &entries {
+    for e in entries.iter() {
         previous = previous.max(0);
         let ns = assert_recent(&e.committed_at, before, after);
         assert!(
@@ -113,7 +113,7 @@ fn entry_committed_at_is_plus_zero_with_an_automatic_fraction_and_is_monotone() 
     );
     // The stored line is the same text the reader returned (no re-rendering on read).
     let raw = std::fs::read_to_string(stream.entries_path()).unwrap();
-    for e in &entries {
+    for e in entries.iter() {
         assert!(
             raw.contains(&format!("\"committed_at\":\"{}\"", e.committed_at)),
             "{}",

@@ -474,7 +474,7 @@ fn security_v1_a_sec12_resource_rejection_cannot_settle_as_success() {
             )
             .unwrap();
         ledger.verify().expect("observer ledger chain must verify");
-        let entries = ledger.read_entries().unwrap();
+        let entries = ledger.read_entries().unwrap().to_vec();
         for kind in [
             "authority_decision",
             "security_authorized_invocation",

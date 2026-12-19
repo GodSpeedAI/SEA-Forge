@@ -963,17 +963,18 @@ impl ArmLedger {
         let entries =
             LedgerStream::open(root, sea_forge_authority::cep::LEDGER_ID, ACTOR_OBSERVER)?
                 .read_entries()?;
-        for entry in entries {
+        for entry in entries.iter() {
             match entry.record_kind.as_str() {
                 ARM_RUN_KIND => {
-                    if let Ok(run) = serde_json::from_value::<ArmRunRecord>(entry.payload) {
+                    if let Ok(run) = serde_json::from_value::<ArmRunRecord>(entry.payload.clone()) {
                         if run.comparison == comparison {
                             ledger.observations.push(run.observation);
                         }
                     }
                 }
                 ARM_STOP_KIND => {
-                    if let Ok(stop) = serde_json::from_value::<ArmStopRecord>(entry.payload) {
+                    if let Ok(stop) = serde_json::from_value::<ArmStopRecord>(entry.payload.clone())
+                    {
                         // Repeated infrastructure failure (a rate limit that has since reset) is
                         // resumable: the next failure after a restart stops again. Every other stop
                         // stays in force.

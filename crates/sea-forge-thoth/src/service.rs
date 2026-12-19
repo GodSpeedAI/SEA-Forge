@@ -213,13 +213,19 @@ impl SnapshotView for LedgerSnapshotView {
     ) -> Option<RecordedAuthorityDecision> {
         let stream = LedgerStream::open(&self.root, ASK_LEDGER_STREAM, "thoth-service").ok()?;
         stream.verify().ok()?;
-        stream.read_entries().ok()?.into_iter().find_map(|entry| {
-            if entry.record_kind != "self_disclosure_decision" {
-                return None;
-            }
-            let decision: RecordedAuthorityDecision = serde_json::from_value(entry.payload).ok()?;
-            (decision.authority_decision_ref == authority_decision_ref).then_some(decision)
-        })
+        stream
+            .read_entries()
+            .ok()?
+            .iter()
+            .cloned()
+            .find_map(|entry| {
+                if entry.record_kind != "self_disclosure_decision" {
+                    return None;
+                }
+                let decision: RecordedAuthorityDecision =
+                    serde_json::from_value(entry.payload).ok()?;
+                (decision.authority_decision_ref == authority_decision_ref).then_some(decision)
+            })
     }
 }
 

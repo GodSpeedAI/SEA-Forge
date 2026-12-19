@@ -126,7 +126,8 @@ fn ledger_payloads(root: &Path, case_id: &str) -> Vec<(String, serde_json::Value
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|entry| (entry.record_kind, entry.payload))
         .collect()
 }

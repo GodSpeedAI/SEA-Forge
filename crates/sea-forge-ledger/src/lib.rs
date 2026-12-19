@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod exposure;
+mod parsed;
 pub mod signing;
 pub mod types;
 

@@ -2044,8 +2044,9 @@ impl CepAuthorityService<'_> {
         let settlement = ledger
             .verified_snapshot_locked()
             .map_err(|_| mismatch_error("ledger history failed verification"))?
-            .into_iter()
+            .iter()
             .find(|e| e.entry_ulid == settlement_ulid)
+            .cloned()
             .ok_or_else(|| mismatch_error("settlement entry not found"))?;
         if settlement.record_kind != "settlement_packet"
             || settlement.ledger_id != text("ledger_id")?
@@ -2212,9 +2213,14 @@ impl CepAuthorityService<'_> {
     ) -> Result<CepDecision, CepAuthorityError> {
         let key = format!("{ENVELOPE_KEY}{}", committed.entry_ulid());
         let find = || -> Result<Option<LedgerEntry>, CepAuthorityError> {
-            Ok(ledger.read_entries()?.into_iter().find(|e| {
-                e.record_kind == ENVELOPE_KIND && e.idempotency_key.as_deref() == Some(key.as_str())
-            }))
+            Ok(ledger
+                .read_entries()?
+                .iter()
+                .find(|e| {
+                    e.record_kind == ENVELOPE_KIND
+                        && e.idempotency_key.as_deref() == Some(key.as_str())
+                })
+                .cloned())
         };
         let entry = match find()? {
             Some(entry) => entry,
@@ -2471,7 +2477,7 @@ impl CepAuthorityService<'_> {
     /// The decision ledger's entries for a preview: verified against their chain and read under the shared
     /// stream lock, without creating anything. A stream that does not exist yet is empty history; a stream
     /// that exists but cannot be inspected, locked or verified is an error.
-    fn preview_snapshot(&self) -> Result<Vec<LedgerEntry>, CepAuthorityError> {
+    fn preview_snapshot(&self) -> Result<std::sync::Arc<Vec<LedgerEntry>>, CepAuthorityError> {
         Ok(crate::decision_holds::verified_entries_or_empty(
             self.root, LEDGER_ID,
         )?)
@@ -5710,8 +5716,9 @@ pub fn settlement_pending_records(
     let ledger = LedgerStream::open(root, LEDGER_ID, "sea-forge-cep-authority")?;
     ledger
         .read_entries()?
-        .into_iter()
+        .iter()
         .filter(|entry| entry.record_kind == SETTLEMENT_PENDING_KIND)
+        .cloned()
         .map(|entry| serde_json::from_value(entry.payload).map_err(|_| malformed_pending()))
         .collect()
 }

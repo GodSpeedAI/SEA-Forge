@@ -99,8 +99,9 @@ impl ExtensionRegistry {
         }
         let last_committed = stream
             .read_entries()?
-            .into_iter()
-            .rfind(|entry| entry.record_kind == "extension_registry");
+            .iter()
+            .rfind(|entry| entry.record_kind == "extension_registry")
+            .cloned();
         let Some(entry) = last_committed else {
             return Err(ForgeError::Input(
                 "extension registry exists but no `extension_registry` ledger record ever \

@@ -3268,8 +3268,9 @@ echo '{"attestation_ref":"attestation:script","attribution_confidence":"1.000000
             .unwrap()
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.record_kind == "settlement_uncertain_resolution")
+            .cloned()
             .map(|e| e.payload)
             .collect()
     }

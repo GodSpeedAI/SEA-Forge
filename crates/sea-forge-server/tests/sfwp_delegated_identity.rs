@@ -235,7 +235,7 @@ fn case_ledger_entries(root: &Path, case_id: &str) -> Vec<sea_forge_ledger::type
     let ledger =
         sea_forge_ledger::LedgerStream::open(root, format!("case-{case_id}"), "sfwp_t02_tests")
             .expect("open case ledger");
-    ledger.read_entries().expect("read case ledger")
+    ledger.read_entries().expect("read case ledger").to_vec()
 }
 
 /// Every delegation audit record written so far, in append order.
@@ -245,7 +245,8 @@ fn delegation_audit(root: &Path) -> Vec<Value> {
     ledger
         .read_entries()
         .expect("read delegation audit ledger")
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|entry| entry.payload)
         .collect()
 }

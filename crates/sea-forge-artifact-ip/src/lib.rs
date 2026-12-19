@@ -666,13 +666,13 @@ pub fn load_transition_terminal(
 ) -> Result<Option<ArtifactTransitionTerminal>, ForgeError> {
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
     stream.verify()?;
-    let mut terminals = stream
-        .read_entries()?
-        .into_iter()
+    let entries = stream.read_entries()?;
+    let mut terminals = entries
+        .iter()
         .filter(|entry| entry.record_kind == "artifact_transition_terminal");
     let terminal = terminals
         .next()
-        .map(|entry| serde_json::from_value(entry.payload))
+        .map(|entry| serde_json::from_value(entry.payload.clone()))
         .transpose()?;
     if terminals.next().is_some() {
         return Err(m8_error(
@@ -711,11 +711,12 @@ pub fn commit_transition_terminal(
         let stream = LedgerStream::open(root, format!("case-{}", terminal.case_id), actor)?;
         let prior = stream
             .read_entries()?
-            .into_iter()
+            .iter()
             .find(|entry| {
                 entry.record_kind == "artifact_transition_terminal"
                     && entry.idempotency_key.as_deref() == Some(terminal.pending_key.as_str())
             })
+            .cloned()
             .ok_or_else(|| {
                 m8_error(
                     "artifact_pending_transition_error",
@@ -1074,8 +1075,9 @@ pub fn resume_pending_transition(
     let stream = LedgerStream::open(root, format!("case-{}", pending.case_id), actor)?;
     let declarations = stream
         .read_entries()?
-        .into_iter()
+        .iter()
         .filter(|entry| entry.record_kind == "settlement_declaration")
+        .cloned()
         .map(|entry| serde_json::from_value::<SettlementDeclaration>(entry.payload))
         .collect::<Result<Vec<_>, _>>()?;
     let matching = declarations
@@ -1847,11 +1849,13 @@ pub fn append_lifecycle(
     let mut registrations: Vec<ArtifactRegistrationRecord> = Vec::new();
     let mut tokens: Vec<TransitionToken> = Vec::new();
     let mut lifecycle: Vec<ArtifactLifecycleRecord> = Vec::new();
-    for entry in stream.read_entries()? {
+    for entry in stream.read_entries()?.iter() {
         match entry.record_kind.as_str() {
-            "artifact_registration" => registrations.push(serde_json::from_value(entry.payload)?),
-            "artifact_transition" => tokens.push(serde_json::from_value(entry.payload)?),
-            "artifact_lifecycle" => lifecycle.push(serde_json::from_value(entry.payload)?),
+            "artifact_registration" => {
+                registrations.push(serde_json::from_value(entry.payload.clone())?)
+            }
+            "artifact_transition" => tokens.push(serde_json::from_value(entry.payload.clone())?),
+            "artifact_lifecycle" => lifecycle.push(serde_json::from_value(entry.payload.clone())?),
             _ => {}
         }
     }
@@ -2290,7 +2294,7 @@ fn verified_ledger_facts(root: &Path) -> Result<LedgerFacts, ForgeError> {
     for stream_id in manager.list_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "artifact-ip-rebuild")?;
         stream.verify()?;
-        for entry in stream.read_entries()? {
+        for entry in stream.read_entries()?.iter() {
             if entry.record_kind == "artifact_identity_attestation" {
                 facts.attestations.insert(
                     format!("ifl:token:{}:{}", entry.ledger_id, entry.append_ordinal),
@@ -2304,9 +2308,9 @@ fn verified_ledger_facts(root: &Path) -> Result<LedgerFacts, ForgeError> {
                 .push(entry.payload.clone());
             facts
                 .by_kind_and_stream
-                .entry(entry.record_kind)
+                .entry(entry.record_kind.clone())
                 .or_default()
-                .push((stream_id.clone(), entry.payload));
+                .push((stream_id.clone(), entry.payload.clone()));
         }
     }
     Ok(facts)
@@ -3882,11 +3886,13 @@ pub fn rebuild_materialized_views(
     let mut registrations: Vec<ArtifactRegistrationRecord> = Vec::new();
     let mut tokens: Vec<TransitionToken> = Vec::new();
     let mut lifecycle: Vec<ArtifactLifecycleRecord> = Vec::new();
-    for entry in entries {
+    for entry in entries.iter() {
         match entry.record_kind.as_str() {
-            "artifact_registration" => registrations.push(serde_json::from_value(entry.payload)?),
-            "artifact_transition" => tokens.push(serde_json::from_value(entry.payload)?),
-            "artifact_lifecycle" => lifecycle.push(serde_json::from_value(entry.payload)?),
+            "artifact_registration" => {
+                registrations.push(serde_json::from_value(entry.payload.clone())?)
+            }
+            "artifact_transition" => tokens.push(serde_json::from_value(entry.payload.clone())?),
+            "artifact_lifecycle" => lifecycle.push(serde_json::from_value(entry.payload.clone())?),
             _ => {}
         }
     }
@@ -3974,10 +3980,12 @@ pub fn load_ledger_records(
     stream.verify()?;
     let mut registrations = Vec::new();
     let mut tokens = Vec::new();
-    for entry in stream.read_entries()? {
+    for entry in stream.read_entries()?.iter() {
         match entry.record_kind.as_str() {
-            "artifact_registration" => registrations.push(serde_json::from_value(entry.payload)?),
-            "artifact_transition" => tokens.push(serde_json::from_value(entry.payload)?),
+            "artifact_registration" => {
+                registrations.push(serde_json::from_value(entry.payload.clone())?)
+            }
+            "artifact_transition" => tokens.push(serde_json::from_value(entry.payload.clone())?),
             _ => {}
         }
     }

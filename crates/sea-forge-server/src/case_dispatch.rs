@@ -672,10 +672,14 @@ fn commit_item_criteria(
     item: &sea_forge_core::types::PlanItem,
 ) -> Result<SettlementCriteriaRecord, ForgeError> {
     if let Some(existing) = item.settlement_criteria_ref.as_deref() {
-        let committed = ledger.read_entries()?.into_iter().find(|entry| {
-            entry.record_kind == "settlement_criteria"
-                && entry.payload.get("criteria_id").and_then(|id| id.as_str()) == Some(existing)
-        });
+        let committed = ledger
+            .read_entries()?
+            .iter()
+            .find(|entry| {
+                entry.record_kind == "settlement_criteria"
+                    && entry.payload.get("criteria_id").and_then(|id| id.as_str()) == Some(existing)
+            })
+            .cloned();
         if let Some(entry) = committed {
             return serde_json::from_value(entry.payload).map_err(Into::into);
         }

@@ -56,7 +56,8 @@ fn prove_and_verify(
             let leaves: Vec<String> = stream
                 .read_entries()
                 .unwrap()
-                .into_iter()
+                .iter()
+                .cloned()
                 .skip(start as usize)
                 .take(*size as usize)
                 .map(|e| e.entry_hash)

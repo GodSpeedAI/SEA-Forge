@@ -1091,6 +1091,7 @@ fn authority_entries(root: &Path) -> Vec<sea_forge_ledger::LedgerEntry> {
         .unwrap()
         .read_entries()
         .unwrap()
+        .to_vec()
 }
 
 fn count_kind(root: &Path, kind: &str) -> usize {

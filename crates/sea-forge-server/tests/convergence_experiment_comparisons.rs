@@ -397,8 +397,9 @@ fn comparison_settlements(root: &Path) -> Vec<Value> {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "comparison_settlement")
+        .cloned()
         .map(|e| e.payload)
         .collect()
 }

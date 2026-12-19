@@ -22,9 +22,9 @@ pub fn rebuild_authority_mirrors(
     for stream_id in manager.list_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "authority-rebuild")?;
         stream.verify()?;
-        for entry in stream.read_entries()? {
+        for entry in stream.read_entries()?.iter() {
             if entry.record_kind == "authority_decision" {
-                decisions.push(entry);
+                decisions.push(entry.clone());
             }
         }
     }
@@ -96,7 +96,7 @@ pub fn load_opaque_constraints(
     for stream_id in manager.list_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "opaque-constraint-load")?;
         stream.verify()?;
-        for entry in stream.read_entries()? {
+        for entry in stream.read_entries()?.iter() {
             let Some(constraint_id) = entry
                 .payload
                 .get("opaque_constraint_id")

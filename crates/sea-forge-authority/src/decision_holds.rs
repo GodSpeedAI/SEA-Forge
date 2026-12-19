@@ -40,7 +40,7 @@ pub fn active_read_only(
 pub fn verified_entries_or_empty(
     root: &Path,
     ledger_id: &str,
-) -> Result<Vec<LedgerEntry>, sea_forge_core::errors::ForgeError> {
+) -> Result<std::sync::Arc<Vec<LedgerEntry>>, sea_forge_core::errors::ForgeError> {
     use sea_forge_core::errors::ForgeError;
     let stream = LedgerStream::open_existing(root, ledger_id, "sea-forge-cep-authority")?;
     let dir = root.join("ledgers").join(ledger_id);
@@ -59,7 +59,7 @@ pub fn verified_entries_or_empty(
         Err(e) => return Err(ForgeError::io("inspect ledger entries", e)),
     }
     match std::fs::read_dir(&dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
         Err(e) => Err(ForgeError::io("inspect ledger stream", e)),
         Ok(listing) => {
             for item in listing {
@@ -70,7 +70,7 @@ pub fn verified_entries_or_empty(
                     ));
                 }
             }
-            Ok(Vec::new())
+            Ok(Default::default())
         }
     }
 }
