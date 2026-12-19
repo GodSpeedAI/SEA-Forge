@@ -158,6 +158,27 @@ pub(crate) fn read_entries(path: &Path) -> Result<Arc<Entries>, ForgeError> {
     parsed.read(path)
 }
 
+/// The last entry, with its line as the file holds it now and not as it was last read: an append builds on it.
+pub(crate) fn last_entry(path: &Path) -> Result<Option<LedgerEntry>, ForgeError> {
+    let failed = |e| ForgeError::io("read last entry", e);
+    let entries = read_entries(path)?;
+    let slot = slot(path);
+    let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let rows = parsed.bytes.strip_suffix(b"\n").unwrap_or_default();
+    let start = rows.iter().rposition(|byte| *byte == b'\n');
+    let line = &parsed.bytes[start.map_or(0, |at| at + 1)..];
+    let mut file = File::open(path).map_err(failed)?;
+    let size = file.metadata().map_err(failed)?.len();
+    let mut tail = Vec::new();
+    file.seek(io::SeekFrom::Start(size.saturating_sub(line.len() as u64)))
+        .map_err(failed)?;
+    file.read_to_end(&mut tail).map_err(failed)?;
+    if tail == line {
+        return Ok(entries.last().cloned());
+    }
+    Ok(parsed.read(path)?.last().cloned())
+}
+
 /// This process has just added `line` to `file`, which had the stamp `before`. The caller holds the exclusive stream
 /// lock since before it took that stamp.
 pub(crate) fn appended(path: &Path, file: &File, before: Option<Stamp>, line: &[u8]) {
@@ -172,8 +193,13 @@ pub(crate) fn appended(path: &Path, file: &File, before: Option<Stamp>, line: &[
     if before != Some(known) || after.size != known.size + line.len() as u64 {
         return;
     }
+    // A caller still holds the entries from before. The next read takes the line from the file: that costs less than a
+    // copy of the whole history here, under the exclusive lock.
+    let Some(entries) = Arc::get_mut(&mut parsed.entries) else {
+        return;
+    };
+    entries.extend(added);
     parsed.bytes.extend_from_slice(line);
-    Arc::make_mut(&mut parsed.entries).extend(added);
     parsed.known = Some((after, compared));
 }
 
@@ -273,6 +299,9 @@ mod tests {
             .collect()
     }
 
+    /// Held by tests that need a stream to stay among the kept ones, and by the one that pushes them out.
+    static KEPT: Mutex<()> = Mutex::new(());
+
     /// Files changed twice within one tick of the system clock can have the same change time.
     fn tick() {
         std::thread::sleep(Duration::from_millis(20));
@@ -317,6 +346,7 @@ mod tests {
         assert!(entries.with_key("absent").next().is_none());
 
         let text = fs::read_to_string(&path).unwrap();
+        tick();
         fs::write(&path, text.replace("\"shared\"", "\"edited\"")).unwrap();
         let entries = stream.read_entries().unwrap();
         assert_eq!(entries.with_key("shared").count(), 0);
@@ -325,6 +355,7 @@ mod tests {
 
     #[test]
     fn plain_reads_compare_the_file_again_after_a_while_and_checked_reads_always() {
+        let _kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (stream, path) = stream(root.path(), 2);
         let slot = slot(&path);
@@ -350,6 +381,31 @@ mod tests {
         let second = compared();
         assert_eq!(numbers(&stream), [0, 1, 2]);
         assert!(compared() > second);
+    }
+
+    #[test]
+    fn an_append_builds_on_the_last_line_in_the_file_and_not_on_the_one_it_knows() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        assert_eq!(numbers(&stream), [0, 1, 2]);
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replacen("{\"n\":2}", "{\"n\":9}", 1)).unwrap();
+        // As if the system had not noticed the change, as with a write through a memory mapping.
+        let now = stamp(&File::open(&path).unwrap()).map(|stamp| (stamp, Instant::now()));
+        slot(&path).lock().unwrap().known = now;
+        let last = last_entry(&path).unwrap().unwrap();
+        assert_eq!(last.payload["n"], 9);
+        assert_eq!(numbers(&stream), [0, 1, 9]);
+
+        // Rows that a caller still holds stay as they were, and the next read has the new one.
+        fs::write(&path, &original).unwrap();
+        tick();
+        let held = stream.read_entries().unwrap();
+        stream
+            .append("note", vec![], json!({ "n": 3 }), vec![])
+            .unwrap();
+        assert_eq!(held.len(), 3);
+        assert_eq!(numbers(&stream), [0, 1, 2, 3]);
     }
 
     #[test]
@@ -468,6 +524,7 @@ mod tests {
 
     #[test]
     fn only_so_many_streams_are_kept() {
+        let _kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (stream, _) = stream(root.path(), 1);
         for n in 0..KEPT_STREAMS * 2 {

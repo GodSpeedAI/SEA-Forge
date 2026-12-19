@@ -1409,8 +1409,11 @@ impl LedgerStream {
         check_redaction(&payload)?;
 
         self.with_exclusive_lock(|| {
-            let entries = self.read_entries_unlocked()?;
-            if entries.of_kind(&record_kind, &idempotency_key).is_some() {
+            let exists = self
+                .read_entries_unlocked()?
+                .of_kind(&record_kind, &idempotency_key)
+                .is_some();
+            if exists {
                 return Err(ForgeError::Internal(
                     "ledger_integrity_error: idempotency key already committed".into(),
                 ));
@@ -1688,7 +1691,11 @@ impl LedgerStream {
     }
 
     fn read_last_entry(&self) -> Result<Option<LedgerEntry>, ForgeError> {
-        Ok(self.read_entries_unlocked()?.last().cloned())
+        let path = self.entries_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        crate::parsed::last_entry(&path)
     }
 
     /// Read all entries from the stream, serialized with appenders (shared stream lock).
