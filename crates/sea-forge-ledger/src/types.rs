@@ -2535,6 +2535,9 @@ fn hash_entry(entry: &LedgerEntry) -> String {
     entry.entry_hash.clone()
 }
 
+/// What the name of every request admission stream starts with.
+pub const REQUEST_ADMISSION_STREAM_PREFIX: &str = "request-admission-";
+
 /// Manages multiple ledger streams and creates/verifies global checkpoints.
 pub struct LedgerManager {
     root: PathBuf,
@@ -2664,6 +2667,15 @@ impl LedgerManager {
 
     fn global_checkpoints_path(&self) -> PathBuf {
         self.root.join("ledgers").join("global-checkpoints.jsonl")
+    }
+
+    /// The streams an authority decision can be in: all but the request admission streams. Each of those holds the
+    /// one claim of one request and nothing else, its reader refuses anything more, and there is one for every
+    /// request ever made, so looking through them would make each decision slower than the last.
+    pub fn list_decision_stream_ids(&self) -> Result<Vec<String>, ForgeError> {
+        let mut ids = self.list_stream_ids()?;
+        ids.retain(|id| !id.starts_with(REQUEST_ADMISSION_STREAM_PREFIX));
+        Ok(ids)
     }
 
     /// Enumerate all stream directories under ledgers/.

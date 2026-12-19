@@ -3,6 +3,7 @@
 //! The ledger claim precedes the correlation projection. A crash between the
 //! two writes leaves an orphan, which callers must treat as ambiguous.
 use sea_forge_core::errors::ForgeError;
+use sea_forge_ledger::REQUEST_ADMISSION_STREAM_PREFIX;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -58,7 +59,7 @@ pub(crate) fn operation_id_of(raw_line: &str) -> Option<String> {
 /// independently: the ledger is named by `sha256(actor_id || 0x00 || request_id)`.
 pub(crate) fn ledger_id(actor_id: &str, request_id: &str) -> String {
     format!(
-        "request-admission-actor-{}",
+        "{REQUEST_ADMISSION_STREAM_PREFIX}actor-{}",
         crate::sfwp::correlation::request_scope_key(actor_id, request_id)
     )
 }
@@ -66,7 +67,7 @@ pub(crate) fn ledger_id(actor_id: &str, request_id: &str) -> String {
 /// The pre-#117 ledger name, keyed by request id alone. Only the migration reads it.
 fn legacy_ledger_id(request_id: &str) -> String {
     format!(
-        "request-admission-{}",
+        "{REQUEST_ADMISSION_STREAM_PREFIX}{}",
         hex::encode(Sha256::digest(request_id.as_bytes()))
     )
 }
@@ -144,7 +145,7 @@ pub(crate) fn migrate(
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if let Some(rest) = name.strip_prefix("request-admission-") {
+                if let Some(rest) = name.strip_prefix(REQUEST_ADMISSION_STREAM_PREFIX) {
                     if is_scope_key(rest) {
                         legacy.push(name);
                     }
