@@ -19,7 +19,7 @@ pub fn rebuild_authority_mirrors(
 ) -> Result<(), ForgeError> {
     let manager = LedgerManager::new(root)?;
     let mut decisions = Vec::new();
-    for stream_id in manager.list_stream_ids()? {
+    for stream_id in manager.list_decision_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "authority-rebuild")?;
         stream.verify()?;
         for entry in stream.read_entries()?.iter() {
@@ -93,7 +93,7 @@ pub fn load_opaque_constraints(
 ) -> Result<Vec<sea_forge_authority::OpaqueConstraint>, ForgeError> {
     let manager = LedgerManager::new(root)?;
     let mut constraints = BTreeMap::new();
-    for stream_id in manager.list_stream_ids()? {
+    for stream_id in manager.list_decision_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "opaque-constraint-load")?;
         stream.verify()?;
         for entry in stream.read_entries()?.iter() {
@@ -131,4 +131,49 @@ pub fn load_opaque_constraints(
         }
     }
     Ok(constraints.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constraints_are_looked_for_where_decisions_are_and_not_in_every_request_ever_made() {
+        let root = tempfile::tempdir().unwrap();
+        let commit = |id: &str, kind: &str, payload: serde_json::Value| {
+            LedgerStream::open(root.path(), id, "test")
+                .unwrap()
+                .commit_typed(kind, vec![], &payload, vec![])
+                .unwrap();
+        };
+        commit(
+            "case-1",
+            "authority_decision",
+            json!({
+                "opaque_constraint_id": "constraint-1",
+                "decision_id": "auth-1",
+                "decided_at": "2026-12-19T00:00:00Z",
+                "action_request": {"action": {"resource_type": "case", "resource_id": "1"}}
+            }),
+        );
+        commit(
+            "request-admission-actor-1",
+            "request_admitted",
+            json!({"request_id": "1"}),
+        );
+        let damage = |id: &str| {
+            std::fs::write(
+                root.path().join("ledgers").join(id).join("entries.jsonl"),
+                "{}\n",
+            )
+            .unwrap()
+        };
+        damage("request-admission-actor-1");
+        let found = load_opaque_constraints(root.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].constraint_id, "constraint-1");
+        // A stream that can hold a decision is still checked before it is believed.
+        damage("case-1");
+        assert!(load_opaque_constraints(root.path()).is_err());
+    }
 }
