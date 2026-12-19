@@ -106,9 +106,9 @@ fn settlement_events(root: &Path, case_id: &str) -> Vec<serde_json::Value> {
     ledger
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|entry| entry.record_kind == "settlement_event")
-        .map(|entry| entry.payload)
+        .map(|entry| entry.payload.clone())
         .collect()
 }
 
@@ -118,9 +118,9 @@ fn case_events(root: &Path, case_id: &str) -> Vec<serde_json::Value> {
     ledger
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|entry| entry.record_kind == "case_event")
-        .map(|entry| entry.payload)
+        .map(|entry| entry.payload.clone())
         .collect()
 }
 

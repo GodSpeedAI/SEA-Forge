@@ -280,7 +280,7 @@ fn run_case_in_world(case: &str, protected: bool, world: &str) -> Scenario {
     ledger.verify().unwrap();
     Scenario {
         ledger_path: ledger.entries_path(),
-        entries: ledger.read_entries().unwrap(),
+        entries: ledger.read_entries().unwrap().to_vec(),
         settlement: returned.envelope,
         status: returned.evaluation.status,
         _root: root,

@@ -779,8 +779,9 @@ fn settlement_entries(root: &Path) -> Result<Vec<LedgerEntry>, String> {
         .and_then(|l| l.read_entries())
         .map_err(|e| e.to_string())?;
     Ok(entries
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "settlement_packet" && operation_subject(e).is_some())
+        .cloned()
         .collect())
 }
 
@@ -968,7 +969,7 @@ pub fn week_auto_decisions(root: &Path, week: &str) -> Result<Vec<AutoDecision>,
         .and_then(|l| l.read_entries())
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for entry in &entries {
+    for entry in entries.iter() {
         let refs = entry.payload.get("policy_refs").and_then(Value::as_array);
         let auto = entry.record_kind == "authority_decision"
             && refs.is_some_and(|r| {

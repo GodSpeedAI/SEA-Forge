@@ -675,7 +675,7 @@ async fn approval_decide_resolves_as_the_verified_actor_and_refuses_unbound_ones
         3,
         "submit, self-approval, legitimate approval"
     );
-    for entry in &authenticated {
+    for entry in authenticated.iter() {
         assert_eq!(entry.record_kind, "workload_request_authenticated");
         let proof = &entry.payload;
         let decision = issuer_decisions

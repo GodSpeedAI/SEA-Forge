@@ -843,8 +843,9 @@ rules:
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .find(|entry| entry.record_kind == "artifact_rights_profile")
+        .cloned()
         .unwrap();
     assert_eq!(
         rights.payload["authority_action_hash"],

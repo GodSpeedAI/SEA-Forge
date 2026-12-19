@@ -2475,7 +2475,8 @@ impl AcpPermissionMediator for AcpAuthorityMediator {
                         let resolved = signalled.then(|| {
                             ledger.read_entries().ok().and_then(|entries| {
                                 entries
-                                    .into_iter()
+                                    .iter()
+                                    .cloned()
                                     .rev()
                                     .find(|entry| {
                                         entry.record_kind == "approval_resolution"

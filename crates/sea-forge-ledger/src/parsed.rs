@@ -1,0 +1,272 @@
+//! Ledger files already parsed, and checked, by this process.
+//!
+//! Every authority decision reads its stream several times, and a stream only grows. Parsing and hashing it from
+//! the start each time made one decision cost as much as the whole history before it. A read here still takes the
+//! whole file from disk and compares it with the bytes seen before, so it returns exactly what the file holds now,
+//! an edit in place included: the first byte that differs makes every line new again. Only work on lines that are
+//! the same bytes is saved, and parsing and hashing the same bytes gives the same answer.
+
+use crate::types::{parse_entry_lines, EntryChain, LedgerEntry, MmrState};
+use sea_forge_core::errors::ForgeError;
+use std::{
+    fs::File,
+    io::{self, Read, Seek},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+/// Streams kept at once. The one read longest ago makes room for a new one.
+const KEPT_STREAMS: usize = 32;
+
+#[derive(Default)]
+struct Parsed {
+    /// Whole lines only: an unfinished last line is parsed again on each read.
+    bytes: Vec<u8>,
+    entries: Arc<Vec<LedgerEntry>>,
+    /// What was checked of `entries`, when a reader asked for checked entries.
+    chain: EntryChain,
+}
+
+type Slot = Arc<Mutex<Parsed>>;
+static STREAMS: Mutex<Vec<(PathBuf, Slot)>> = Mutex::new(Vec::new());
+
+fn slot(path: &Path) -> Slot {
+    let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = streams.iter().position(|(kept, _)| kept == path);
+    let entry = match found {
+        Some(at) => streams.remove(at),
+        None => {
+            if streams.len() == KEPT_STREAMS {
+                streams.remove(0);
+            }
+            (path.to_path_buf(), Slot::default())
+        }
+    };
+    let slot = entry.1.clone();
+    streams.push(entry);
+    slot
+}
+
+/// All entries of the stream file at `path`. The caller holds the stream lock, as for any read of the file.
+pub(crate) fn read_entries(path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+    let slot = slot(path);
+    let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    parsed.read(path)
+}
+
+/// The same entries with their chain checked, and the MMR they commit to.
+pub(crate) fn verified_entries(
+    path: &Path,
+) -> Result<(Arc<Vec<LedgerEntry>>, MmrState), ForgeError> {
+    let slot = slot(path);
+    let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let entries = parsed.read(path)?;
+    let parsed = &mut *parsed;
+    parsed.chain.extend(&parsed.entries)?;
+    if entries.len() == parsed.entries.len() {
+        return Ok((entries, parsed.chain.mmr.clone()));
+    }
+    let mut chain = parsed.chain.clone();
+    chain.extend(&entries)?;
+    Ok((entries, chain.mmr))
+}
+
+/// Whether `file` starts with `seen`, leaving it just after. The bytes pass through one small buffer, because a
+/// buffer as large as the stream cost more to fill than the comparison itself.
+fn continues(file: &mut File, seen: &[u8]) -> io::Result<bool> {
+    let mut buffer = [0; 64 * 1024];
+    let mut rest = seen;
+    while !rest.is_empty() {
+        let wanted = rest.len().min(buffer.len());
+        let (now, later) = rest.split_at(match file.read(&mut buffer[..wanted]) {
+            Ok(0) => return Ok(false),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        });
+        if buffer[..now.len()] != *now {
+            return Ok(false);
+        }
+        rest = later;
+    }
+    Ok(true)
+}
+
+impl Parsed {
+    fn read(&mut self, path: &Path) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+        let failed = |e| ForgeError::io("read entries", e);
+        let mut file = File::open(path).map_err(failed)?;
+        if !continues(&mut file, &self.bytes).map_err(failed)? {
+            *self = Self::default();
+            file.rewind().map_err(failed)?;
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(failed)?;
+        let whole = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        let added = parse_entry_lines(&bytes[..whole])?;
+        let unfinished = parse_entry_lines(&bytes[whole..])?;
+        if !added.is_empty() {
+            // Copies the list only while another caller still holds the one from before.
+            Arc::make_mut(&mut self.entries).extend(added);
+        }
+        self.bytes.extend_from_slice(&bytes[..whole]);
+        let mut entries = self.entries.clone();
+        if !unfinished.is_empty() {
+            Arc::make_mut(&mut entries).extend(unfinished);
+        }
+        Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::LedgerStream;
+    use serde_json::json;
+    use std::{fs, io::Write, path::PathBuf};
+
+    fn stream(root: &Path, entries: u64) -> (LedgerStream, PathBuf) {
+        let stream = LedgerStream::open(root, "parsed", "test").unwrap();
+        for n in 0..entries {
+            stream
+                .append("note", vec![], json!({ "n": n }), vec![])
+                .unwrap();
+        }
+        let path = stream.entries_path();
+        (stream, path)
+    }
+    fn numbers(stream: &LedgerStream) -> Vec<u64> {
+        let entries = stream.read_entries().unwrap();
+        entries
+            .iter()
+            .map(|e| e.payload["n"].as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn every_read_says_what_the_file_holds_now() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        assert_eq!(numbers(&stream), [0, 1, 2]);
+        let original = fs::read_to_string(&path).unwrap();
+
+        // Same length, same last line: only the bytes of an early row differ.
+        fs::write(&path, original.replacen("{\"n\":0}", "{\"n\":7}", 1)).unwrap();
+        assert_eq!(numbers(&stream), [7, 1, 2]);
+        assert!(stream.verify().is_err());
+
+        // Rows taken away, then rows another process added.
+        let two: String = original.split_inclusive('\n').take(2).collect();
+        fs::write(&path, &two).unwrap();
+        assert_eq!(numbers(&stream), [0, 1]);
+        fs::write(&path, &original).unwrap();
+        assert_eq!(numbers(&stream), [0, 1, 2]);
+        assert!(stream.verify().is_ok());
+    }
+
+    #[test]
+    fn a_checked_stream_is_checked_again_where_it_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        assert_eq!(stream.verified_snapshot_locked().unwrap().len(), 3);
+        let original = fs::read_to_string(&path).unwrap();
+
+        // An early row, long checked, is changed in place. Then it is put back, and a row is added.
+        fs::write(&path, original.replacen("{\"n\":1}", "{\"n\":8}", 1)).unwrap();
+        for _ in 0..2 {
+            let error = stream.verified_snapshot_locked().unwrap_err().to_string();
+            assert!(error.contains("payload hash mismatch"), "{error}");
+        }
+        fs::write(&path, &original).unwrap();
+        let added = stream
+            .append("note", vec![], json!({ "n": 3 }), vec![])
+            .unwrap();
+        assert_eq!(stream.verified_snapshot_locked().unwrap().len(), 4);
+
+        // A bad row after checked ones: the rows before it stay good, and it is refused every time.
+        let good = fs::read_to_string(&path).unwrap();
+        let mut again = added.clone();
+        again.append_ordinal = 4;
+        again.previous_entry_hash = Some(added.entry_hash.clone());
+        let row = serde_json::to_string(&again).unwrap();
+        fs::write(&path, format!("{good}{row}\n")).unwrap();
+        for _ in 0..2 {
+            let error = stream.verify().unwrap_err().to_string();
+            assert!(error.contains("duplicate entry_ulid"), "{error}");
+        }
+        fs::write(&path, &good).unwrap();
+        assert!(stream.verify().is_ok());
+
+        // The kept MMR is compared each time too.
+        let mmr = root.path().join("ledgers/parsed/mmr.json");
+        let kept = fs::read_to_string(&mmr).unwrap();
+        fs::write(
+            &mmr,
+            kept.replacen("\"leaf_count\":4", "\"leaf_count\":5", 1),
+        )
+        .unwrap();
+        assert!(stream.verify().is_err());
+    }
+
+    #[test]
+    fn a_damaged_row_is_an_error_on_every_read_until_it_is_mended() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 2);
+        assert_eq!(numbers(&stream), [0, 1]);
+        let original = fs::read(&path).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"{\"torn\":").unwrap();
+        for _ in 0..2 {
+            assert!(stream.read_entries().is_err());
+        }
+        file.write_all(b"1}\n").unwrap();
+        for _ in 0..2 {
+            assert!(stream.read_entries().is_err());
+        }
+        fs::write(&path, &original).unwrap();
+        assert_eq!(numbers(&stream), [0, 1]);
+    }
+
+    #[test]
+    fn a_grown_list_shares_the_rows_of_the_one_before() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        // Its own instance: another test may push this stream out of the shared ones.
+        let mut parsed = Parsed::default();
+        let before = parsed.read(&path).unwrap();
+        stream
+            .append("note", vec![], json!({ "n": 3 }), vec![])
+            .unwrap();
+        let after = parsed.read(&path).unwrap();
+        assert_eq!((before.len(), after.len()), (3, 4));
+        for (old, new) in before.iter().zip(after.iter()) {
+            assert!(std::ptr::eq(&**old, &**new));
+        }
+    }
+
+    #[test]
+    fn a_list_already_handed_out_does_not_change() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, _) = stream(root.path(), 1);
+        let before = stream.read_entries().unwrap();
+        stream
+            .append("note", vec![], json!({ "n": 9 }), vec![])
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(numbers(&stream), [0, 9]);
+    }
+
+    #[test]
+    fn only_so_many_streams_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, _) = stream(root.path(), 1);
+        for n in 0..KEPT_STREAMS * 2 {
+            slot(&root.path().join(n.to_string()));
+        }
+        assert!(STREAMS.lock().unwrap().len() <= KEPT_STREAMS);
+        assert_eq!(numbers(&stream), [0]);
+    }
+}

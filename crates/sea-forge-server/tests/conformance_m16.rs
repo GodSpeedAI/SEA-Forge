@@ -526,7 +526,7 @@ async fn run_fixture(
 fn entries(root: &Path, case: &str) -> Vec<sea_forge_ledger::LedgerEntry> {
     let ledger = LedgerStream::open(root, format!("case-{case}"), "m16-test").unwrap();
     ledger.verify().unwrap();
-    ledger.read_entries().unwrap()
+    ledger.read_entries().unwrap().to_vec()
 }
 
 #[tokio::test]
@@ -1057,8 +1057,14 @@ async fn t16_4d_isolated_agent_gets_workload_bound_database_session() {
         .and_then(|ledger| ledger.read_entries())
         .map(|entries| {
             entries
-                .into_iter()
-                .map(|e| (e.record_kind, e.payload["reason"].clone(), e.committed_at))
+                .iter()
+                .map(|e| {
+                    (
+                        e.record_kind.clone(),
+                        e.payload["reason"].clone(),
+                        e.committed_at.clone(),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1133,8 +1139,8 @@ async fn t16_4d_isolated_agent_gets_workload_bound_database_session() {
     let kinds: Vec<String> = ledger
         .read_entries()
         .unwrap()
-        .into_iter()
-        .map(|e| e.record_kind)
+        .iter()
+        .map(|e| e.record_kind.clone())
         .collect();
     // The case context is now exposed to what the issued scope can read.
     let registry =

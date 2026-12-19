@@ -47,7 +47,7 @@ impl ExposureRegistry {
 
     fn states(&self) -> Result<BTreeMap<String, ContextState>, Box<dyn std::error::Error>> {
         let mut states: BTreeMap<String, ContextState> = BTreeMap::new();
-        for entry in self.ledger.read_entries()? {
+        for entry in self.ledger.read_entries()?.iter() {
             let context = entry.payload["context"]
                 .as_str()
                 .unwrap_or_default()

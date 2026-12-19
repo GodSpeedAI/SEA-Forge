@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -217,8 +217,52 @@ impl MmrState {
     }
 }
 
+/// One committed entry. A clone shares the row, so a list of a whole stream is cheap to copy. A change through a
+/// clone makes its own row first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerEntry(Arc<LedgerRow>);
+
+impl LedgerEntry {
+    /// The row itself, copied only while another clone still shares it.
+    pub fn into_row(self) -> LedgerRow {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
+impl From<LedgerRow> for LedgerEntry {
+    fn from(row: LedgerRow) -> Self {
+        Self(Arc::new(row))
+    }
+}
+
+impl std::ops::Deref for LedgerEntry {
+    type Target = LedgerRow;
+    fn deref(&self) -> &LedgerRow {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for LedgerEntry {
+    fn deref_mut(&mut self) -> &mut LedgerRow {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for LedgerEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LedgerEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        LedgerRow::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// What an entry holds, as written on its line.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct LedgerEntry {
+pub struct LedgerRow {
     pub version: String,
     pub ledger_id: String,
     pub entry_ulid: String,
@@ -242,7 +286,15 @@ pub struct LedgerEntry {
 
 impl LedgerEntry {
     pub fn committed_ref(&self) -> CommittedRecordRef {
-        committed_record_ref(self.clone())
+        CommittedRecordRef {
+            ledger_id: self.ledger_id.clone(),
+            record_kind: self.record_kind.clone(),
+            entry_ulid: self.entry_ulid.clone(),
+            record_ulid: self.record_ulid.clone(),
+            append_ordinal: self.append_ordinal,
+            entry_hash: self.entry_hash.clone(),
+            payload_hash: self.payload_hash.clone(),
+        }
     }
 }
 
@@ -1260,7 +1312,7 @@ impl LedgerStream {
                 };
                 (
                     acknowledged.end_offset,
-                    Some(acknowledged_entry.entry_hash),
+                    Some(acknowledged_entry.entry_hash.clone()),
                     Some(acknowledged.clone()),
                 )
             } else {
@@ -1296,15 +1348,7 @@ impl LedgerStream {
     ) -> Result<CommittedRecordRef, ForgeError> {
         let payload = serde_json::to_value(record)?;
         let entry = self.append(record_kind, subject_refs, payload, authority_refs)?;
-        Ok(CommittedRecordRef {
-            ledger_id: entry.ledger_id,
-            record_kind: entry.record_kind,
-            entry_ulid: entry.entry_ulid,
-            record_ulid: entry.record_ulid,
-            append_ordinal: entry.append_ordinal,
-            entry_hash: entry.entry_hash,
-            payload_hash: entry.payload_hash,
-        })
+        Ok(entry.committed_ref())
     }
 
     pub fn commit_typed_once<T: Serialize>(
@@ -1322,7 +1366,7 @@ impl LedgerStream {
         let expected_payload_hash = payload_hash(&payload)?;
 
         self.with_exclusive_lock(|| {
-            if let Some(entry) = self.read_entries_unlocked()?.into_iter().find(|entry| {
+            if let Some(entry) = self.read_entries_unlocked()?.iter().find(|entry| {
                 entry.record_kind == record_kind
                     && entry.idempotency_key.as_deref() == Some(idempotency_key.as_str())
             }) {
@@ -1334,7 +1378,7 @@ impl LedgerStream {
                         "ledger_integrity_error: idempotency key payload conflict".into(),
                     ));
                 }
-                return Ok(committed_record_ref(entry));
+                return Ok(entry.committed_ref());
             }
 
             self.append_under_lock(
@@ -1344,7 +1388,7 @@ impl LedgerStream {
                 payload,
                 authority_refs,
             )
-            .map(committed_record_ref)
+            .map(|entry| entry.committed_ref())
         })
     }
 
@@ -1364,7 +1408,7 @@ impl LedgerStream {
         check_redaction(&payload)?;
 
         self.with_exclusive_lock(|| {
-            if self.read_entries_unlocked()?.into_iter().any(|entry| {
+            if self.read_entries_unlocked()?.iter().any(|entry| {
                 entry.record_kind == record_kind
                     && entry.idempotency_key.as_deref() == Some(idempotency_key.as_str())
             }) {
@@ -1380,7 +1424,7 @@ impl LedgerStream {
                 payload,
                 authority_refs,
             )
-            .map(committed_record_ref)
+            .map(|entry| entry.committed_ref())
         })
     }
 
@@ -1514,8 +1558,9 @@ impl LedgerStream {
     ) -> Result<CompatibilityViewState, ForgeError> {
         let entry = self
             .read_entries()?
-            .into_iter()
+            .iter()
             .find(|entry| entry.entry_ulid == committed.entry_ulid)
+            .cloned()
             .ok_or_else(|| ForgeError::Input("committed record not found in ledger".into()))?;
         if entry.payload_hash != committed.payload_hash {
             return Err(ForgeError::Internal(
@@ -1644,41 +1689,25 @@ impl LedgerStream {
     }
 
     fn read_last_entry(&self) -> Result<Option<LedgerEntry>, ForgeError> {
-        let path = self.entries_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let file = File::open(&path).map_err(|e| ForgeError::io("open entries", e))?;
-        let mut last = None;
-        for line in BufReader::new(file).lines() {
-            let line = line.map_err(|e| ForgeError::io("read entries", e))?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let entry: LedgerEntry = serde_json::from_str(&line)
-                .map_err(|e| ForgeError::Serialization(format!("parse entry: {e}")))?;
-            last = Some(entry);
-        }
-        Ok(last)
+        Ok(self.read_entries_unlocked()?.last().cloned())
     }
 
     /// Read all entries from the stream, serialized with appenders (shared stream lock).
-    pub fn read_entries(&self) -> Result<Vec<LedgerEntry>, ForgeError> {
+    pub fn read_entries(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         if !self.entries_path().exists() {
-            return Ok(Vec::new());
+            return Ok(Arc::default());
         }
         self.with_shared_lock(|| self.read_entries_unlocked())
     }
 
     /// `read_entries` without taking the stream lock: only for callers that already hold it
     /// (or that run crash recovery on a stream no appender can reach).
-    fn read_entries_unlocked(&self) -> Result<Vec<LedgerEntry>, ForgeError> {
+    fn read_entries_unlocked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         let path = self.entries_path();
         if !path.exists() {
-            return Ok(Vec::new());
+            return Ok(Arc::default());
         }
-        let bytes = fs::read(&path).map_err(|e| ForgeError::io("read entries", e))?;
-        parse_entry_lines(&bytes)
+        crate::parsed::read_entries(&path)
     }
 
     /// Read all checkpoints from the stream.
@@ -1897,7 +1926,7 @@ impl LedgerStream {
         let mmr_state = self.load_mmr()?;
         let mmr_leaf_index = mmr_state.leaf_count;
 
-        let mut entry = LedgerEntry {
+        let mut entry = LedgerRow {
             version: RECORD_VERSION.into(),
             ledger_id: self.ledger_id.clone(),
             entry_ulid,
@@ -1919,6 +1948,7 @@ impl LedgerStream {
         };
         let payload_hash_value = payload_hash(&entry.payload)?;
         entry.payload_hash = payload_hash_value;
+        let mut entry = LedgerEntry::from(entry);
         entry.entry_hash = entry_hash(&entry)?;
         let mmr_state = mmr_state.append(&entry.entry_hash)?;
         // F-04: `entries.jsonl` is the single source of truth; `mmr.json` is a
@@ -1966,16 +1996,19 @@ impl LedgerStream {
         if !path.exists() {
             return Ok(());
         }
-        let entries = self.read_entries_unlocked()?;
-        let mmr = check_entry_chain(&entries)?;
-        let stored_mmr = self.load_mmr()?;
-        if stored_mmr != mmr {
+        self.verified_entries_unlocked().map(|_| ())
+    }
+
+    /// The entries the file holds now, with their chain and MMR checked. The caller holds the stream lock.
+    fn verified_entries_unlocked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
+        let (entries, mmr) = crate::parsed::verified_entries(&self.entries_path())?;
+        if self.load_mmr()? != mmr {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: mmr root mismatch".into(),
             ));
         }
-        self.verify_legacy_files()?;
-        Ok(())
+        self.verify_legacy_files(&entries)?;
+        Ok(entries)
     }
 
     /// One verified, pinned read of the whole stream, for callers that export a projection of what it
@@ -1986,7 +2019,7 @@ impl LedgerStream {
     /// A symbolic link at the stream directory, entries, lock or MMR path is refused. That is a
     /// check-then-open, not an anchored no-follow open (the standard library offers none without
     /// platform code), so a link swapped in between the check and the read is residual risk.
-    pub fn verified_snapshot_locked(&self) -> Result<Vec<LedgerEntry>, ForgeError> {
+    pub fn verified_snapshot_locked(&self) -> Result<Arc<Vec<LedgerEntry>>, ForgeError> {
         let dir = self.root.join("ledgers").join(&self.ledger_id);
         for path in [
             dir.clone(),
@@ -2011,17 +2044,7 @@ impl LedgerStream {
         lock_file
             .lock_shared()
             .map_err(|error| ForgeError::io("lock ledger stream (shared)", error))?;
-        let result = (|| {
-            let entries = self.read_entries_unlocked()?;
-            let mmr = check_entry_chain(&entries)?;
-            if self.load_mmr()? != mmr {
-                return Err(ForgeError::Internal(
-                    "ledger_integrity_error: mmr root mismatch".into(),
-                ));
-            }
-            self.verify_legacy_files()?;
-            Ok(entries)
-        })();
+        let result = self.verified_entries_unlocked();
         let unlock_result = lock_file
             .unlock()
             .map_err(|error| ForgeError::io("unlock ledger stream", error));
@@ -2031,8 +2054,7 @@ impl LedgerStream {
         }
     }
 
-    fn verify_legacy_files(&self) -> Result<(), ForgeError> {
-        let entries = self.read_entries_unlocked()?;
+    fn verify_legacy_files(&self, entries: &[LedgerEntry]) -> Result<(), ForgeError> {
         for entry in entries {
             if entry.record_kind != "legacy_import" {
                 continue;
@@ -2413,7 +2435,7 @@ fn scan_entries_tail(content: &[u8]) -> Result<(TailScan, Vec<LedgerEntry>), For
     Ok((scan, entries))
 }
 
-fn parse_entry_lines(content: &[u8]) -> Result<Vec<LedgerEntry>, ForgeError> {
+pub(crate) fn parse_entry_lines(content: &[u8]) -> Result<Vec<LedgerEntry>, ForgeError> {
     let mut entries = Vec::new();
     for line in content.split(|byte| *byte == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -2432,66 +2454,85 @@ fn diagnose_entries(content: &[u8]) -> Result<TailDiagnosis, ForgeError> {
     Ok(TailDiagnosis { scan, entries, mmr })
 }
 
-/// Check ordinals, predecessor links, ULID uniqueness, payload and entry hashes, and MMR leaf indices
-/// of complete entries, returning the MMR they commit to.
+/// Check every complete entry, returning the MMR they commit to.
 fn check_entry_chain(entries: &[LedgerEntry]) -> Result<MmrState, ForgeError> {
-    let mut seen_ulids = std::collections::HashSet::new();
-    let mut previous_hash: Option<String> = None;
-    let mut mmr = MmrState::empty();
-    for (index, entry) in entries.iter().enumerate() {
-        let expected_ordinal = index as u64;
+    let mut chain = EntryChain::default();
+    chain.extend(entries)?;
+    Ok(chain.mmr)
+}
+
+/// The entries of one stream checked so far, from the first: ordinals, predecessor links, ULID uniqueness,
+/// payload and entry hashes, and MMR leaf indices. An entry is judged by its own bytes and by those before
+/// it, so a stream that only grew is checked by checking what was added.
+#[derive(Clone)]
+pub(crate) struct EntryChain {
+    seen_ulids: std::collections::HashSet<String>,
+    previous_hash: Option<String>,
+    pub(crate) mmr: MmrState,
+}
+
+impl Default for EntryChain {
+    fn default() -> Self {
+        Self {
+            seen_ulids: std::collections::HashSet::new(),
+            previous_hash: None,
+            mmr: MmrState::empty(),
+        }
+    }
+}
+
+impl EntryChain {
+    /// Checks the entries of `entries`, the whole stream, that were not checked before. It stops at the first
+    /// bad one, which is then checked again by the next call.
+    pub(crate) fn extend(&mut self, entries: &[LedgerEntry]) -> Result<(), ForgeError> {
+        for entry in &entries[self.seen_ulids.len()..] {
+            self.push(entry)?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, entry: &LedgerEntry) -> Result<(), ForgeError> {
+        let expected_ordinal = self.seen_ulids.len() as u64;
         if entry.append_ordinal != expected_ordinal {
             return Err(ForgeError::Internal(format!(
                 "ledger_integrity_error: ordinal gap at {expected_ordinal}"
             )));
         }
-        if previous_hash.as_ref() != entry.previous_entry_hash.as_ref() {
+        if self.previous_hash.as_ref() != entry.previous_entry_hash.as_ref() {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: predecessor chain break".into(),
             ));
         }
-        if !seen_ulids.insert(entry.entry_ulid.clone()) {
+        if self.seen_ulids.contains(&entry.entry_ulid) {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: duplicate entry_ulid".into(),
             ));
         }
-        let expected_payload_hash = payload_hash(&entry.payload)?;
-        if expected_payload_hash != entry.payload_hash {
+        if payload_hash(&entry.payload)? != entry.payload_hash {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: payload hash mismatch".into(),
             ));
         }
-        let expected_entry_hash = entry_hash(entry)?;
-        if expected_entry_hash != entry.entry_hash {
+        if entry_hash(entry)? != entry.entry_hash {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: entry hash mismatch".into(),
             ));
         }
-        mmr = mmr.append(&entry.entry_hash)?;
+        let mmr = self.mmr.append(&entry.entry_hash)?;
         if mmr.leaf_count - 1 != entry.mmr_leaf_index {
             return Err(ForgeError::Internal(
                 "ledger_integrity_error: mmr leaf index mismatch".into(),
             ));
         }
-        previous_hash = Some(entry.entry_hash.clone());
+        self.mmr = mmr;
+        self.seen_ulids.insert(entry.entry_ulid.clone());
+        self.previous_hash = Some(entry.entry_hash.clone());
+        Ok(())
     }
-    Ok(mmr)
 }
 
 fn hash_entry(entry: &LedgerEntry) -> String {
     entry.entry_hash.clone()
-}
-
-fn committed_record_ref(entry: LedgerEntry) -> CommittedRecordRef {
-    CommittedRecordRef {
-        ledger_id: entry.ledger_id,
-        record_kind: entry.record_kind,
-        entry_ulid: entry.entry_ulid,
-        record_ulid: entry.record_ulid,
-        append_ordinal: entry.append_ordinal,
-        entry_hash: entry.entry_hash,
-        payload_hash: entry.payload_hash,
-    }
 }
 
 /// Manages multiple ledger streams and creates/verifies global checkpoints.
@@ -2784,7 +2825,7 @@ impl LedgerManager {
             stream.verify()?;
             let mut state = MmrState::empty();
             let mut target_ordinal = None;
-            for entry in stream.read_entries()? {
+            for entry in stream.read_entries()?.iter() {
                 state = state.append(&entry.entry_hash)?;
                 if entry.record_kind == record_kind && entry.payload == expected_payload {
                     target_ordinal = Some(entry.append_ordinal);

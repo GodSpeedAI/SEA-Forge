@@ -586,8 +586,8 @@ echo done; }} > {ws}/results"#
     let kinds: Vec<String> = ledger
         .read_entries()
         .unwrap()
-        .into_iter()
-        .map(|e| e.record_kind)
+        .iter()
+        .map(|e| e.record_kind.clone())
         .collect();
     assert_eq!(
         kinds
@@ -711,8 +711,8 @@ fn renewal_redecides_and_a_refused_renewal_ends_the_live_session() {
     let kinds: Vec<String> = ledger
         .read_entries()
         .unwrap()
-        .into_iter()
-        .map(|e| e.record_kind)
+        .iter()
+        .map(|e| e.record_kind.clone())
         .collect();
     assert!(kinds.iter().any(|k| k == "database_session_renewed"));
     assert!(kinds.iter().any(|k| k == "database_session_revoked"));
@@ -792,7 +792,7 @@ fn expired_sessions_without_a_reaper_end_at_the_next_issuance() {
     let reasons: Vec<String> = ledger
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == "database_session_revoked")
         .map(|e| e.payload["reason"].as_str().unwrap_or_default().to_string())
         .collect();

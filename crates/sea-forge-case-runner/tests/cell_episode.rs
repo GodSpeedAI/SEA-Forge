@@ -526,8 +526,8 @@ fn records(stream: &LedgerStream) -> Vec<(String, Value)> {
     stream
         .read_entries()
         .expect("read ledger")
-        .into_iter()
-        .map(|entry| (entry.record_kind, entry.payload))
+        .iter()
+        .map(|entry| (entry.record_kind.clone(), entry.payload.clone()))
         .collect()
 }
 

@@ -321,7 +321,7 @@ pub fn committed_criterion_decision(
     )?;
     Ok(ledger
         .read_entries()?
-        .into_iter()
+        .iter()
         .find(|entry| {
             entry.record_kind == CRITERION_DECISION_KIND
                 && entry
@@ -329,7 +329,7 @@ pub fn committed_criterion_decision(
                     .as_deref()
                     .is_some_and(|key| key.starts_with(&prefix))
         })
-        .and_then(|entry| serde_json::from_value(entry.payload).ok()))
+        .and_then(|entry| serde::Deserialize::deserialize(&entry.payload).ok()))
 }
 
 /// Every supporting reference a new acceptance relies on: the qualifying observation, the
@@ -719,9 +719,9 @@ mod tests {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.record_kind == CRITERION_DECISION_KIND)
-        .map(|e| serde_json::from_value(e.payload).unwrap())
+        .map(|e| serde_json::from_value(e.payload.clone()).unwrap())
         .collect();
         assert!(decisions
             .iter()

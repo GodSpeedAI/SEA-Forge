@@ -308,9 +308,9 @@ impl CepAuthorityService<'_> {
         Ok(self
             .ledger()?
             .read_entries()?
-            .into_iter()
+            .iter()
             .filter(|e| e.record_kind == PIN_ATTEMPT_KIND)
-            .map(|e| e.payload)
+            .map(|e| e.payload.clone())
             .collect())
     }
 

@@ -543,9 +543,9 @@ pub fn frozen_experiment_declaration(
     )?;
     Ok(ledger
         .read_entries()?
-        .into_iter()
+        .iter()
         .filter(|entry| entry.record_kind == EXPERIMENT_DECLARATION_KIND)
-        .filter_map(|entry| serde_json::from_value::<ExperimentDeclaration>(entry.payload).ok())
+        .filter_map(|entry| ExperimentDeclaration::deserialize(&entry.payload).ok())
         .find(|declaration| {
             declaration.comparison.identity == comparison.identity
                 && declaration.comparison.revision == comparison.revision

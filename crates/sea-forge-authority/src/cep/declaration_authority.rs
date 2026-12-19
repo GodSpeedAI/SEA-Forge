@@ -124,11 +124,11 @@ fn read_stream_declarations(
         .verify()
         .map_err(|error| integrity(format!("{ledger_id}: {error}")))?;
     let mut declarations = Vec::new();
-    for entry in stream.read_entries()? {
+    for entry in stream.read_entries()?.iter() {
         if entry.record_kind != "settlement_declaration" {
             continue;
         }
-        let declaration: SettlementDeclaration = serde_json::from_value(entry.payload)
+        let declaration: SettlementDeclaration = serde_json::from_value(entry.payload.clone())
             .map_err(|error| integrity(format!("{ledger_id}: unparseable declaration: {error}")))?;
         if declaration_content_hash(&declaration)? != declaration.declaration_hash {
             return Err(integrity(format!(

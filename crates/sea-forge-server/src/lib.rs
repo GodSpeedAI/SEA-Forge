@@ -5607,7 +5607,7 @@ struct LedgerRecordResolver<'a> {
     case_id: &'a str,
     /// F-24: the case ledger is opened and read once per resolver — one scan
     /// covers a whole precondition bundle instead of one scan per record.
-    entries: std::cell::RefCell<Option<Vec<sea_forge_ledger::types::LedgerEntry>>>,
+    entries: std::cell::RefCell<Option<std::sync::Arc<Vec<sea_forge_ledger::types::LedgerEntry>>>>,
 }
 
 impl sfwp::precondition::RecordResolver for LedgerRecordResolver<'_> {
@@ -5637,7 +5637,7 @@ impl sfwp::precondition::RecordResolver for LedgerRecordResolver<'_> {
         }
         let entries_guard = self.entries.borrow();
         let entries: &[sea_forge_ledger::types::LedgerEntry] =
-            entries_guard.as_deref().unwrap_or_default();
+            entries_guard.as_deref().map_or(&[], |entries| entries);
         match kind {
             "case" => {
                 // A `case:<id>` ref must name this resolver's own case; a

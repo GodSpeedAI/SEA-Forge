@@ -56,10 +56,10 @@ fn prove_and_verify(
             let leaves: Vec<String> = stream
                 .read_entries()
                 .unwrap()
-                .into_iter()
+                .iter()
                 .skip(start as usize)
                 .take(*size as usize)
-                .map(|e| e.entry_hash)
+                .map(|e| e.entry_hash.clone())
                 .collect();
             let tree = build_tree(&leaves);
             peak_root = tree.last().and_then(|level| level.first()).cloned();

@@ -657,7 +657,7 @@ mod tests {
             .unwrap()
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|entry| entry.record_kind == "settlement_declaration")
             .count();
         assert_eq!(written, 0, "a refused declaration is not written");
@@ -668,9 +668,9 @@ mod tests {
             .unwrap()
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|entry| entry.record_kind == "settlement_quarantined")
-            .map(|entry| entry.payload)
+            .map(|entry| entry.payload.clone())
             .collect()
     }
 
@@ -1045,7 +1045,7 @@ mod tests {
         let count = ledger
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|entry| entry.record_kind == "swe_seed_correlation")
             .count();
         assert_eq!(count, 1, "unchanged declaration set must not re-append");

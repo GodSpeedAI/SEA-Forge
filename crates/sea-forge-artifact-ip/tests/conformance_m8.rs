@@ -2746,11 +2746,12 @@ fn quality_only_capital_rejected() {
         .unwrap()
         .read_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .find(|entry| {
             entry.record_kind == "artifact_value_evidence"
                 && entry.payload["value_evidence_id"] == "value_quality"
         })
+        .cloned()
         .unwrap();
     assert_eq!(quality.payload["accepted"], true);
     assert_capital_projection(root.path(), &registration.artifact_id, false);

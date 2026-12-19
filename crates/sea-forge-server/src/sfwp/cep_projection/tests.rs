@@ -6,6 +6,8 @@ use super::*;
 use sea_forge_authority::cep::LEDGER_ID;
 use serde_json::json;
 
+use sea_forge_ledger::LedgerRow;
+
 const WORLD: &str =
     "world:demo@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMMITTED_AT: &str = "2026-12-09T12:00:00Z";
@@ -19,7 +21,7 @@ fn entry(
     committed_at: &str,
     payload: Value,
 ) -> LedgerEntry {
-    LedgerEntry {
+    LedgerRow {
         version: "1".into(),
         ledger_id: LEDGER_ID.into(),
         entry_ulid: format!("entry-{ordinal}"),
@@ -39,6 +41,7 @@ fn entry(
         writer_identity_ref: "test".into(),
         authority_refs: vec![],
     }
+    .into()
 }
 
 fn observation_ref(op: &str) -> Value {

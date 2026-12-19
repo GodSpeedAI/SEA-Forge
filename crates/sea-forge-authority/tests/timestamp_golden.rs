@@ -326,14 +326,14 @@ fn baseline(completed: &str) -> SourceRow {
     obs_row(5, "obs-d", "2019-12-31T23:00:00Z", Some(completed), 1)
 }
 
-fn ledger_entries(c: &Cell, id: &str) -> Vec<sea_forge_ledger::LedgerEntry> {
+fn ledger_entries(c: &Cell, id: &str) -> std::sync::Arc<Vec<sea_forge_ledger::LedgerEntry>> {
     sea_forge_ledger::LedgerStream::open(c.root.path(), id, "test")
         .unwrap()
         .read_entries()
         .unwrap()
 }
 
-fn authority_entries(c: &Cell) -> Vec<sea_forge_ledger::LedgerEntry> {
+fn authority_entries(c: &Cell) -> std::sync::Arc<Vec<sea_forge_ledger::LedgerEntry>> {
     ledger_entries(c, sea_forge_authority::cep::LEDGER_ID)
 }
 
@@ -375,8 +375,9 @@ fn closure_window(window: &str) -> Result<String, String> {
     })
     .map_err(|e| e.to_string())?;
     let row = authority_entries(&c)
-        .into_iter()
+        .iter()
         .find(|e| e.record_kind == sea_forge_authority::cep::CLOSURE_KIND)
+        .cloned()
         .expect("a closure record");
     Ok(row.payload["window_closes_at"]
         .as_str()
@@ -529,8 +530,9 @@ fn a_late_closure_settlement_packet_carries_the_pinned_window_floor_and_created_
     );
     // The execution floor is the evidence row's own `committed_at`, re-rendered: byte-identical.
     let evidence = authority_entries(&c)
-        .into_iter()
+        .iter()
         .find(|e| e.record_kind == "evidence_packet")
+        .cloned()
         .unwrap();
     assert!(
         is_auto_plus_zero(&evidence.committed_at),
@@ -540,8 +542,9 @@ fn a_late_closure_settlement_packet_carries_the_pinned_window_floor_and_created_
     assert_eq!(basis["execution_floor"], json!(evidence.committed_at));
     // The closure basis names the closure row's committed_at verbatim.
     let closure_row = authority_entries(&c)
-        .into_iter()
+        .iter()
         .find(|e| e.entry_ulid == basis["closure"]["entry"].as_str().unwrap())
+        .cloned()
         .unwrap();
     assert_eq!(
         basis["closure"]["committed_at"],
@@ -680,8 +683,9 @@ fn approval_expiry_is_the_escalation_commit_instant_plus_the_ttl_to_the_nanoseco
             .to_string();
         assert!(is_auto_plus_zero(&expires), "{expires}");
         let escalation = authority_entries(&c)
-            .into_iter()
+            .iter()
             .find(|e| e.idempotency_key.as_deref() == Some("cep:op-cap"))
+            .cloned()
             .unwrap();
         assert!(
             is_auto_plus_zero(&escalation.committed_at),
@@ -723,7 +727,7 @@ fn every_now_derived_stamp_in_the_authority_ledger_has_the_pinned_shape() {
     let entries = authority_entries(&c);
     assert!(entries.len() >= 3);
     let mut previous = 0_i128;
-    for e in &entries {
+    for e in entries.iter() {
         assert!(is_auto_plus_zero(&e.committed_at), "{}", e.committed_at);
         let ns = epoch_ns(&e.committed_at.replace("+00:00", "Z")).unwrap();
         assert!(

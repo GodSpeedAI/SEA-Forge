@@ -66,10 +66,10 @@ fn legacy_load_projection_records(
     stream: &LedgerStream,
 ) -> Result<Vec<LegacyProjectionRecord>, ForgeError> {
     let mut out = Vec::new();
-    for entry in stream.read_entries()? {
+    for entry in stream.read_entries()?.iter() {
         if entry.record_kind == LEGACY_PROJECTION_KIND {
             out.push(serde_json::from_value::<LegacyProjectionRecord>(
-                entry.payload,
+                entry.payload.clone(),
             )?);
         }
         // Any other record_kind — including self_model_projection — is skipped
@@ -82,9 +82,11 @@ fn new_load_self_model_projections(
     stream: &LedgerStream,
 ) -> Result<Vec<ProjectionRecord>, ForgeError> {
     let mut out = Vec::new();
-    for entry in stream.read_entries()? {
+    for entry in stream.read_entries()?.iter() {
         if entry.record_kind == SELF_MODEL_PROJECTION_KIND {
-            out.push(serde_json::from_value::<ProjectionRecord>(entry.payload)?);
+            out.push(serde_json::from_value::<ProjectionRecord>(
+                entry.payload.clone(),
+            )?);
         }
     }
     Ok(out)

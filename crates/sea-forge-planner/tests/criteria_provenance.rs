@@ -279,7 +279,7 @@ fn criteria_record_commits_to_ledger_and_resolves() {
         .unwrap();
 
     let mut found = None;
-    for entry in stream.read_entries().unwrap() {
+    for entry in stream.read_entries().unwrap().iter() {
         if entry.record_kind == "settlement_criteria" {
             let loaded: SettlementCriteriaRecord =
                 serde_json::from_value(entry.payload.clone()).unwrap();

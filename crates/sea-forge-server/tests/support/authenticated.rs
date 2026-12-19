@@ -186,7 +186,7 @@ impl Cell {
         evidence.verify().unwrap();
         let records = evidence.read_entries().unwrap();
         assert!(!records.is_empty());
-        for entry in records {
+        for entry in records.iter() {
             assert_eq!(entry.record_kind, "workload_request_authenticated");
             let proof = &entry.payload;
             let decision = decisions

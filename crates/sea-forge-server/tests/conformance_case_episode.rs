@@ -138,9 +138,9 @@ impl Episode {
         ledger
             .read_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|entry| entry.record_kind == kind)
-            .map(|entry| entry.payload)
+            .map(|entry| entry.payload.clone())
             .collect()
     }
 
