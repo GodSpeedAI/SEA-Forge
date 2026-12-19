@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.0...v0.8.1) (2026-12-19)
+
+
+### Performance Improvements
+
+* **case:** leave request admission ledgers out of the decision lookup ([#260](https://github.com/GodSpeedAI/SEA-Forge/issues/260)) ([9445991](https://github.com/GodSpeedAI/SEA-Forge/commit/94459910664ec6df23f719198fd064fa3979ea0a))
+
 ## [0.8.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.7.0...v0.8.0) (2026-12-19)
 
 
