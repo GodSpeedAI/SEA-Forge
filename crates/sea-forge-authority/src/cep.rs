@@ -48,6 +48,7 @@ use sea_forge_ledger::{
     CommittedRecordRef, LedgerCheckpoint, LedgerEntry, LedgerStream, MerkleProof,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use time::Duration;
@@ -1389,13 +1390,24 @@ impl CepAuthorityService<'_> {
         approval_id: &str,
         now: time::OffsetDateTime,
     ) -> Option<ApprovalStanding> {
+        self.standing_by(entries, &|key| find_entry(entries, key), approval_id, now)
+    }
+
+    /// [`Self::standing_in`] with the caller's way to find the first entry with an idempotency key.
+    fn standing_by<'e>(
+        &self,
+        entries: &'e [LedgerEntry],
+        find: &dyn Fn(&str) -> Option<&'e LedgerEntry>,
+        approval_id: &str,
+        now: time::OffsetDateTime,
+    ) -> Option<ApprovalStanding> {
         if approval_id.starts_with("apr-")
             && approval_id[4..].starts_with(SETTLEMENT_PENDING_PREFIX)
         {
             return settlement_standing_in(entries, approval_id, now);
         }
         let operation_id = approval_id.strip_prefix("apr-")?;
-        let entry = find_entry(entries, &escalation_key(operation_id))?;
+        let entry = find(&escalation_key(operation_id))?;
         let decision: AuthorityDecision = serde_json::from_value(entry.payload.clone()).ok()?;
         if !approvable(&decision) {
             return None;
@@ -1405,8 +1417,8 @@ impl CepAuthorityService<'_> {
             .ok()?
             .to_offset(time::UtcOffset::UTC);
         let expires_at = committed_at + self.approval_ttl;
-        let resolution = find_entry(entries, &resolve_key(approval_id));
-        let state = if find_entry(entries, &use_key(approval_id)).is_some() {
+        let resolution = find(&resolve_key(approval_id));
+        let state = if find(&use_key(approval_id)).is_some() {
             ApprovalState::Used
         } else if let Some(resolved) = resolution {
             match resolved
@@ -1584,8 +1596,18 @@ impl CepAuthorityService<'_> {
     pub fn list_approvals(&self) -> Result<Vec<ApprovalStanding>, CepAuthorityError> {
         let entries = self.ledger()?.read_entries()?;
         let now = sea_forge_core::timefmt::now();
+        // Clients ask for this list every few seconds. Looking each decision up by a search of the whole ledger made
+        // the answer cost the square of its length.
+        let mut by_key: HashMap<&str, &LedgerEntry> = HashMap::new();
+        for entry in entries.iter() {
+            if let Some(key) = entry.idempotency_key.as_deref() {
+                by_key.entry(key).or_insert(entry);
+            }
+        }
         let ids: Vec<String> = entries
             .iter()
+            // Only an escalation can be approved, and most decisions are none.
+            .filter(|e| e.payload.get("verdict").and_then(Value::as_str) == Some("escalate"))
             .filter_map(|e| {
                 e.idempotency_key
                     .as_deref()?
@@ -1605,7 +1627,7 @@ impl CepAuthorityService<'_> {
             .collect();
         Ok(ids
             .iter()
-            .filter_map(|id| self.standing_in(&entries, id, now))
+            .filter_map(|id| self.standing_by(&entries, &|key| by_key.get(key).copied(), id, now))
             .collect())
     }
 

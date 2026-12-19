@@ -1,23 +1,24 @@
 # Current status
 
-**Status revision:** 566
+**Status revision:** 567
 
-**Stage:** Plain ledger reads do not read an unchanged file again
+**Stage:** Listing approvals no longer costs the square of the ledger
 
-**Summary:** An idle connected desk kept SEA-Forge at a third of a core: the desk and the Workbench ask for open approvals every two seconds, and each answer read the whole 25 MB authority ledger to compare it with what was already parsed. Plain reads now skip that comparison while the file's identity, size and change times are the same, for at most 10 s, and an append by this process adds its own line. Checked reads (verify, snapshots, checkpoints) still compare the whole file every time.
+**Summary:** The desk and the Workbench ask for open approvals every two seconds. Each answer took every decision ever made and searched the whole ledger for each, which kept an idle SEA-Forge at 35% of a core with 2,800 ledgers. It now looks decisions up by key and considers escalations only. Plain ledger reads also skip reading an unchanged file again for up to 10 s; checked reads still compare the whole file every time.
 
 **Verified:**
 
-- Worker: all sea-forge-ledger and sea-forge-authority tests pass, with a new one for when plain and checked reads compare the file
+- Worker: all sea-forge-ledger and sea-forge-authority tests pass
+- Packaged build of the first change alone: idle reads fell from 50 to 3.7 MB per second, processor use stayed at 35%
 
 **Limits:**
 
 - Where the system has no change time (Windows), every read compares as before
-- Time after the change is not measured yet
+- Processor use after the second change is not measured yet
 
 **Next:** Hosted CI, measure the x86 package in the connected stack, release 0.8.2
 
 **Evidence:**
 
 - crates/sea-forge-ledger/src/parsed.rs
-- crates/sea-forge-ledger/src/types.rs
+- crates/sea-forge-authority/src/cep.rs
