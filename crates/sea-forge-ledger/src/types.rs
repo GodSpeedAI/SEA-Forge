@@ -1732,20 +1732,8 @@ impl LedgerStream {
 
     /// Read the last checkpoint from the stream.
     pub fn read_last_checkpoint(&self) -> Result<Option<LedgerCheckpoint>, ForgeError> {
-        let path = self.checkpoints_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let bytes = fs::read(&path).map_err(|e| ForgeError::io("read checkpoints", e))?;
-        // Only the last row is needed, and each append asks for it: the rows before it are left unparsed.
-        bytes
-            .rsplit(|byte| *byte == b'\n')
-            .find(|line| !line.iter().all(u8::is_ascii_whitespace))
-            .map(|line| {
-                serde_json::from_slice(line)
-                    .map_err(|e| ForgeError::Serialization(format!("parse checkpoint: {e}")))
-            })
-            .transpose()
+        let checkpoints = self.read_checkpoints()?;
+        Ok(checkpoints.into_iter().last())
     }
 
     /// Append a checkpoint to `checkpoints.jsonl` with durable fsync.

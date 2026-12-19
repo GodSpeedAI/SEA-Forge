@@ -1,15 +1,16 @@
 # Current status
 
-**Status revision:** 562
+**Status revision:** 563
 
-**Stage:** Ledger entries are shared, not copied
+**Stage:** Ledger entries are shared, not copied; every checkpoint row is read again before a new one
 
-**Summary:** On the connected stack one governed decision still cost about 0.9 s of processor time. When a reader held the list of entries, as concurrent decisions do, the next append copied and later freed every entry of the stream: 160 ms for 2,400 entries on the worker. Each read also filled a fresh buffer as large as the stream. An entry is now a shared handle to its row, copied only when changed, and a read compares the file with the bytes seen before through a 64 KiB buffer. What a read returns and what a verified snapshot proves are unchanged.
+**Summary:** On the connected stack a governed decision cost about 0.9 s of processor time, because an append copied every entry of the stream when another reader held the list. An entry is now a shared handle to its row, copied only when changed, and a read compares the file with the bytes seen before through a 64 KiB buffer. The same stack now spends about 0.07 s for each decision. What a read returns and what a verified snapshot proves are unchanged. Review found that an earlier revision of this change parsed only the last checkpoint row, so a stream with a malformed older row could be extended and signed. The full read is back, and such a stream is refused as before.
 
 **Verified:**
 
-- Worker: clippy is clean for the whole workspace, all targets and features
-- Revision 561 passed all hosted checks except the live ladder, which had not finished
+- Worker: all 623 tests of the ledger and authority crates pass; clippy is clean for the ledger crate, and was for the whole workspace at revision 562
+- Revision 562 passed every hosted check
+- Connected stack with the revision 562 package: 33 decisions in one page load and five workspace selections, 2.4 s of processor time, answers 40 to 100 ms apart
 
 **Limits:**
 
@@ -20,7 +21,7 @@
 - The 1b A/A is running unattended (supervise2.sh, probe-gated after two account usage-limit outages)
 - request.get_status for a retired legacy id answers unknown; the record survives only in the archive
 
-**Next:** Run the tests of the affected crates, measure decision time on the connected stack, merge, release 0.8.0, rebuild the gateway server.
+**Next:** Hosted CI green, merge, release 0.8.0, rebuild the gateway server.
 
 **Evidence:**
 
