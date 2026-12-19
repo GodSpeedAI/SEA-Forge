@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 563
+**Status revision:** 564
 
 **Stage:** Ledger entries are shared, not copied; every checkpoint row is read again before a new one
 
@@ -10,6 +10,7 @@
 
 - Worker: all 623 tests of the ledger and authority crates pass; clippy is clean for the ledger crate, and was for the whole workspace at revision 562
 - Revision 562 passed every hosted check
+- Hosted CI at revision 563 failed one new test that read through the shared streams, where another test could push its stream out. It now reads through its own instance and passed six times in a row on the worker
 - Connected stack with the revision 562 package: 33 decisions in one page load and five workspace selections, 2.4 s of processor time, answers 40 to 100 ms apart
 
 **Limits:**

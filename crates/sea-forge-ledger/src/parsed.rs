@@ -233,12 +233,14 @@ mod tests {
     #[test]
     fn a_grown_list_shares_the_rows_of_the_one_before() {
         let root = tempfile::tempdir().unwrap();
-        let (stream, _) = stream(root.path(), 3);
-        let before = stream.read_entries().unwrap();
+        let (stream, path) = stream(root.path(), 3);
+        // Its own instance: another test may push this stream out of the shared ones.
+        let mut parsed = Parsed::default();
+        let before = parsed.read(&path).unwrap();
         stream
             .append("note", vec![], json!({ "n": 3 }), vec![])
             .unwrap();
-        let after = stream.read_entries().unwrap();
+        let after = parsed.read(&path).unwrap();
         assert_eq!((before.len(), after.len()), (3, 4));
         for (old, new) in before.iter().zip(after.iter()) {
             assert!(std::ptr::eq(&**old, &**new));
