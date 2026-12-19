@@ -1,14 +1,14 @@
 # Current status
 
-**Status revision:** 558
+**Status revision:** 559
 
 **Stage:** Server start-up: governed worlds load before the socket opens
 
-**Summary:** The first governed request after a start compiled every configured world (seconds), longer than Horizon waits, so it was reported as lost while the server still handled it; concurrent first requests each compiled the worlds again. The server now compiles them once, single-flight, before it publishes the socket. A world that does not load only warns at start; governed requests are still refused with the reason.
+**Summary:** The first governed request after a start compiled every configured world (seconds), longer than Horizon waits, so it was reported as lost while the server still handled it; concurrent first requests each compiled the worlds again. The server now compiles them once, single-flight, before it publishes the socket. A world that does not load only warns at start; governed requests are still refused with the reason. The outcome of compiling a world set is remembered whether it succeeds or fails, keyed by configuration and content, so refused requests do not compile a broken world again.
 
 **Verified:**
 
-- Remote (aarch64) job 20261218-234831-9c84b3: sea-forge-server unit test for single-flight loading 1 passed, two server conformance suites 39 and 11 passed; aarch64 clippy stops only on pre-existing platform-gated lints in sea-forge-sandbox (hosted x86_64 CI authoritative)
+- Remote (aarch64) jobs 20261218-234831-9c84b3 and 20261219-011716-8c2aca: cep_authority unit tests and the server conformance suites conformance_cep_authority and conformance_lifecycle pass (55 in the second job); hosted CI green on edad9062
 - Remote (aarch64) job 20261215-053518-4e5a10: cargo test -p sea-forge-server --lib request_admission_claim:: sfwp::correlation:: 31 passed; --test conformance_sfwp 30 passed (incl. the pre-#117 upgrade journey); aarch64 clippy stops only on pre-existing platform-gated dead_code in sea-forge-sandbox socket_policy.rs (hosted x86_64 CI authoritative)
 - cargo test -p sea-forge-settlement all pass; cargo clippy -p sea-forge-settlement -p sea-forge-cli --all-targets -D warnings clean; cargo fmt --all
 
