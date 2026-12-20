@@ -485,10 +485,8 @@ async fn t12_6_oversize_response_settles_rejected_with_typed_subcode() {
 
 #[tokio::test]
 async fn t12_6_unreachable_settles_rejected_with_typed_subcode() {
-    // Bind and immediately drop to obtain a free but closed port.
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Port 1 is outside every system's ephemeral range: connections are refused, and no other test can be given it.
+    let port = 1;
     let root = tempfile::tempdir().unwrap();
     policy(root.path(), true, true);
     let outcome = agent_probe::probe(
