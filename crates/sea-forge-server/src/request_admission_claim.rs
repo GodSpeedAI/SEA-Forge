@@ -69,6 +69,7 @@ pub(crate) fn scope_key_of(ledger_id: &str) -> Option<&str> {
     ledger_id
         .strip_prefix(REQUEST_ADMISSION_STREAM_PREFIX)?
         .strip_prefix("actor-")
+        .filter(|key| crate::sfwp::correlation::is_scope_key(key))
 }
 
 /// The pre-#117 ledger name, keyed by request id alone. Only the migration reads it.
@@ -582,9 +583,11 @@ mod tests {
         assert_eq!(std::fs::read(&files[1].0).unwrap(), files[1].1);
         assert!(lookup(root.path(), "alice", "req-done").is_err());
         // Without its derived state on disk (a power cut) it is repaired like an open one.
-        std::fs::write(files[1].0.with_file_name("mmr.json"), b"").unwrap();
-        crate::recover_interrupted_appends(root.path(), &store).unwrap();
-        assert!(lookup(root.path(), "alice", "req-done").unwrap().is_some());
+        for lost in [&b""[..], b"\0\0\0\0"] {
+            std::fs::write(files[1].0.with_file_name("mmr.json"), lost).unwrap();
+            crate::recover_interrupted_appends(root.path(), &store).unwrap();
+            assert!(lookup(root.path(), "alice", "req-done").unwrap().is_some());
+        }
     }
 
     #[test]
@@ -619,6 +622,26 @@ mod tests {
             .is_dir());
         // Running it again is a no-op.
         assert_eq!(migrate(root.path(), &store).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_folder_only_named_like_a_claim_does_not_account_for_a_record() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        store
+            .record_pending("op-done", "authority.settle", Some("h"))
+            .unwrap();
+        store
+            .record_outcome(
+                "op-done",
+                "authority.settle",
+                &serde_json::json!({"ok": true}),
+            )
+            .unwrap();
+        std::fs::create_dir_all(root.path().join("ledgers/request-admission-actor-op-done"))
+            .unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 1);
+        assert!(store.get("op-done").unwrap().is_none());
     }
 
     #[test]

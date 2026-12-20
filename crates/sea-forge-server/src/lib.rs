@@ -629,7 +629,9 @@ fn recover_interrupted_appends(
             || !dir.path().join("entries.jsonl").exists()
             || (request_admission_claim::scope_key_of(&name)
                 .is_some_and(|key| correlation.is_settled(key))
-                && std::fs::metadata(dir.path().join("mmr.json")).is_ok_and(|m| m.len() > 0))
+                && std::fs::read(dir.path().join("mmr.json")).is_ok_and(|mmr| {
+                    serde_json::from_slice::<sea_forge_ledger::MmrState>(&mmr).is_ok()
+                }))
         {
             continue;
         }
