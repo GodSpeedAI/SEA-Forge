@@ -149,13 +149,9 @@ async fn stub_hang() -> u16 {
     address.port()
 }
 
-/// A port that refuses connections. It is bound and never listens, so no other test can get it while the socket lives.
-fn closed_port() -> (tokio::net::TcpSocket, u16) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    (socket, port)
-}
+/// A port that refuses connections. Port 1 is outside every system's ephemeral range, so no other test can be given it.
+/// (Holding a bound, non-listening socket is not portable: macOS drops the connection instead of refusing it.)
+const CLOSED_PORT: u16 = 1;
 
 fn read_run(root: &Path, run_id: &str, file: &str) -> serde_json::Value {
     serde_json::from_str(
@@ -245,7 +241,7 @@ async fn t04_2_provider_timeout_settles_rejected_typed_never_allowed() {
 
 #[tokio::test]
 async fn t04_3_provider_unreachable_settles_rejected_typed_never_allowed() {
-    let (_closed, port) = closed_port();
+    let port = CLOSED_PORT;
     let root = tempfile::tempdir().unwrap();
     allow_probe_policy(root.path());
     let outcome = agent_probe::probe(

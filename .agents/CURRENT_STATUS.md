@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 573
+**Status revision:** 574
 
-**Stage:** Release 0.8.3 is out; two tests hold the port they need closed
+**Stage:** Release 0.8.3 is out; two tests use a port nobody can be given
 
-**Summary:** Two tests of an unreachable agent endpoint freed a port and expected nobody to take it. On main after release 0.8.3 another test took it, and the probe reached that one. Both tests now keep the port bound without listening. No product code changed.
+**Summary:** Two tests of an unreachable agent endpoint freed a port and expected nobody to take it. On main after release 0.8.3 another test took it. Holding the port bound worked on Linux but macOS then drops the connection, so both tests now use port 1, which is never handed out and refuses connections. No product code changed.
 
 **Verified:**
 
