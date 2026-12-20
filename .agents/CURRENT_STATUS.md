@@ -1,23 +1,23 @@
 # Current status
 
-**Status revision:** 572
+**Status revision:** 573
 
-**Stage:** The check of a ledger's last line looks its stream up once
+**Stage:** Release 0.8.3 is out; two tests hold the port they need closed
 
-**Summary:** An append compares the last line it builds on with the file. It looked the stream up in the cache twice; a stream pushed out in between left no line to compare, so a change that the system had not reported would have gone unseen. One look-up serves both steps now. The test of this check now keeps its stream in the cache, as its neighbours do: another test pushed it out on hosted CI and stopped release 0.8.3.
+**Summary:** Two tests of an unreachable agent endpoint freed a port and expected nobody to take it. On main after release 0.8.3 another test took it, and the probe reached that one. Both tests now keep the port bound without listening. No product code changed.
 
 **Verified:**
 
-- Worker: sea-forge-ledger unit tests pass 25 of 25 runs
-- Journeys of the connected stack: seven of seven pass in one run on the start-up fix (#264)
+- Worker: both test files pass
 
 **Limits:**
 
 - A start still checks the permissions of every file, and the cell still keeps four files for each request
 - Where the system has no change time (Windows), every read compares as before
 
-**Next:** Hosted CI, merge, release 0.8.3
+**Next:** Owner applies the gateway package with 0.8.3, then the 10-run pilot of #166
 
 **Evidence:**
 
-- crates/sea-forge-ledger/src/parsed.rs
+- crates/sea-forge-server/tests/conformance_m12.rs
+- crates/sea-forge-server/tests/conformance_authority_nonbypass.rs

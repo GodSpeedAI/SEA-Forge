@@ -12,7 +12,6 @@ use sea_forge_core::types::SettlementStatus;
 use sea_forge_server::{agent_probe, ServerConfig};
 use std::{
     fs,
-    net::TcpListener,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -150,12 +149,12 @@ async fn stub_hang() -> u16 {
     address.port()
 }
 
-/// A port with no listener.
-fn closed_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
+/// A port that refuses connections. It is bound and never listens, so no other test can get it while the socket lives.
+fn closed_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
 }
 
 fn read_run(root: &Path, run_id: &str, file: &str) -> serde_json::Value {
@@ -246,7 +245,7 @@ async fn t04_2_provider_timeout_settles_rejected_typed_never_allowed() {
 
 #[tokio::test]
 async fn t04_3_provider_unreachable_settles_rejected_typed_never_allowed() {
-    let port = closed_port();
+    let (_closed, port) = closed_port();
     let root = tempfile::tempdir().unwrap();
     allow_probe_policy(root.path());
     let outcome = agent_probe::probe(
