@@ -149,21 +149,16 @@ fn slot(path: &Path) -> Slot {
 pub(crate) fn read_entries(path: &Path) -> Result<Arc<Entries>, ForgeError> {
     let slot = slot(path);
     let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((known, compared)) = parsed.known {
-        let now = File::open(path).map_err(|e| ForgeError::io("read entries", e))?;
-        if compared.elapsed() < COMPARED_FOR && stamp(&now) == Some(known) {
-            return Ok(parsed.entries.clone());
-        }
-    }
-    parsed.read(path)
+    parsed.current(path)
 }
 
 /// The last entry, with its line as the file holds it now and not as it was last read: an append builds on it.
 pub(crate) fn last_entry(path: &Path) -> Result<Option<LedgerEntry>, ForgeError> {
     let failed = |e| ForgeError::io("read last entry", e);
-    let entries = read_entries(path)?;
+    // One look-up for both steps: a stream pushed out between two would leave no line here to compare.
     let slot = slot(path);
     let mut parsed = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let entries = parsed.current(path)?;
     let rows = parsed.bytes.strip_suffix(b"\n").unwrap_or_default();
     let start = rows.iter().rposition(|byte| *byte == b'\n');
     let line = &parsed.bytes[start.map_or(0, |at| at + 1)..];
@@ -240,6 +235,17 @@ fn continues(file: &mut File, seen: &[u8]) -> io::Result<bool> {
 }
 
 impl Parsed {
+    /// The entries as a plain read gives them: without a comparison while the system says the file is the same.
+    fn current(&mut self, path: &Path) -> Result<Arc<Entries>, ForgeError> {
+        if let Some((known, compared)) = self.known {
+            let now = File::open(path).map_err(|e| ForgeError::io("read entries", e))?;
+            if compared.elapsed() < COMPARED_FOR && stamp(&now) == Some(known) {
+                return Ok(self.entries.clone());
+            }
+        }
+        self.read(path)
+    }
+
     fn read(&mut self, path: &Path) -> Result<Arc<Entries>, ForgeError> {
         let failed = |e| ForgeError::io("read entries", e);
         let mut file = File::open(path).map_err(failed)?;
@@ -385,6 +391,7 @@ mod tests {
 
     #[test]
     fn an_append_builds_on_the_last_line_in_the_file_and_not_on_the_one_it_knows() {
+        let _kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (stream, path) = stream(root.path(), 3);
         assert_eq!(numbers(&stream), [0, 1, 2]);
