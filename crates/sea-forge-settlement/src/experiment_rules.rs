@@ -48,13 +48,24 @@ pub enum RuleDecision {
     Unresolved { missing: Vec<String> },
 }
 
-/// One arm's result for one paired task. `None` is a missing round, which makes
-/// the pair unavailable rather than silently dropping it.
+/// How many of its repeats one paired task passed in each arm. Its score in an arm is that share, so a
+/// task that passes sometimes counts for what it is instead of flipping a vote. `None` is a missing
+/// round, which makes the pair unavailable rather than silently dropping it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedResult {
     pub task_id: String,
-    pub baseline_passed: Option<bool>,
-    pub candidate_passed: Option<bool>,
+    pub repeats: u32,
+    pub baseline_passes: Option<u32>,
+    pub candidate_passes: Option<u32>,
+}
+
+impl PairedResult {
+    /// Candidate share minus baseline share, when both arms were observed and the counts are possible.
+    fn difference(&self) -> Option<f64> {
+        let (baseline, candidate) = (self.baseline_passes?, self.candidate_passes?);
+        (self.repeats > 0 && baseline <= self.repeats && candidate <= self.repeats)
+            .then(|| (f64::from(candidate) - f64::from(baseline)) / f64::from(self.repeats))
+    }
 }
 
 /// One regression task's recorded rounds.
@@ -365,20 +376,21 @@ fn evaluate_paired(
     // One observation per task_id: a repeated row must not get extra weight in
     // the bootstrap. A repeated task with conflicting results is refused rather
     // than silently resolved to whichever row was seen first.
-    let mut observed = Vec::with_capacity(pairs.len());
+    let mut observed: Vec<&PairedResult> = Vec::with_capacity(pairs.len());
     let mut seen: HashMap<&str, usize> = HashMap::with_capacity(pairs.len());
     for pair in pairs {
-        match (pair.baseline_passed, pair.candidate_passed) {
-            (Some(baseline), Some(candidate)) => {
+        match (pair.baseline_passes, pair.candidate_passes) {
+            (Some(_), Some(_)) if pair.difference().is_none() => {
+                missing.push(format!("task {} possible pass counts", pair.task_id));
+            }
+            (Some(_), Some(_)) => {
                 if let Some(&position) = seen.get(pair.task_id.as_str()) {
-                    if observed[position] != (baseline, candidate)
-                        && !conflicts.contains(&pair.task_id)
-                    {
+                    if observed[position] != pair && !conflicts.contains(&pair.task_id) {
                         conflicts.push(pair.task_id.clone());
                     }
                 } else {
                     seen.insert(pair.task_id.as_str(), observed.len());
-                    observed.push((baseline, candidate));
+                    observed.push(pair);
                 }
             }
             (baseline, candidate) => {
@@ -406,7 +418,8 @@ fn evaluate_paired(
         return unresolved(vec![format!("comparison tasks (min_tasks={min_tasks})")]);
     }
 
-    let (estimate, lower, upper) = paired_bootstrap(&observed, seed, resamples, level);
+    let differences: Vec<f64> = observed.iter().filter_map(|p| p.difference()).collect();
+    let (estimate, lower, upper) = paired_bootstrap(&differences, seed, resamples, level);
     let basis = vec![
         format!("paired_tasks:{}", observed.len()),
         format!("bootstrap:seed={seed}"),
@@ -426,7 +439,7 @@ fn evaluate_paired(
             seed,
             resamples,
         },
-        mcnemar(&observed),
+        mcnemar(&differences),
     ];
     let decision = if lower >= -margin {
         RuleDecision::Supported
@@ -446,17 +459,8 @@ fn evaluate_paired(
 
 /// A paired bootstrap over tasks: each resample draws whole task pairs with
 /// replacement, preserving the dependence between an arm's two observations.
-fn paired_bootstrap(
-    observed: &[(bool, bool)],
-    seed: u64,
-    resamples: u32,
-    level: f64,
-) -> (f64, f64, f64) {
-    let count = observed.len();
-    let differences: Vec<f64> = observed
-        .iter()
-        .map(|(baseline, candidate)| (*candidate as i8) as f64 - (*baseline as i8) as f64)
-        .collect();
+fn paired_bootstrap(differences: &[f64], seed: u64, resamples: u32, level: f64) -> (f64, f64, f64) {
+    let count = differences.len();
     let estimate = differences.iter().sum::<f64>() / count as f64;
 
     let mut rng = SplitMix64::new(seed);
@@ -474,16 +478,10 @@ fn paired_bootstrap(
     (estimate, lower, upper)
 }
 
-/// The exact two-sided McNemar test, reported but never deciding.
-fn mcnemar(observed: &[(bool, bool)]) -> ReportMetric {
-    let baseline_only = observed
-        .iter()
-        .filter(|(baseline, candidate)| *baseline && !*candidate)
-        .count() as u64;
-    let candidate_only = observed
-        .iter()
-        .filter(|(baseline, candidate)| !*baseline && *candidate)
-        .count() as u64;
+/// The exact two-sided McNemar test on the tasks that did better in one arm, reported but never deciding.
+fn mcnemar(differences: &[f64]) -> ReportMetric {
+    let baseline_only = differences.iter().filter(|d| **d < 0.0).count() as u64;
+    let candidate_only = differences.iter().filter(|d| **d > 0.0).count() as u64;
     let n = baseline_only + candidate_only;
     let p_value = if n == 0 {
         1.0

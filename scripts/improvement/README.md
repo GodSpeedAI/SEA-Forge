@@ -64,6 +64,13 @@ Evidence goes to `<repo>/.agents/evidence/improvement/<contract-id>/`: `observat
 Tests: `python3 -m unittest scripts/tests/test_improvement_rules.py scripts/tests/test_improvement_runner.py`
 (from `scripts/`: `python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py`).
 
+## Converged path: the paired design (#166)
+
+`sea-forge experiment run-arm --arm A --arm B` runs both arms as adjacent pairs: for each task and repeat
+one run per arm, in an order drawn from sha256(comparison, task, repeat), so a drift over time hits both
+alike. A task's score in an arm is the share of its repeats that passed, not a 2-of-3 vote. Both arms share
+the contract's `ceiling_candidate`. `prediction.md` states `repeats`; `ceiling_aa` is only needed for an A/A.
+
 ## Converged path: attribution, controls and stops (#166)
 
 `arm_run_once.py` stores every run under `<evidence>/<run_id>/` as `run.json` (run id, arm, task,

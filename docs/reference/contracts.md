@@ -55,7 +55,7 @@ A contract needs at least one claim; claim ids are unique.
 
 | Rule | Parameters |
 |---|---|
-| `paired_noninferiority` | `margin`, `level`, both in (0,1) |
+| `paired_noninferiority` | `margin`, `level`, both in (0,1). A task's score in an arm is the share of its repeats that passed |
 | `static_ratio` | `max` in (0,1) |
 | `regression_majority` | `min` integer >= 1 |
 | `reference_match` | `source` = 64-hex sha256 |

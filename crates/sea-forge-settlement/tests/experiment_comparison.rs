@@ -216,13 +216,15 @@ fn a_missing_pair_a_refused_round_and_a_budget_interruption_are_recorded() {
             pairs: vec![
                 PairedResult {
                     task_id: "t1".into(),
-                    baseline_passed: Some(true),
-                    candidate_passed: Some(true),
+                    repeats: 1,
+                    baseline_passes: Some(1),
+                    candidate_passes: Some(1),
                 },
                 PairedResult {
                     task_id: "t2".into(),
-                    baseline_passed: Some(true),
-                    candidate_passed: None,
+                    repeats: 1,
+                    baseline_passes: Some(1),
+                    candidate_passes: None,
                 },
             ],
         },
@@ -265,8 +267,9 @@ fn a_missing_pair_a_refused_round_and_a_budget_interruption_are_recorded() {
         ComparisonInputs::Paired {
             pairs: vec![PairedResult {
                 task_id: "t1".into(),
-                baseline_passed: Some(true),
-                candidate_passed: Some(true),
+                repeats: 1,
+                baseline_passes: Some(1),
+                candidate_passes: Some(1),
             }],
         },
     );
@@ -467,8 +470,9 @@ fn all_six_rules_are_pinned_to_frozen_contracts_and_settle_the_same_way() {
             pairs: (0..30)
                 .map(|index| PairedResult {
                     task_id: format!("t{index}"),
-                    baseline_passed: Some(true),
-                    candidate_passed: Some(true),
+                    repeats: 1,
+                    baseline_passes: Some(1),
+                    candidate_passes: Some(1),
                 })
                 .collect(),
         },

@@ -52,7 +52,8 @@ pub struct RunArmOptions<'a> {
     pub id: &'a str,
     pub scope: &'a str,
     pub kind: &'a str,
-    pub arm: &'a str,
+    /// The arms to run. Two arms run as adjacent pairs.
+    pub arms: &'a [String],
     /// `<arm>=<full commit>` pairs.
     pub arm_commits: &'a [String],
     pub repo: &'a Path,
@@ -139,11 +140,12 @@ pub fn run(root: &Path, options: &RunArmOptions<'_>) -> Result<u8, ForgeError> {
             }
         };
     }
+    let arms: Vec<&str> = options.arms.iter().map(String::as_str).collect();
     let summary = run_arm(
         root,
         ACTOR,
         &comparison,
-        options.arm,
+        &arms,
         &tasks,
         contract.plan.repeats,
         options.max_runs,
@@ -151,12 +153,14 @@ pub fn run(root: &Path, options: &RunArmOptions<'_>) -> Result<u8, ForgeError> {
         &mut executor,
     )?;
     println!(
-        "arm={} executed={} skipped={} complete={} tokens_arm={:?} tokens_total={:?}",
-        options.arm,
+        "arms={} executed={} skipped={} complete={} tokens_per_arm={:?} tokens_total={:?}",
+        arms.join(","),
         summary.executed,
         summary.skipped,
         summary.complete,
-        ledger.arm_spent(options.arm),
+        arms.iter()
+            .map(|arm| ledger.arm_spent(arm))
+            .collect::<Vec<_>>(),
         ledger.total_spent()
     );
     if let Some(stop) = &summary.stop {

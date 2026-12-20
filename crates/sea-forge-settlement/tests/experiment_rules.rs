@@ -35,8 +35,9 @@ fn unresolved(evaluation: &RuleEvaluation) -> &[String] {
 fn paired(task: &str, baseline: Option<bool>, candidate: Option<bool>) -> PairedResult {
     PairedResult {
         task_id: task.into(),
-        baseline_passed: baseline,
-        candidate_passed: candidate,
+        repeats: 1,
+        baseline_passes: baseline.map(u32::from),
+        candidate_passes: candidate.map(u32::from),
     }
 }
 

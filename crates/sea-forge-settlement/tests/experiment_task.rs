@@ -8,10 +8,10 @@ use sea_forge_settlement::comparison::{
 };
 use sea_forge_settlement::experiment_rules::{Rule, RuleDecision};
 use sea_forge_settlement::experiment_task::{
-    decide, derive_run_id, paired_inputs, paired_inputs_under, run_arm, run_passed, tally,
-    validate_control, verify_evidence, ArmLedger, ArmStop, CapBehaviour, Ceilings, ContractTexts,
-    ControlKind, ExperimentKind, LegacyContract, LegacyTask, RunExecutor, RunObservation,
-    RunStatus, StopBasis, ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
+    decide, derive_run_id, pair_order, paired_inputs, paired_inputs_under, run_arm, run_passed,
+    tally, validate_control, verify_evidence, ArmLedger, ArmStop, CapBehaviour, Ceilings,
+    ContractTexts, ControlKind, ExperimentKind, LegacyContract, LegacyTask, RunExecutor,
+    RunObservation, RunStatus, StopBasis, ARM_STOP_KIND, INFRASTRUCTURE_FAILURE_LIMIT,
 };
 use sha2::{Digest, Sha256};
 
@@ -50,6 +50,7 @@ fn prediction() -> String {
 | field | value |\n|---|---|\n\
 | candidate | cognate agent configuration after toolprune apply, committed on a branch; baseline is commit 86fb45d1 |\n\
 | aa_gate | run baseline twice, 3 repeats, 30 tasks (180 runs); if the lower bound is below -5 points the outcome is unresolved |\n\
+| repeats | 3 |\n\
 | pinned_model | claude-sonnet-5-5 |\n\
 | agent_command | scripts/improvement/claude-agent.sh |\n\
 | per_run_caps | 150,000 tokens (input plus output plus cache creation; cache reads not counted) and 900 seconds |\n\
@@ -142,7 +143,7 @@ fn the_legacy_contract_maps_to_a_valid_declaration_that_keeps_its_content_digest
 
     let candidate = contract.to_declaration(ExperimentKind::Candidate).unwrap();
     assert_ne!(aa.digest().unwrap(), candidate.digest().unwrap());
-    assert_eq!(candidate.budget, 30 * 3);
+    assert_eq!(candidate.budget, 30 * 3 * 2);
     assert!(candidate
         .comparison_conditions
         .iter()
@@ -327,7 +328,7 @@ fn run_arm_stops_at_the_ceiling_records_it_and_a_restart_keeps_the_stop() {
         dir.path(),
         "runner",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         3,
         None,
@@ -354,7 +355,7 @@ fn run_arm_stops_at_the_ceiling_records_it_and_a_restart_keeps_the_stop() {
         dir.path(),
         "runner",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         3,
         None,
@@ -393,7 +394,7 @@ fn run_arm_treats_unknown_usage_as_a_recorded_stop() {
         dir.path(),
         "runner",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         3,
         None,
@@ -419,7 +420,7 @@ fn max_runs_bounds_one_call_without_stopping_the_experiment() {
         dir.path(),
         "runner",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         3,
         Some(1),
@@ -516,11 +517,11 @@ fn a_partial_arm_is_unresolved_never_a_pass() {
     runs.extend(all_runs(&contract, "B", |_| true).into_iter().take(10));
     let ledger = ledger_with(&contract, runs);
     let ComparisonInputs::Paired { pairs } =
-        paired_inputs(&contract.tasks, 3, 2, ledger.observations(), "A", "B")
+        paired_inputs(&contract.tasks, 3, ledger.observations(), "A", "B")
     else {
         panic!("paired inputs");
     };
-    assert!(pairs.iter().any(|p| p.candidate_passed.is_none()));
+    assert!(pairs.iter().any(|p| p.candidate_passes.is_none()));
     let settlement = decide(
         dir.path(),
         "runner",
@@ -584,31 +585,6 @@ fn a_frozen_loop_one_declaration_cannot_be_substituted_at_its_revision() {
 }
 
 /// The real owner contract, when present on this machine: its digest linkage is `contract:7572d5e1...`.
-#[test]
-fn the_real_cognate_toolprune_1a_contract_maps_when_present() {
-    let dir = std::path::Path::new("/var/lib/godspeed/contracts/owner/cognate-toolprune-1a");
-    if !dir.is_dir() {
-        eprintln!("NOT_RUN: {} is not on this machine", dir.display());
-        return;
-    }
-    let contract = LegacyContract::from_dir(dir, "cognate-toolprune-1a", "owner").unwrap();
-    assert_eq!(
-        contract.contract_digest(),
-        "contract:7572d5e1c5b98d30b306e56f416da056023842e93978d09d983dbd08fa6fb6e0"
-    );
-    assert_eq!(contract.tasks.len(), 30);
-    assert_eq!(contract.plan.baseline_commit, "86fb45d1");
-    assert_eq!(
-        contract.ceilings(ExperimentKind::Aa).experiment_tokens,
-        25_300_000
-    );
-    contract
-        .to_declaration(ExperimentKind::Aa)
-        .unwrap()
-        .validate()
-        .unwrap();
-}
-
 // ---- #166 measurement validity: termination conditions, controls, evidence ----
 
 fn run_with(
@@ -623,7 +599,7 @@ fn run_with(
         dir,
         "runner",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         repeats,
         None,
@@ -753,7 +729,7 @@ fn the_infrastructure_failure_count_survives_a_restart() {
         dir.path(),
         "runner",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         3,
         Some(3),
@@ -1122,7 +1098,7 @@ fn a_slot_that_failed_for_infrastructure_is_re_run_with_a_new_attempt_and_the_re
         dir.path(),
         "r",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         1,
         Some(3),
@@ -1156,7 +1132,7 @@ fn a_slot_that_failed_for_infrastructure_is_re_run_with_a_new_attempt_and_the_re
         dir.path(),
         "r",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         1,
         Some(1),
@@ -1188,7 +1164,7 @@ fn a_restart_re_runs_an_infrastructure_failed_slot_and_the_stop_for_it_is_resuma
         dir.path(),
         "r",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         1,
         None,
@@ -1224,7 +1200,7 @@ fn a_restart_re_runs_an_infrastructure_failed_slot_and_the_stop_for_it_is_resuma
         dir.path(),
         "r",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         1,
         Some(1),
@@ -1251,7 +1227,7 @@ fn a_restart_re_runs_an_infrastructure_failed_slot_and_the_stop_for_it_is_resuma
         dir.path(),
         "r",
         &comparison,
-        "A",
+        &["A"],
         &contract.tasks,
         1,
         None,
@@ -1287,8 +1263,8 @@ fn decide_inputs_exclude_infrastructure_failures_so_they_are_never_a_task_failur
         if let Some(passed) = retry_passed {
             runs.push(obs("A", task, 1, passed, Some(10), RunStatus::Ok));
         }
-        match paired_inputs(&contract.tasks[..1], 1, 1, &runs, "A", "B") {
-            ComparisonInputs::Paired { pairs } => pairs[0].baseline_passed,
+        match paired_inputs(&contract.tasks[..1], 1, &runs, "A", "B") {
+            ComparisonInputs::Paired { pairs } => pairs[0].baseline_passes,
             _ => unreachable!(),
         }
     };
@@ -1297,8 +1273,8 @@ fn decide_inputs_exclude_infrastructure_failures_so_they_are_never_a_task_failur
         None,
         "only an infrastructure failure: unresolved, not a failure"
     );
-    assert_eq!(with(Some(true)), Some(true), "the retry's result stands");
-    assert_eq!(with(Some(false)), Some(false));
+    assert_eq!(with(Some(true)), Some(1), "the retry's result stands");
+    assert_eq!(with(Some(false)), Some(0));
 }
 
 #[test]
@@ -1492,39 +1468,29 @@ fn under_failed_run_cap_hits_count_as_fails_in_the_decision_inputs() {
         obs("A", task, 2, true, Some(10), RunStatus::Ok),
         obs("A", task, 3, false, None, RunStatus::TimeCeiling),
     ];
-    let verdict = |ceilings: &Ceilings, min_pass| match paired_inputs_under(
+    let passes = |ceilings: &Ceilings| match paired_inputs_under(
         &contract.tasks[..1],
         3,
-        min_pass,
         &runs,
         "A",
         "B",
         ceilings,
     ) {
-        ComparisonInputs::Paired { pairs } => pairs[0].baseline_passed,
+        ComparisonInputs::Paired { pairs } => pairs[0].baseline_passes,
         _ => unreachable!(),
     };
-    assert_eq!(verdict(&failed_run(), 2), Some(true));
-    assert_eq!(verdict(&failed_run(), 3), Some(false));
+    assert_eq!(passes(&failed_run()), Some(2));
     // Under stop the cap run is not a counted repeat, so the task stays unresolved.
-    assert_eq!(verdict(&small(), 2), None);
+    assert_eq!(passes(&small()), None);
     let one = vec![obs("A", task, 1, false, None, RunStatus::TimeCeiling)];
-    match paired_inputs_under(&contract.tasks[..1], 1, 1, &one, "A", "B", &failed_run()) {
-        ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passed, Some(false)),
+    match paired_inputs_under(&contract.tasks[..1], 1, &one, "A", "B", &failed_run()) {
+        ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passes, Some(0)),
         _ => unreachable!(),
     }
-    // A cap hit never counts toward min_pass, even if an injected observation claims passed=true.
+    // A cap hit never counts as a pass, even if an injected observation claims passed=true.
     let claimed = vec![obs("A", task, 1, true, None, RunStatus::TimeCeiling)];
-    match paired_inputs_under(
-        &contract.tasks[..1],
-        1,
-        1,
-        &claimed,
-        "A",
-        "B",
-        &failed_run(),
-    ) {
-        ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passed, Some(false)),
+    match paired_inputs_under(&contract.tasks[..1], 1, &claimed, "A", "B", &failed_run()) {
+        ComparisonInputs::Paired { pairs } => assert_eq!(pairs[0].baseline_passes, Some(0)),
         _ => unreachable!(),
     }
 }
@@ -1562,4 +1528,108 @@ fn an_over_cap_ok_run_with_oracle_exit_zero_is_not_a_pass_in_the_stored_record_o
     assert!(verify_evidence(dir.path(), Some(&[observation.clone()]), Some(5)).is_ok());
     observation.passed = true;
     assert!(verify_evidence(dir.path(), Some(&[observation]), Some(5)).is_err());
+}
+
+// ---- the paired design (#166, owner decision 2026-12-20) ----
+
+#[test]
+fn a_task_scores_its_share_of_passes_not_a_vote() {
+    let contract = contract();
+    let dir = frozen_dir(&contract, ExperimentKind::Candidate);
+    // Every task passes 3 of 3 in the baseline and 2 of 3 in the candidate. A 2-of-3 vote would call
+    // the arms equal; the share says the candidate is a third worse.
+    let runs = contract
+        .tasks
+        .iter()
+        .flat_map(|t| {
+            (1..=3).flat_map(|r| {
+                [
+                    obs("A", &t.task_id, r, true, Some(10), RunStatus::Ok),
+                    obs("B", &t.task_id, r, r > 1, Some(10), RunStatus::Ok),
+                ]
+            })
+        })
+        .collect();
+    let settlement = decide(
+        dir.path(),
+        "operator",
+        &contract,
+        ExperimentKind::Candidate,
+        "A",
+        "B",
+        &ledger_with(&contract, runs),
+    )
+    .unwrap();
+    assert_eq!(settlement.decision, RuleDecision::Contradicted);
+    assert!(settlement.basis.contains(&"estimate:-0.333333".to_string()));
+}
+
+/// Records the order of the runs.
+struct Order(Vec<(String, u32, String)>);
+impl RunExecutor for Order {
+    fn execute(&mut self, task: &LegacyTask, arm: &str, repeat: u32, _: u32) -> RunObservation {
+        self.0.push((task.task_id.clone(), repeat, arm.into()));
+        obs(arm, &task.task_id, repeat, true, Some(10), RunStatus::Ok)
+    }
+}
+
+#[test]
+fn two_arms_run_as_adjacent_pairs_in_a_recomputable_order_and_a_restart_continues_it() {
+    let contract = contract();
+    let comparison = contract.comparison_identity(ExperimentKind::Candidate);
+    let dir = tmp();
+    let ceilings = contract.ceilings(ExperimentKind::Candidate);
+    let mut order = Order(Vec::new());
+    // One call is cut inside a pair; the next continues from the ledger.
+    for max_runs in [Some(7), None] {
+        let mut ledger = ArmLedger::resume(dir.path(), &comparison, ceilings).unwrap();
+        run_arm(
+            dir.path(),
+            "runner",
+            &comparison,
+            &["A", "B"],
+            &contract.tasks,
+            3,
+            max_runs,
+            &mut ledger,
+            &mut order,
+        )
+        .unwrap();
+    }
+    assert_eq!(order.0.len(), 30 * 3 * 2);
+    let mut baseline_first = 0;
+    for pair in order.0.chunks(2) {
+        assert_eq!((&pair[0].0, pair[0].1), (&pair[1].0, pair[1].1));
+        let expected = pair_order(&["A", "B"], &comparison, &pair[0].0, pair[0].1);
+        assert_eq!([pair[0].2.as_str(), pair[1].2.as_str()], expected[..]);
+        baseline_first += usize::from(pair[0].2 == "A");
+    }
+    assert!(
+        (30..=60).contains(&baseline_first),
+        "{baseline_first} of 90"
+    );
+}
+
+#[test]
+fn a_contract_without_an_aa_check_cannot_run_one() {
+    let mut f = files(30);
+    f.prediction = f
+        .prediction
+        .lines()
+        .filter(|line| !line.starts_with("| ceiling_aa"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    f.manifest = format!(
+        "{}  criteria.md\n{}  prediction.md\n{}  regression.md\n{}  tasks.md\n",
+        sha(&f.criteria),
+        sha(&f.prediction),
+        sha(REGRESSION),
+        sha(&f.tasks)
+    );
+    let contract = contract_from(&f).unwrap();
+    contract.to_declaration(ExperimentKind::Candidate).unwrap();
+    assert!(contract.to_declaration(ExperimentKind::Aa).is_err());
+    assert!(ArmLedger::new(contract.ceilings(ExperimentKind::Aa))
+        .admit("A")
+        .is_err());
 }

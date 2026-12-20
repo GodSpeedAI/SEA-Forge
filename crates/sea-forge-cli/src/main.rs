@@ -369,10 +369,11 @@ enum Command {
 enum ExperimentCommand {
     /// Map the contract to a declaration and freeze it (idempotent; a substitution is refused).
     Freeze,
-    /// Run one arm: each run is admitted against the frozen ceilings and committed; stops are recorded.
+    /// Run the arms, two as adjacent pairs in a recomputable random order: each run is admitted against the frozen ceilings and committed; stops are recorded.
     RunArm {
-        #[arg(long)]
-        arm: String,
+        /// An arm to run; give both to compare them.
+        #[arg(long, required = true)]
+        arm: Vec<String>,
         /// `<arm>=<full commit>`; repeatable.
         #[arg(long = "arm-commit")]
         arm_commit: Vec<String>,
@@ -1325,7 +1326,7 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                             id: &contract,
                             scope: &scope,
                             kind: &kind,
-                            arm: &arm,
+                            arms: &arm,
                             arm_commits: &arm_commit,
                             repo: &repo,
                             scratch: &scratch,

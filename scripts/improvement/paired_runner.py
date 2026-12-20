@@ -303,8 +303,8 @@ def arm_results(obs, contract_sha, arm):
     return {t: [r[k] for k in sorted(r)] for t, r in out.items()}
 
 
-def arm_pass(results, min_pass):
-    return {t: rules.arm_task_pass(rs, min_pass) for t, rs in results.items()}
+def arm_share(results):
+    return {t: sum(rs) / len(rs) for t, rs in results.items()}
 
 
 def majority(repeats):
@@ -602,9 +602,8 @@ def cmd_pilot(a):
 def gate_aa(a, store, contract_sha, margin, obs):
     """A/A noise gate: if the two baseline arms differ beyond the margin, do not run the candidate."""
     first, second = a.aa.split(",")
-    mj = majority(a.repeats)
-    r = rules.paired_noninferiority(arm_pass(arm_results(obs, contract_sha, first), mj),
-                                    arm_pass(arm_results(obs, contract_sha, second), mj),
+    r = rules.paired_noninferiority(arm_share(arm_results(obs, contract_sha, first)),
+                                    arm_share(arm_results(obs, contract_sha, second)),
                                     margin["margin"], margin["level"], a.seed)
     if r["outcome"] != rules.SUPPORTED:
         raise Stop("aa_noise_too_large", aa=r)
@@ -636,20 +635,19 @@ def score_claims(a, show, contract_sha, store):
     stop = store.read_json("outcome.json")
     inputs = json.loads(pathlib.Path(a.claim_inputs).read_text()) if a.claim_inputs else {}
     static = json.loads(pathlib.Path(a.static_estimates).read_text()) if a.static_estimates else {}
-    mj = majority(a.repeats)
     base = arm_results(obs, contract_sha, a.baseline)
     cand = arm_results(obs, contract_sha, a.candidate)
     ids = {t["task_id"] for t in tasks}
-    base_pass = arm_pass({t: r for t, r in base.items() if t in ids}, mj)
-    cand_pass = arm_pass({t: r for t, r in cand.items() if t in ids}, mj)
+    base_share = arm_share({t: r for t, r in base.items() if t in ids})
+    cand_share = arm_share({t: r for t, r in cand.items() if t in ids})
     out, mcnemar = {}, None
     for claim in show["contract"]["criteria"]:
         p, cid = claim["rule"], claim["claim_id"]
         if p["rule"] == "paired_noninferiority":
-            res = rules.paired_noninferiority(base_pass, cand_pass, p["margin"], p["level"], a.seed)
-            common = sorted(set(base_pass) & set(cand_pass))
-            mcnemar = rules.exact_mcnemar(sum(1 for t in common if base_pass[t] and not cand_pass[t]),
-                                          sum(1 for t in common if cand_pass[t] and not base_pass[t]))
+            res = rules.paired_noninferiority(base_share, cand_share, p["margin"], p["level"], a.seed)
+            common = sorted(set(base_share) & set(cand_share))
+            mcnemar = rules.exact_mcnemar(sum(1 for t in common if base_share[t] > cand_share[t]),
+                                          sum(1 for t in common if cand_share[t] > base_share[t]))
             res["mcnemar_reported_only"] = mcnemar
         elif p["rule"] == "regression_majority":
             reg_ids = {r["task_id"] for r in reg_rows}
