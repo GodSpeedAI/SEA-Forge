@@ -2311,7 +2311,8 @@ impl LedgerStream {
         }
         // `entries.jsonl` is the source of truth and `mmr.json` a derived cache: rebuild the cache
         // only from entries that verified above, never over a tampered history.
-        if self.load_mmr()? != diagnosis.mmr {
+        // A cache that cannot be read (a power cut can leave it empty) is as stale as one that differs.
+        if !self.load_mmr().is_ok_and(|mmr| mmr == diagnosis.mmr) {
             self.save_mmr(&diagnosis.mmr)?;
             repair.mmr_rebuilt = true;
         }

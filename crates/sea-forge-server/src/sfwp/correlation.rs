@@ -215,7 +215,7 @@ impl RequestCorrelationStore {
     ///
     /// No payload comparison is needed: a terminal record reached this far only
     /// because dispatch matched its hash, since a mismatch is refused upstream.
-    fn is_settled(&self, request_id: &str) -> bool {
+    pub(crate) fn is_settled(&self, request_id: &str) -> bool {
         self.get(request_id).ok().flatten().is_some_and(|record| {
             record.status != RequestStatus::Pending && record.outcome.is_some()
         })

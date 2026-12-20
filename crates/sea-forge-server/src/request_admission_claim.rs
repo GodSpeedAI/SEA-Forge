@@ -64,6 +64,13 @@ pub(crate) fn ledger_id(actor_id: &str, request_id: &str) -> String {
     )
 }
 
+/// The `(actor, request)` key an admission ledger is named by; none for any other ledger.
+pub(crate) fn scope_key_of(ledger_id: &str) -> Option<&str> {
+    ledger_id
+        .strip_prefix(REQUEST_ADMISSION_STREAM_PREFIX)?
+        .strip_prefix("actor-")
+}
+
 /// The pre-#117 ledger name, keyed by request id alone. Only the migration reads it.
 fn legacy_ledger_id(request_id: &str) -> String {
     format!(
@@ -138,6 +145,7 @@ pub(crate) fn migrate(
     use crate::sfwp::correlation::{is_scope_key, request_scope_key};
     let ledgers = root.join("ledgers");
     let mut legacy = Vec::new();
+    let mut claims = std::collections::HashSet::new();
     match std::fs::read_dir(&ledgers) {
         Ok(entries) => {
             for entry in entries {
@@ -145,7 +153,9 @@ pub(crate) fn migrate(
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if let Some(rest) = name.strip_prefix(REQUEST_ADMISSION_STREAM_PREFIX) {
+                if let Some(key) = scope_key_of(&name) {
+                    claims.insert(key.to_owned());
+                } else if let Some(rest) = name.strip_prefix(REQUEST_ADMISSION_STREAM_PREFIX) {
                     if is_scope_key(rest) {
                         legacy.push(name);
                     }
@@ -175,10 +185,9 @@ pub(crate) fn migrate(
             Some(existing) if existing == claim => {}
             Some(_) => return Err(unattributable(name)),
         }
-        store.rekey(
-            &claim.request_id,
-            &request_scope_key(&actor_id, &claim.request_id),
-        )?;
+        let key = request_scope_key(&actor_id, &claim.request_id);
+        store.rekey(&claim.request_id, &key)?;
+        claims.insert(key);
         let archive = root.join("migrated").join("request-admission");
         std::fs::create_dir_all(&archive)
             .map_err(|e| ForgeError::io("create migration archive", e))?;
@@ -188,12 +197,9 @@ pub(crate) fn migrate(
     let mut retired = 0;
     for stem in store.record_stems()? {
         // A retained record is attributable only through its own claim: a legacy request id can itself
-        // look like a scope key (64 hex digits), so the filename shape proves nothing.
-        let claimed = is_scope_key(&stem)
-            && read_claim(root, format!("request-admission-actor-{stem}"))
-                .map_err(|_| unattributable(&format!("requests/{stem}.json")))?
-                .is_some();
-        if claimed {
+        // look like a scope key (64 hex digits), so the filename shape proves nothing. That the claim is there
+        // is enough: `lookup` checks it, and refuses the request when it is damaged.
+        if claims.contains(&stem) {
             continue;
         }
         // A record written before admission claims existed names no actor. When it is terminal, its work is
@@ -539,6 +545,46 @@ mod tests {
         )
         .unwrap();
         assert!(lookup(root.path(), "alice", "req-one").is_err());
+    }
+
+    /// A cell keeps one admission ledger for each request it ever took, so a start must not read them all.
+    #[test]
+    fn a_start_repairs_open_requests_and_leaves_finished_ones_to_the_read_that_checks_them() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RequestCorrelationStore::open(root.path()).unwrap();
+        let mut files = Vec::new();
+        for (id, finished) in [("req-open", false), ("req-done", true)] {
+            record(root.path(), &claim_for("alice", id, "h")).unwrap();
+            let key = request_scope_key("alice", id);
+            store
+                .record_pending(&key, "case.submit", Some("h"))
+                .unwrap();
+            if finished {
+                store
+                    .record_outcome(&key, "case.submit", &serde_json::json!({"ok": true}))
+                    .unwrap();
+            }
+            let entries = root
+                .path()
+                .join("ledgers")
+                .join(ledger_id("alice", id))
+                .join("entries.jsonl");
+            // A torn record at the end, as a crash inside an append leaves it.
+            let mut bytes = std::fs::read(&entries).unwrap();
+            bytes.extend_from_slice(b"{\"torn\":");
+            std::fs::write(&entries, &bytes).unwrap();
+            files.push((entries, bytes));
+        }
+        crate::recover_interrupted_appends(root.path(), &store).unwrap();
+        assert_eq!(migrate(root.path(), &store).unwrap(), 0);
+        assert!(lookup(root.path(), "alice", "req-open").unwrap().is_some());
+        // The finished one was not touched, and its id still cannot run again.
+        assert_eq!(std::fs::read(&files[1].0).unwrap(), files[1].1);
+        assert!(lookup(root.path(), "alice", "req-done").is_err());
+        // Without its derived state on disk (a power cut) it is repaired like an open one.
+        std::fs::write(files[1].0.with_file_name("mmr.json"), b"").unwrap();
+        crate::recover_interrupted_appends(root.path(), &store).unwrap();
+        assert!(lookup(root.path(), "alice", "req-done").unwrap().is_some());
     }
 
     #[test]

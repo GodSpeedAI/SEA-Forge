@@ -324,14 +324,14 @@ impl ServerState {
         // `seed` is zeroized on drop; the key zeroizes itself likewise.
         let continuation_signing_key = sea_forge_ledger::signing::SigningKey::from_bytes(&seed);
         drop(seed);
-        recover_interrupted_appends(&config)?;
+        let correlation = RequestCorrelationStore::open(&config.root)?;
+        recover_interrupted_appends(&config.root, &correlation)?;
         recover_cancelled_delegations(&config)?;
         // A SWE_SEED declaration may have been appended directly (out of
         // process) while the server was absent; join it against any
         // harvested evidence before this server accepts new work (M16 T18).
         swe_seed_reconciliation::reconcile_all_cases(&config.root)?;
         let max = config.max_concurrent_runs;
-        let correlation = RequestCorrelationStore::open(&config.root)?;
         // #117 D4: admission identity is actor-scoped. Re-key any older ledger and correlation
         // record from the actor it recorded, or refuse to start; there is no dual-read path.
         request_admission_claim::migrate(&config.root, &correlation)?;
@@ -606,8 +606,15 @@ impl ServerState {
 /// anything verifies it, or the cell refuses to start ever again. Only crash
 /// residue (one torn final record) is quarantined; a corrupt record followed by
 /// more data, or a broken chain, makes startup refuse rather than cut history.
-fn recover_interrupted_appends(config: &ServerConfig) -> Result<(), ForgeError> {
-    let ledgers = config.root.join("ledgers");
+///
+/// There is one admission ledger for every request the cell ever took. One whose request has its outcome was
+/// written whole before that request ran, so only requests still open are looked at here; a damaged claim is
+/// refused when it is read.
+fn recover_interrupted_appends(
+    root: &Path,
+    correlation: &RequestCorrelationStore,
+) -> Result<(), ForgeError> {
+    let ledgers = root.join("ledgers");
     if !ledgers.exists() {
         return Ok(());
     }
@@ -620,11 +627,14 @@ fn recover_interrupted_appends(config: &ServerConfig) -> Result<(), ForgeError> 
                 .map_err(|e| ForgeError::io("read ledger entry type", e))?
                 .is_dir()
             || !dir.path().join("entries.jsonl").exists()
+            || (request_admission_claim::scope_key_of(&name)
+                .is_some_and(|key| correlation.is_settled(key))
+                && std::fs::metadata(dir.path().join("mmr.json")).is_ok_and(|m| m.len() > 0))
         {
             continue;
         }
-        let quarantined = LedgerStream::open(&config.root, &name, "sea-forge-server")?
-            .quarantine_incomplete_tail()?;
+        let quarantined =
+            LedgerStream::open(root, &name, "sea-forge-server")?.quarantine_incomplete_tail()?;
         if quarantined > 0 {
             tracing::warn!(ledger = %name, quarantined, "quarantined an interrupted ledger tail");
         }
