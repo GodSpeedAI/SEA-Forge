@@ -584,7 +584,6 @@ fn a_frozen_loop_one_declaration_cannot_be_substituted_at_its_revision() {
     assert!(freeze_experiment_declaration(dir.path(), "runner", &raised).is_err());
 }
 
-/// The real owner contract, when present on this machine: its digest linkage is `contract:7572d5e1...`.
 // ---- #166 measurement validity: termination conditions, controls, evidence ----
 
 fn run_with(

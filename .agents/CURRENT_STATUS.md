@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 575
+**Status revision:** 576
 
 **Stage:** The #166 comparison runs as randomised pairs scored by share of passes
 
@@ -8,7 +8,7 @@
 
 **Verified:**
 
-- sea-forge-settlement tests pass on the build worker, except one golden-vector test that looks for an old snapshot path there
+- sea-forge-settlement experiment tests pass on the build worker, and clippy is clean on the changed crates
 - 82 improvement runner tests pass
 - Three tasks per arm through the real runner against a local stand-in endpoint: 31610 characters of loaded tool definitions before, 16641 after
 
