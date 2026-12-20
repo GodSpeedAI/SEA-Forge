@@ -44,8 +44,8 @@ pilot refuses to compute ceilings if any run lacks usage.
 - One pinned model and agent command; `run-config.json` pins them, a change is refused.
 - Sequential. Each run gets its own repository with one commit: the files at the task's parent plus the
   arm's agent configuration (`--config-paths`). It shares no history with the source, so the finished
-  commit cannot be found in it. `claude-agent.sh` runs the agent with only its workspace, Claude
-  Code's setup and the toolchains in view (bwrap), ends every process it leaves, and keeps its transcript
+  commit cannot be found in it. `claude-agent.sh` runs the agent with only the system's programs, its
+  workspace, Claude Code's setup and the toolchains in view (bwrap), ends every process it leaves, and keeps its transcript
   beside the usage file. The network stays open, so check the transcripts for a fetched solution.
 - The agent is asked to make the change: `PROMPT` in `paired_runner.py`, then the commit message without its
   trailers. A bare commit message is not a request; agents often answered it with a question and stopped.

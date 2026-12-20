@@ -156,6 +156,17 @@ pub fn run(root: &Path, options: &RunArmOptions<'_>) -> Result<u8, ForgeError> {
             "--arm-commit {arm}=<commit> is missing: nothing was run"
         )));
     }
+    // One comparison, one pair: runs made beside another partner cannot be reused for this one.
+    if let Some(other) = ledger
+        .observations()
+        .iter()
+        .find(|run| !arms.contains(&run.arm.as_str()))
+    {
+        return Err(input(format!(
+            "this comparison already holds runs of arm {}: nothing was run",
+            other.arm
+        )));
+    }
     let summary = run_arm(
         root,
         ACTOR,

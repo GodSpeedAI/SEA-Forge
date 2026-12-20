@@ -187,8 +187,19 @@ def obs_key(contract_sha, arm, task, repeat):
 
 # ---- git helpers ------------------------------------------------------------------------------
 
-def git(repo, *args, check=True):
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+# Set inside a git hook: they would send every git command below to that repository instead of `-C`.
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"):
+    os.environ.pop(_name, None)
+
+
+def stop_cleanly():
+    """A runner told to stop unwinds, so its agent (in a session of its own) and workspace go with it."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+
+
+def git(repo, *args, check=True, env=None):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env={**os.environ, **(env or {})})
     if check and p.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip()}")
     return p
@@ -199,12 +210,12 @@ class Workspace:
     source's history, where an agent finds the finished commit of its task and can copy it (#166)."""
 
     def __init__(self, repo, scratch, commit, name):
-        self.repo, self.commit = repo, commit
-        self.path = os.path.join(scratch, name)
+        self.repo, self.scratch, self.commit = repo, scratch, commit
+        self.name = re.sub(r"[^A-Za-z0-9._-]", "_", name) + "-"  # a label never picks another folder
 
     def __enter__(self):
-        shutil.rmtree(self.path, ignore_errors=True)  # left by a run that was killed
-        os.makedirs(self.path)
+        os.makedirs(self.scratch, exist_ok=True)
+        self.path = tempfile.mkdtemp(prefix=self.name, dir=self.scratch)  # always new: nothing found is deleted
         try:
             extract(self.repo, self.commit, None, self.path)
             seal(self.path)
@@ -217,11 +228,15 @@ class Workspace:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
+PLAIN = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false")  # no hooks, no signing
+
+
 def extract(repo, commit, path, into):
-    tar = subprocess.run(["git", "-C", repo, "archive", commit, *(["--", path] if path else [])], capture_output=True)
-    if tar.returncode != 0:
-        raise RuntimeError(f"git archive {commit}: {tar.stderr.decode(errors='replace').strip()}")
-    subprocess.run(["tar", "-x", "-C", into], input=tar.stdout, capture_output=True, check=True)
+    """Check out `path` (or everything) of `commit` into a folder, through an index of its own: the source
+    repository's index, HEAD and files stay as they are."""
+    with tempfile.TemporaryDirectory(prefix="index-") as tmp:
+        git(repo, *PLAIN, f"--work-tree={into}", "checkout", "-q", commit, "--",
+            f":(top,literal){path}" if path else ":/", env={"GIT_INDEX_FILE": os.path.join(tmp, "index")})
 
 
 def seal(wt):
@@ -233,9 +248,8 @@ def seal(wt):
     git(wt, "config", "user.email", "task@localhost")
     git(wt, "add", "-A", "-f")
     when = "2026-01-01T00:00:00Z"
-    subprocess.run(["git", "-C", wt, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-q",
-                    "--allow-empty", "-m", "Starting point of the task"], capture_output=True, check=True,
-                   env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+    git(wt, *PLAIN, "commit", "-q", "--allow-empty", "-m", "Starting point of the task",
+        env={"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
 
 
 # What the agent is asked. A bare commit message is not a request: agents answered it with a question,
@@ -740,6 +754,8 @@ def cmd_score(a):
         contract.verify(show["sha256"])
     except Stop as s:
         return stop_run(store, "unknown", s, store.observations())
+    # The collection's own repeat count decides what is complete, not this command's default.
+    a.repeats = (store.read_json("run-config.json") or {}).get("repeats", a.repeats)
     claims = score_claims(a, show, show["sha256"], store)
     store.write_json("scores.json", {"contract_sha256": show["sha256"], "verifier_sha256": verifier_sha256(), "seed": a.seed,
                                      "baseline": a.baseline, "candidate": a.candidate, "claims": claims})
@@ -904,4 +920,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    stop_cleanly()
     sys.exit(main())

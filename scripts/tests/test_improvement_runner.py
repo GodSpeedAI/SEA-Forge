@@ -779,6 +779,8 @@ class Workspaces(Base):
                                        check=True, capture_output=True, text=True).stdout.strip()
         sh("init", "-q")
         put(repo, "a.txt", "start")
+        put(repo, ".gitattributes", "helper.txt export-ignore\n")
+        put(repo, "helper.txt", "needed")
         sh("add", "."); sh("commit", "-q", "-m", "start")
         parent = sh("rev-parse", "HEAD")
         put(repo, "a.txt", "finished")
@@ -789,12 +791,27 @@ class Workspaces(Base):
             self.assertEqual(pr.git(wt, "rev-list", "--all", "--count").stdout.strip(), "1")
             self.assertEqual(pr.git(wt, "status", "--porcelain").stdout, "")
             self.assertEqual(pathlib.Path(wt, "a.txt").read_text(), "start")
+            self.assertTrue(os.path.exists(os.path.join(wt, "helper.txt")))
             first = pr.git(wt, "rev-parse", "HEAD").stdout
         with pr.Workspace(repo, self.tmp.name, parent, "w") as wt:
             self.assertEqual(pr.git(wt, "rev-parse", "HEAD").stdout, first)
-        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "w")))
+        self.assertFalse([d for d in os.listdir(self.tmp.name) if d.startswith("w-")])
+        self.assertEqual(sh("status", "--porcelain"), "")
+        self.assertEqual(sh("rev-parse", "HEAD"), done)
+        mine = os.path.join(self.tmp.name, "mine")
+        os.makedirs(mine)
+        with pr.Workspace(repo, self.tmp.name, parent, mine) as wt:  # a label that is a path
+            self.assertEqual(os.path.dirname(wt), self.tmp.name)
+        self.assertTrue(os.path.isdir(mine))
         text = pr.prompt_for("feat: finish\n\nCo-Authored-By: x <y>\n")
         self.assertTrue(text.startswith("Make the change described below") and text.endswith("feat: finish\n"), text)
+
+
+def cwd_of(proc):
+    try:
+        return os.readlink(proc / "cwd")
+    except OSError:
+        return None
 
 
 class ClaudeWrapper(Base):
@@ -854,7 +871,7 @@ class ClaudeWrapper(Base):
         os.makedirs(os.path.dirname(agent))
         pathlib.Path(agent).write_text(
             '#!/bin/sh\ngrep -rl secret "$HOME" --exclude=claude > found\ncat "$HOME/projects/CLAUDE.md" >> found\n'
-            'echo mine > "$HOME/.claude/projects/t.jsonl"\n(setsid sleep 47.3 &)\n'
+            'echo mine > "$HOME/.claude/projects/t.jsonl"\nsetsid sleep 60 &\necho closed > left\n'
             'echo \'{"modelUsage":{"m-1":{"inputTokens":1}}}\'\n')
         os.chmod(agent, 0o755)
         p = self.run_wrapper("#!/bin/sh\nexit 9\n", HOME=home, CLAUDE_AGENT_ISOLATE="1",
@@ -862,7 +879,10 @@ class ClaudeWrapper(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(pathlib.Path(self.tmp.name, "work", "found").read_text(), "rules")
         self.assertEqual(pathlib.Path(self.tmp.name, "usage.transcripts", "t.jsonl").read_text(), "mine\n")
-        self.assertNotEqual(subprocess.run(["pgrep", "-f", "sleep 47.3"], capture_output=True).returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "work", "left")))
+        # Processes are matched by this test's own folder, which they inherit as their working directory.
+        work = os.path.join(self.tmp.name, "work")
+        self.assertEqual([p for p in pathlib.Path("/proc").glob("[0-9]*") if cwd_of(p) == work], [])
 
     def test_default_permission_mode_is_auto_not_bypass(self):
         self.run_wrapper(self.FAKE)

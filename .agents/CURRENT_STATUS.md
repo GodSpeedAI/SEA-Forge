@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 577
+**Status revision:** 578
 
 **Stage:** The #166 comparison runs as randomised pairs scored by share of passes
 
@@ -8,9 +8,9 @@
 
 **Verified:**
 
-- Improvement runner and bridge unit tests pass, including a real closed view in which the agent finds no other checkout, session or login and leaves no process
-- sea-forge-settlement experiment tests and sea-forge-cli tests pass on the build worker; clippy is clean for both crates
-- Three tasks per arm through the real wrapper against a local stand-in endpoint, no model called: 30328 characters of loaded tool definitions before, 15359 after
+- 74 improvement runner tests and 9 bridge tests pass; sea-forge-cli tests and clippy pass on the build worker
+- Through the real wrapper with a local stand-in endpoint, no model called: Claude Code starts in the closed view and loads 30328 characters of tool definitions before, 15359 after
+- Known-pass and known-fail controls right on T001, T031 and T069; a stopped runner leaves no agent and no workspace
 
 **Limits:**
 

@@ -169,4 +169,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    pr.stop_cleanly()
     sys.exit(main())

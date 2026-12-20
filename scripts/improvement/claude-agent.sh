@@ -15,15 +15,18 @@ MODEL="${IMPROVEMENT_MODEL:-${MODEL:?model not set}}"
 prompt="$(cat "${IMPROVEMENT_INSTRUCTION_FILE:?}")"
 rm -f "${IMPROVEMENT_USAGE_FILE:?}"  # a usage file must belong to this attempt
 out="$(mktemp)"
-# The agent gets its own workspace, Claude Code's setup and the toolchains. Everything else in the home
-# folder and /tmp is absent, because it can hold the finished change: other checkouts, and the sessions,
-# memory and indexes of every agent used here. Its processes end with it. Its transcript goes beside the
+# The agent gets the system's programs, its own workspace, Claude Code's setup and the toolchains. Nothing
+# else on the machine is present, because it can hold the finished change: other checkouts, installed
+# copies, and the sessions, memory and indexes of every agent used here. Its processes end with it. Its transcript goes beside the
 # usage file, so a run can be audited. Tests of this wrapper switch it off.
 closed=()
 if [ "${CLAUDE_AGENT_ISOLATE:-1}" = 1 ]; then
   command -v bwrap >/dev/null || { echo "claude-agent: bwrap is needed to hide the finished change" >&2; exit 1; }
   transcripts="${IMPROVEMENT_USAGE_FILE%.json}.transcripts"; mkdir -p "$transcripts"
-  closed=(bwrap --die-with-parent --unshare-pid --dev-bind / / --proc /proc --tmpfs /tmp --tmpfs "$HOME")
+  closed=(bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev --tmpfs /tmp --tmpfs "$HOME")
+  for p in /usr /bin /sbin /lib /lib32 /lib64 /etc /nix /sys /run/systemd/resolve /mnt/wsl/resolv.conf; do
+    closed+=(--ro-bind-try "$p" "$p")
+  done
   for p in .claude .claude.json .local/bin .local/share/claude .local/share/mise .local/share/uv .local/share/nub \
            .bun .cargo .rustup .cache/nub .cache/uv .agents/skills .config/agents .config/mise .bashrc .profile; do
     if [ -e "$HOME/$p" ]; then closed+=(--bind "$HOME/$p" "$HOME/$p"); fi
