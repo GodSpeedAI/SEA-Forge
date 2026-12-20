@@ -58,7 +58,7 @@ def base_record(arm, task_id, repeat, arm_commit, task_commit, control=None, att
             "attempt": attempt, "arm": arm, "task": task_id, "repeat": repeat, "arm_commit": arm_commit,
             "task_commit": task_commit, "control": control, "pass": False, "tokens": None,
             "overshoot_tokens": None, "seconds": 0.0, "status": "ok", "oracle_exit": None,
-            "oracle_log": None, "oracle_log_sha256": None, "workspace_head": None}
+            "oracle_log": None, "oracle_log_sha256": None, "workspace_head": None, "workspace_source": None}
 
 
 def fail_record(evidence, rec, status):
@@ -97,6 +97,7 @@ def run(args):
     rec.update({k: out[k] for k in ("pass", "tokens", "overshoot_tokens", "seconds", "status")})
     if "code" in seen:
         rec["workspace_head"] = seen["head"]
+        rec["workspace_source"] = task["parent"]
         if seen["code"] is None:
             rec["status"] = "oracle_error"
             rec["pass"] = False
@@ -122,7 +123,7 @@ def run_control(args):
     tests = [t for t in task["test_files"].split(";") if t]
     t0 = time.monotonic()
     try:
-        with pr.Worktree(repo, scratch, at, f"{arm}-{task['task_id']}-{args.repeat}") as wt:
+        with pr.Workspace(repo, scratch, at, f"{arm}-{task['task_id']}-{args.repeat}") as wt:
             pr.apply_commit_files(repo, wt, task["commit"], tests)
             code, log = pr.run_tests_exit(args.test_cmd, task["package"], wt, args.max_seconds, tests)
             head = pr.git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
@@ -130,6 +131,7 @@ def run_control(args):
         return fail_record(evidence, rec, "workspace_failed")
     rec["seconds"] = round(time.monotonic() - t0, 3)
     rec["workspace_head"] = head
+    rec["workspace_source"] = at
     rec["pass"] = code == 0
     if code is None:
         rec["status"] = "oracle_error"

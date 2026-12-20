@@ -15,9 +15,29 @@ MODEL="${IMPROVEMENT_MODEL:-${MODEL:?model not set}}"
 prompt="$(cat "${IMPROVEMENT_INSTRUCTION_FILE:?}")"
 rm -f "${IMPROVEMENT_USAGE_FILE:?}"  # a usage file must belong to this attempt
 out="$(mktemp)"
+# The agent gets its own workspace, Claude Code's setup and the toolchains. Everything else in the home
+# folder and /tmp is absent, because it can hold the finished change: other checkouts, and the sessions,
+# memory and indexes of every agent used here. Its processes end with it. Its transcript goes beside the
+# usage file, so a run can be audited. Tests of this wrapper switch it off.
+closed=()
+if [ "${CLAUDE_AGENT_ISOLATE:-1}" = 1 ]; then
+  command -v bwrap >/dev/null || { echo "claude-agent: bwrap is needed to hide the finished change" >&2; exit 1; }
+  transcripts="${IMPROVEMENT_USAGE_FILE%.json}.transcripts"; mkdir -p "$transcripts"
+  closed=(bwrap --die-with-parent --unshare-pid --dev-bind / / --proc /proc --tmpfs /tmp --tmpfs "$HOME")
+  for p in .claude .claude.json .local/bin .local/share/claude .local/share/mise .local/share/uv .local/share/nub \
+           .bun .cargo .rustup .cache/nub .cache/uv .agents/skills .config/agents .config/mise .bashrc .profile; do
+    if [ -e "$HOME/$p" ]; then closed+=(--bind "$HOME/$p" "$HOME/$p"); fi
+  done
+  for p in projects file-history paste-cache plans jobs session-env shell-snapshots backups downloads; do
+    if [ -d "$HOME/.claude/$p" ]; then closed+=(--tmpfs "$HOME/.claude/$p"); fi
+  done
+  if [ -f "$HOME/.claude/history.jsonl" ]; then closed+=(--bind /dev/null "$HOME/.claude/history.jsonl"); fi
+  if [ -f "$HOME/projects/CLAUDE.md" ]; then closed+=(--ro-bind "$HOME/projects/CLAUDE.md" "$HOME/projects/CLAUDE.md"); fi
+  closed+=(--bind "$transcripts" "$HOME/.claude/projects" --bind "$PWD" "$PWD" --chdir "$PWD")
+fi
 trap 'rm -f "$out"' EXIT
 # `--` before the prompt: variadic flags such as --add-dir would swallow it.
-claude -p --model "$MODEL" --output-format json \
+${closed[@]+"${closed[@]}"} claude -p --model "$MODEL" --output-format json \
   --permission-mode "${CLAUDE_AGENT_PERMISSION_MODE:-auto}" -- "$prompt" >"$out"
 python3 - "$out" "${IMPROVEMENT_USAGE_FILE:?}" <<'PY'
 import json, sys

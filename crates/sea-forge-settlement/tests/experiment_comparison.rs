@@ -216,14 +216,14 @@ fn a_missing_pair_a_refused_round_and_a_budget_interruption_are_recorded() {
             pairs: vec![
                 PairedResult {
                     task_id: "t1".into(),
-                    repeats: 1,
-                    baseline_passes: Some(1),
-                    candidate_passes: Some(1),
+                    repeats: 3,
+                    baseline_passes: Some(3),
+                    candidate_passes: Some(3),
                 },
                 PairedResult {
                     task_id: "t2".into(),
-                    repeats: 1,
-                    baseline_passes: Some(1),
+                    repeats: 3,
+                    baseline_passes: Some(3),
                     candidate_passes: None,
                 },
             ],
@@ -261,15 +261,23 @@ fn a_missing_pair_a_refused_round_and_a_budget_interruption_are_recorded() {
     assert_eq!(with_refusal.outcome, ComparisonOutcome::Supported);
     assert_eq!(with_refusal.exclusions[0].reason, ExclusionReason::Refused);
 
+    // The caller cannot dilute a loss with a repeat count the declaration did not freeze.
+    let mut diluted = req.clone();
+    if let ComparisonInputs::Paired { pairs } = &mut diluted.inputs {
+        pairs[0].repeats = 100;
+    }
+    let refused = evaluate_comparison(&admitted(), &diluted).unwrap_err();
+    assert!(refused.to_string().contains("froze 3"), "{refused}");
+
     // A budget interruption is the rule's own unresolved reason.
     let mut interrupted = request(
         declaration(paired()),
         ComparisonInputs::Paired {
             pairs: vec![PairedResult {
                 task_id: "t1".into(),
-                repeats: 1,
-                baseline_passes: Some(1),
-                candidate_passes: Some(1),
+                repeats: 3,
+                baseline_passes: Some(3),
+                candidate_passes: Some(3),
             }],
         },
     );
@@ -470,9 +478,9 @@ fn all_six_rules_are_pinned_to_frozen_contracts_and_settle_the_same_way() {
             pairs: (0..30)
                 .map(|index| PairedResult {
                     task_id: format!("t{index}"),
-                    repeats: 1,
-                    baseline_passes: Some(1),
-                    candidate_passes: Some(1),
+                    repeats: 3,
+                    baseline_passes: Some(3),
+                    candidate_passes: Some(3),
                 })
                 .collect(),
         },

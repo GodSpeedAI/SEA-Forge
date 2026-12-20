@@ -140,7 +140,22 @@ pub fn run(root: &Path, options: &RunArmOptions<'_>) -> Result<u8, ForgeError> {
             }
         };
     }
+    // The declaration promises adjacent pairs, so one arm alone is refused; and an arm without a commit
+    // would fail every attempt, each charged at the per-run cap. Both are refused before anything runs.
     let arms: Vec<&str> = options.arms.iter().map(String::as_str).collect();
+    if arms.len() != 2 || arms[0] == arms[1] {
+        return Err(input(
+            "name the two arms of the pair: --arm <baseline> --arm <candidate>",
+        ));
+    }
+    if let Some(arm) = arms
+        .iter()
+        .find(|a| !executor.arm_commits.contains_key(**a))
+    {
+        return Err(input(format!(
+            "--arm-commit {arm}=<commit> is missing: nothing was run"
+        )));
+    }
     let summary = run_arm(
         root,
         ACTOR,

@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 576
+**Status revision:** 577
 
 **Stage:** The #166 comparison runs as randomised pairs scored by share of passes
 
@@ -8,9 +8,9 @@
 
 **Verified:**
 
-- sea-forge-settlement experiment tests pass on the build worker, and clippy is clean on the changed crates
-- 82 improvement runner tests pass
-- Three tasks per arm through the real runner against a local stand-in endpoint: 31610 characters of loaded tool definitions before, 16641 after
+- Improvement runner and bridge unit tests pass, including a real closed view in which the agent finds no other checkout, session or login and leaves no process
+- sea-forge-settlement experiment tests and sea-forge-cli tests pass on the build worker; clippy is clean for both crates
+- Three tasks per arm through the real wrapper against a local stand-in endpoint, no model called: 30328 characters of loaded tool definitions before, 15359 after
 
 **Limits:**
 

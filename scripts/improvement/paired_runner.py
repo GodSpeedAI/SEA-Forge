@@ -194,18 +194,68 @@ def git(repo, *args, check=True):
     return p
 
 
-class Worktree:
+class Workspace:
+    """A run's own repository: the files of one commit and nothing else. A git worktree would share the
+    source's history, where an agent finds the finished commit of its task and can copy it (#166)."""
+
     def __init__(self, repo, scratch, commit, name):
         self.repo, self.commit = repo, commit
         self.path = os.path.join(scratch, name)
 
     def __enter__(self):
-        git(self.repo, "worktree", "add", "--detach", self.path, self.commit)
+        shutil.rmtree(self.path, ignore_errors=True)  # left by a run that was killed
+        os.makedirs(self.path)
+        try:
+            extract(self.repo, self.commit, None, self.path)
+            seal(self.path)
+        except BaseException:
+            self.__exit__()
+            raise
         return self.path
 
     def __exit__(self, *exc):
-        git(self.repo, "worktree", "remove", "--force", self.path, check=False)
         shutil.rmtree(self.path, ignore_errors=True)
+
+
+def extract(repo, commit, path, into):
+    tar = subprocess.run(["git", "-C", repo, "archive", commit, *(["--", path] if path else [])], capture_output=True)
+    if tar.returncode != 0:
+        raise RuntimeError(f"git archive {commit}: {tar.stderr.decode(errors='replace').strip()}")
+    subprocess.run(["tar", "-x", "-C", into], input=tar.stdout, capture_output=True, check=True)
+
+
+def seal(wt):
+    """Make the files a repository with a single commit and a clean tree. The name and dates are fixed:
+    equal content gives an equal commit."""
+    shutil.rmtree(os.path.join(wt, ".git"), ignore_errors=True)
+    git(wt, "init", "-q", "-b", "main")
+    git(wt, "config", "user.name", "Task")
+    git(wt, "config", "user.email", "task@localhost")
+    git(wt, "add", "-A", "-f")
+    when = "2026-01-01T00:00:00Z"
+    subprocess.run(["git", "-C", wt, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-q",
+                    "--allow-empty", "-m", "Starting point of the task"], capture_output=True, check=True,
+                   env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+
+
+# What the agent is asked. A bare commit message is not a request: agents answered it with a question,
+# or said the work was done already, and stopped (143 of 219 runs of one experiment made no edit).
+PROMPT = """Make the change described below in this repository. The text is the commit message of the finished \
+change, but none of that work is here yet: you write it.
+
+- Read the code first, then write the implementation and the tests the message describes.
+- Use the names, files and exports the message gives. Tests you cannot see will check the result.
+- Run the tests you need. Finish the work in this one session: nobody can answer questions.
+- Leave the result as changed files. Do not commit.
+
+Commit message:
+
+"""
+
+
+def prompt_for(message):
+    lines = [line for line in message.splitlines() if not re.match(r"(Co-Authored-By|Claude-Session):", line, re.I)]
+    return PROMPT + "\n".join(lines).strip() + "\n"
 
 
 def apply_commit_files(repo, wt, commit, files):
@@ -262,13 +312,13 @@ def cmd_build_tasks(a):
             rejected.append((c, "changes_only_tests" if not src else "no_test_changes"))
             continue
         package = os.path.commonpath([os.path.dirname(s) or "." for s in src]) or "."
-        with Worktree(repo, scratch, parent, "at-parent") as wt:
+        with Workspace(repo, scratch, parent, "at-parent") as wt:
             apply_commit_files(repo, wt, c, tests)
             ok_parent, _ = run_tests(a.test_cmd, package, wt, a.timeout, tests)
         if ok_parent:
             rejected.append((c, "tests_pass_at_parent"))
             continue
-        with Worktree(repo, scratch, c, "at-commit") as wt:
+        with Workspace(repo, scratch, c, "at-commit") as wt:
             ok_commit, _ = run_tests(a.test_cmd, package, wt, a.timeout, tests)
         if not ok_commit:
             rejected.append((c, "tests_fail_at_commit"))
@@ -303,8 +353,19 @@ def arm_results(obs, contract_sha, arm):
     return {t: [r[k] for k in sorted(r)] for t, r in out.items()}
 
 
-def arm_share(results):
-    return {t: sum(rs) / len(rs) for t, rs in results.items()}
+def arm_share(results, repeats):
+    """Share of each task's repeats that passed; a task short of its repeats has no share yet."""
+    return {t: sum(rs) / repeats for t, rs in results.items() if len(rs) == repeats}
+
+
+def paired_outcome(shares, ids, p, seed):
+    """The paired rule over two arms. A listed task with missing runs leaves it unresolved: dropping
+    the task would let an interrupted run decide."""
+    res = rules.paired_noninferiority(*shares, p["margin"], p["level"], seed)
+    missing = sorted(t for t in ids if any(t not in share for share in shares))
+    if missing and res["outcome"] != rules.UNRESOLVED:
+        res.update(outcome=rules.UNRESOLVED, basis="runs_missing", pending=missing)
+    return res
 
 
 def majority(repeats):
@@ -369,12 +430,12 @@ def run_agent_exit(cmd, wt, env, instruction, timeout):
 
 
 def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=None):
-    """Fresh worktree at the task's parent with the arm's configuration; agent; then the oracle.
+    """Fresh workspace at the task's parent with the arm's configuration; agent; then the oracle.
 
     `record`, when given, is called with the oracle's exit code, log and the workspace head so the
     caller can store them (the converged-path bridge does); the legacy runner passes nothing."""
     tests = [t for t in task["test_files"].split(";") if t]
-    with Worktree(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
+    with Workspace(repo, scratch, task["parent"], f"{arm}-{task['task_id']}-{repeat}") as wt:
         for p in a.config_paths:
             check_config_path(wt, p)
         for p in a.config_paths:  # the parent's copy, file or directory, must not reach the arm
@@ -384,8 +445,9 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=Non
             else:
                 shutil.rmtree(target, ignore_errors=True)
             if git(repo, "cat-file", "-e", f"{commit}:{p}", check=False).returncode == 0:
-                tar = subprocess.run(["git", "-C", repo, "archive", commit, "--", p], capture_output=True)
-                subprocess.run(["tar", "-x", "-C", wt], input=tar.stdout, capture_output=True)
+                extract(repo, commit, p, wt)
+        seal(wt)  # the arm's configuration is part of the starting point, not a change to explain
+        instruction = prompt_for(instruction)
         usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
         if os.path.lexists(usage):
             os.remove(usage)  # an earlier attempt's usage must never be read as this one's
@@ -508,7 +570,7 @@ def cmd_run(a):
     try:
         for arm, commit in arms:
             if a.aa and arm == a.candidate:
-                gate_aa(a, store, contract_sha, margin, obs)
+                gate_aa(a, store, contract_sha, margin, obs, {t["task_id"] for t in tasks})
             for task in tasks:
                 msg = git(repo, "log", "-1", "--format=%B", task["commit"]).stdout
                 if sha256_bytes(msg.encode()) != task["instruction_sha256"]:
@@ -599,12 +661,11 @@ def cmd_pilot(a):
     return 0
 
 
-def gate_aa(a, store, contract_sha, margin, obs):
+def gate_aa(a, store, contract_sha, margin, obs, ids):
     """A/A noise gate: if the two baseline arms differ beyond the margin, do not run the candidate."""
     first, second = a.aa.split(",")
-    r = rules.paired_noninferiority(arm_share(arm_results(obs, contract_sha, first)),
-                                    arm_share(arm_results(obs, contract_sha, second)),
-                                    margin["margin"], margin["level"], a.seed)
+    r = paired_outcome([arm_share(arm_results(obs, contract_sha, arm), a.repeats) for arm in (first, second)],
+                       ids, margin, a.seed)
     if r["outcome"] != rules.SUPPORTED:
         raise Stop("aa_noise_too_large", aa=r)
 
@@ -638,13 +699,13 @@ def score_claims(a, show, contract_sha, store):
     base = arm_results(obs, contract_sha, a.baseline)
     cand = arm_results(obs, contract_sha, a.candidate)
     ids = {t["task_id"] for t in tasks}
-    base_share = arm_share({t: r for t, r in base.items() if t in ids})
-    cand_share = arm_share({t: r for t, r in cand.items() if t in ids})
+    base_share = arm_share({t: r for t, r in base.items() if t in ids}, a.repeats)
+    cand_share = arm_share({t: r for t, r in cand.items() if t in ids}, a.repeats)
     out, mcnemar = {}, None
     for claim in show["contract"]["criteria"]:
         p, cid = claim["rule"], claim["claim_id"]
         if p["rule"] == "paired_noninferiority":
-            res = rules.paired_noninferiority(base_share, cand_share, p["margin"], p["level"], a.seed)
+            res = paired_outcome([base_share, cand_share], ids, p, a.seed)
             common = sorted(set(base_share) & set(cand_share))
             mcnemar = rules.exact_mcnemar(sum(1 for t in common if base_share[t] > cand_share[t]),
                                           sum(1 for t in common if cand_share[t] > base_share[t]))
@@ -680,7 +741,7 @@ def cmd_score(a):
     except Stop as s:
         return stop_run(store, "unknown", s, store.observations())
     claims = score_claims(a, show, show["sha256"], store)
-    store.write_json("scores.json", {"contract_sha256": show["sha256"], "seed": a.seed,
+    store.write_json("scores.json", {"contract_sha256": show["sha256"], "verifier_sha256": verifier_sha256(), "seed": a.seed,
                                      "baseline": a.baseline, "candidate": a.candidate, "claims": claims})
     for cid, r in sorted(claims.items()):
         print(f"{cid}: {r['outcome']}")
@@ -698,8 +759,8 @@ def cmd_report(a):
     except Stop as s:
         return stop_run(store, "unknown", s, store.observations())
     scores = store.read_json("scores.json")
-    if not scores or scores["contract_sha256"] != show["sha256"]:
-        print("run `score` first (scores.json missing or for another contract)", file=sys.stderr)
+    if not scores or (scores["contract_sha256"], scores.get("verifier_sha256")) != (show["sha256"], verifier_sha256()):
+        print("run `score` first (scores.json missing, for another contract, or from another runner)", file=sys.stderr)
         return 2
     obs = [o for o in store.observations() if o["contract_sha256"] == show["sha256"]]
     config = store.read_json("run-config.json") or {}
