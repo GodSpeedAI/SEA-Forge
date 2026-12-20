@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.3](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.2...v0.8.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ledger:** compare the last line with one look-up of its stream ([#266](https://github.com/GodSpeedAI/SEA-Forge/issues/266)) ([34f9a5f](https://github.com/GodSpeedAI/SEA-Forge/commit/34f9a5ff0318eff53eb86183f5e535ca02d2dfc1))
+
+
+### Performance Improvements
+
+* **server:** repair only open requests at a start, not every request ever taken ([#264](https://github.com/GodSpeedAI/SEA-Forge/issues/264)) ([6187fcf](https://github.com/GodSpeedAI/SEA-Forge/commit/6187fcfd87aaf376762943b7bd949578d2f8e327))
+
 ## [0.8.2](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.1...v0.8.2) (2026-12-19)
 
 
