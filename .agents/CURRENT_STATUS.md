@@ -1,25 +1,24 @@
 # Current status
 
-**Status revision:** 580
+**Status revision:** 581
 
-**Stage:** #166 step 2 (#271): give the agent the finished tests, restore them before grading
+**Stage:** #166 step 2 (#271) review fixes: symlink-safe test restoration and pinned test visibility
 
-**Summary:** paired_runner.one_run now applies the task finished test files (removing any test files deleted by the task commit) before sealing the workspace in both arms alike, names the test files in the prompt (removing the hidden-tests wording and stating they are restored before grading), and still restores them from the task commit right before grading.
+**Summary:** Fixed both codex review findings on PR #279: (1) apply_commit_files validates every ancestor component inside the worktree root and unlinks symlinked ancestors before restoring or removing test files so an agent cannot redirect writes/deletes outside the worktree; (2) cmd_run pins tests_visible: true in run-config.json so legacy hidden-test runs cannot be mixed with visible-test runs on resume.
 
 **Verified:**
 
-- 95 Python tests pass (test_improvement_rules.py, test_improvement_runner.py, test_arm_run_once.py), including test_finished_tests_are_visible_sealed_deleted_removed_and_restored_before_grading
-- Known-pass and known-fail controls in test_arm_run_once.py remain green
+- Workspaces + test_arm_run_once.py (11 tests) pass, including symlink-ancestor escape regression test
+- Full Python suite (95 tests) ran on 78cae41d prior to this small targeted hardening
 
 **Limits:**
 
 - Contracts frozen before this change have no repeats field and are refused
 - No billed run has been made under the new design
 
-**Next:** Merge #271 PR once CI and review are green, update ~/projects/_wt/aa-run2 to main, and run #272 (10-task Haiku trial).
+**Next:** Wait for PR #279 CI green, merge #279, update ~/projects/_wt/aa-run2 to main, and run #272.
 
 **Evidence:**
 
 - scripts/improvement/paired_runner.py
-- scripts/improvement/README.md
 - scripts/tests/test_improvement_runner.py

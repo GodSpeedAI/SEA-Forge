@@ -878,6 +878,17 @@ class Workspaces(Base):
         self.assertEqual(res["status"], "ok")
         self.assertFalse(res["pass"])
 
+        # Replacing tests/ with a symlink to an outside directory must not delete or write outside wt.
+        outside = os.path.join(self.tmp.name, "outside-victim")
+        os.makedirs(os.path.join(outside, "keep.test.py"))
+        put(outside, "keep.test.py/sentinel.txt", "untouched")
+        wt2 = os.path.join(self.tmp.name, "wt2")
+        os.makedirs(wt2)
+        os.symlink(outside, os.path.join(wt2, "tests"))
+        pr.apply_commit_files(repo, wt2, done, ["tests/keep.test.py"])
+        self.assertEqual(pathlib.Path(outside, "keep.test.py", "sentinel.txt").read_text(), "untouched")
+        self.assertIn("'new'", pathlib.Path(wt2, "tests", "keep.test.py").read_text())
+
 
 def cwd_of(proc):
     try:

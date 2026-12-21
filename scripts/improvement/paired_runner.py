@@ -274,10 +274,27 @@ def prompt_for(message, test_files=()):
 
 
 def apply_commit_files(repo, wt, commit, files):
-    """Put the files as they are at `commit` into the worktree (deleted ones are removed)."""
+    """Put the files as they are at `commit` into the worktree (deleted ones are removed).
+
+    Every path component is validated against the worktree root so an agent replacing a test
+    directory with a symlink cannot redirect writes or recursive deletes outside the worktree."""
+    root = os.path.realpath(wt)
     for f in files:
+        parts = pathlib.PurePosixPath(f).parts
+        if not parts or pathlib.PurePosixPath(f).is_absolute() or ".." in parts:
+            raise ValueError(f"unsafe test path: {f!r}")
+        cur = root
+        for part in parts[:-1]:
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                os.remove(cur)
+            elif os.path.exists(cur) and not os.path.isdir(cur):
+                os.remove(cur)
+        target = os.path.join(root, *parts)
+        real_parent = os.path.realpath(os.path.dirname(target))
+        if real_parent != root and not real_parent.startswith(root + os.sep):
+            raise ValueError(f"test path escapes worktree: {f!r}")
         show = subprocess.run(["git", "-C", repo, "show", f"{commit}:{f}"], capture_output=True)
-        target = os.path.join(wt, f)
         if os.path.islink(target):
             os.remove(target)
         elif os.path.isdir(target):
@@ -552,12 +569,12 @@ def cmd_run(a):
     except Stop as s:
         return stop_run(store, contract_sha, s, store.observations())
     config = {"model": a.model, "agent_cmd": a.agent_cmd, "test_cmd": a.test_cmd,
-              "repeats": a.repeats, "arms": dict(arms), "contract_sha256": contract_sha,
+              "repeats": a.repeats, "tests_visible": True, "arms": dict(arms), "contract_sha256": contract_sha,
               "max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
     pinned = store.read_json("run-config.json")
-    if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats")} != \
-            {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats")}:
-        print("refusing: model, agent command, test command and repeats are pinned for the run",
+    if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats", "tests_visible")} != \
+            {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats", "tests_visible")}:
+        print("refusing: model, agent command, test command, repeats and test visibility are pinned for the run",
               file=sys.stderr)
         return 2
     # An arm that has started keeps its saved commit and ceiling; only an unstarted arm may change them.
