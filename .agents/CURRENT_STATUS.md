@@ -1,28 +1,24 @@
 # Current status
 
-**Status revision:** 579
+**Status revision:** 581
 
-**Stage:** PR #269 third review fixes: canonical comparison state and isolated read-only sandbox (#166)
+**Stage:** #166 step 2 (#271) review fixes: symlink-safe test restoration and pinned test visibility
 
-**Summary:** Fixed all 6 findings from the independent codex review of PR #269 under two shared mechanisms: (1) comparison-level invariants validated from canonical ledger state (pin arm commits on resume, forbid task interleaving into an unfinished pair, canonicalize arm order before pair coin, parse repeats strictly as a positive integer); (2) read-only host toolchains/config and isolated per-attempt mutable Claude state and transcript directories in claude-agent.sh.
+**Summary:** Fixed both codex review findings on PR #279: (1) apply_commit_files validates every ancestor component inside the worktree root and unlinks symlinked ancestors before restoring or removing test files so an agent cannot redirect writes/deletes outside the worktree; (2) cmd_run pins tests_visible: true in run-config.json so legacy hidden-test runs cannot be mixed with visible-test runs on resume.
 
 **Verified:**
 
-- 94 Python tests pass locally (85 in test_improvement_rules/runner + 9 in test_arm_run_once), including read-only host mount and per-attempt transcript isolation tests
-- Remote build worker 20261221-043953-d358aa: 132 sea-forge-settlement tests pass (incl. 44 experiment_task tests) and sea-forge-cli --tests compiles cleanly
-- Remote build worker 20261221-044104-8b06a2: cargo clippy -p sea-forge-settlement -p sea-forge-cli --tests --no-deps -- -D warnings exits 0
+- Workspaces + test_arm_run_once.py (11 tests) pass, including symlink-ancestor escape regression test
+- Full Python suite (95 tests) ran on 78cae41d prior to this small targeted hardening
 
 **Limits:**
 
 - Contracts frozen before this change have no repeats field and are refused
 - No billed run has been made under the new design
 
-**Next:** Wait for PR #269 CI green, merge #269, close #270, and implement #271 (visible tests in runner).
+**Next:** Wait for PR #279 CI green, merge #279, update ~/projects/_wt/aa-run2 to main, and run #272.
 
 **Evidence:**
 
-- crates/sea-forge-settlement/src/experiment_task.rs
-- crates/sea-forge-settlement/tests/experiment_task.rs
-- crates/sea-forge-cli/src/commands/experiment.rs
-- scripts/improvement/claude-agent.sh
+- scripts/improvement/paired_runner.py
 - scripts/tests/test_improvement_runner.py

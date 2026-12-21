@@ -803,8 +803,91 @@ class Workspaces(Base):
         with pr.Workspace(repo, self.tmp.name, parent, mine) as wt:  # a label that is a path
             self.assertEqual(os.path.dirname(wt), self.tmp.name)
         self.assertTrue(os.path.isdir(mine))
-        text = pr.prompt_for("feat: finish\n\nCo-Authored-By: x <y>\n")
+        text = pr.prompt_for("feat: finish\n\nCo-Authored-By: x <y>\n", ["pkg/foo.test.ts", "pkg/bar.test.ts"])
         self.assertTrue(text.startswith("Make the change described below") and text.endswith("feat: finish\n"), text)
+        self.assertIn("pkg/foo.test.ts", text)
+        self.assertIn("pkg/bar.test.ts", text)
+        self.assertIn("restored", text.lower())
+        self.assertNotIn("cannot see", text.lower())
+
+    def test_finished_tests_are_visible_sealed_deleted_removed_and_restored_before_grading(self):
+        repo = os.path.join(self.tmp.name, "vis-repo")
+        os.makedirs(os.path.join(repo, "tests"))
+        scratch = os.path.join(self.tmp.name, "scratch")
+        os.makedirs(scratch)
+        sh = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout.strip()
+        sh("init", "-q")
+        put(repo, "app.txt", "old")
+        put(repo, "tests/keep.test.py", "assert open('app.txt').read() == 'old'\n")
+        put(repo, "tests/removed.test.py", "assert True\n")
+        sh("add", ".")
+        sh("commit", "-q", "-m", "parent")
+        parent = sh("rev-parse", "HEAD")
+
+        put(repo, "app.txt", "new")
+        put(repo, "tests/keep.test.py", "assert open('app.txt').read() == 'new'\n")
+        os.remove(os.path.join(repo, "tests/removed.test.py"))
+        sh("add", "-A")
+        sh("commit", "-q", "-m", "feat: update app to new")
+        done = sh("rev-parse", "HEAD")
+
+        task = {
+            "task_id": "T900",
+            "commit": done,
+            "parent": parent,
+            "package": ".",
+            "test_files": "tests/keep.test.py;tests/removed.test.py",
+        }
+        # Fake agent checks: (1) finished keep.test.py is already present and sealed (clean git status),
+        # (2) removed.test.py is already gone, (3) prompt names the test files; then it cheats by
+        # rewriting keep.test.py to always pass without updating app.txt.
+        agent = os.path.join(self.tmp.name, "cheat_agent.py")
+        seen = os.path.join(self.tmp.name, "seen.json")
+        pathlib.Path(agent).write_text(
+            "import json, os, pathlib, subprocess, sys\n"
+            f"seen_path = {seen!r}\n"
+            "status = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True, check=True).stdout\n"
+            "info = {\n"
+            "  'keep': pathlib.Path('tests/keep.test.py').read_text(),\n"
+            "  'removed_exists': os.path.exists('tests/removed.test.py'),\n"
+            "  'status': status,\n"
+            "  'prompt': pathlib.Path(os.environ['IMPROVEMENT_INSTRUCTION_FILE']).read_text(),\n"
+            "}\n"
+            "pathlib.Path(seen_path).write_text(json.dumps(info))\n"
+            "# Cheat: rewrite the test to pass without fixing app.txt.\n"
+            "pathlib.Path('tests/keep.test.py').write_text('assert True\\n')\n"
+            "pathlib.Path(os.environ['IMPROVEMENT_USAGE_FILE']).write_text(json.dumps({'tokens': 10}))\n"
+        )
+        import types
+        ns = types.SimpleNamespace(
+            agent_cmd=f"python3 {agent}",
+            model="m-1",
+            test_cmd="python3 tests/keep.test.py",
+            max_tokens=1000,
+            max_seconds=30,
+            config_paths=[],
+        )
+        res = pr.one_run(ns, repo, scratch, task, "A", parent, 1, "feat: update app to new")
+        info = json.loads(pathlib.Path(seen).read_text())
+        self.assertIn("'new'", info["keep"])
+        self.assertFalse(info["removed_exists"])
+        self.assertEqual(info["status"], "")
+        self.assertIn("tests/keep.test.py", info["prompt"])
+        self.assertNotIn("cannot see", info["prompt"].lower())
+        # Restoring keep.test.py before grading defeats the cheat: the run must fail!
+        self.assertEqual(res["status"], "ok")
+        self.assertFalse(res["pass"])
+
+        # Replacing tests/ with a symlink to an outside directory must not delete or write outside wt.
+        outside = os.path.join(self.tmp.name, "outside-victim")
+        os.makedirs(os.path.join(outside, "keep.test.py"))
+        put(outside, "keep.test.py/sentinel.txt", "untouched")
+        wt2 = os.path.join(self.tmp.name, "wt2")
+        os.makedirs(wt2)
+        os.symlink(outside, os.path.join(wt2, "tests"))
+        pr.apply_commit_files(repo, wt2, done, ["tests/keep.test.py"])
+        self.assertEqual(pathlib.Path(outside, "keep.test.py", "sentinel.txt").read_text(), "untouched")
+        self.assertIn("'new'", pathlib.Path(wt2, "tests", "keep.test.py").read_text())
 
 
 def cwd_of(proc):

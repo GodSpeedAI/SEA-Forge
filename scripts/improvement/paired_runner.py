@@ -254,33 +254,55 @@ def seal(wt):
 
 # What the agent is asked. A bare commit message is not a request: agents answered it with a question,
 # or said the work was done already, and stopped (143 of 219 runs of one experiment made no edit).
-PROMPT = """Make the change described below in this repository. The text is the commit message of the finished \
-change, but none of that work is here yet: you write it.
+PROMPT = """Make the change described below in this repository so that the task's tests pass. The commit \
+message describes the finished change, and the finished test files are already in the workspace; \
+none of the implementation work is here yet: you write it.
 
-- Read the code first, then write the implementation and the tests the message describes.
-- Use the names, files and exports the message gives. Tests you cannot see will check the result.
+- Read the code and the test files listed below, then implement the change to make them pass.
+- Do not rely on editing or deleting the test files: they are restored to their original contents before grading.
 - Run the tests you need. Finish the work in this one session: nobody can answer questions.
 - Leave the result as changed files. Do not commit.
-
-Commit message:
-
 """
 
 
-def prompt_for(message):
+def prompt_for(message, test_files=()):
     lines = [line for line in message.splitlines() if not re.match(r"(Co-Authored-By|Claude-Session):", line, re.I)]
-    return PROMPT + "\n".join(lines).strip() + "\n"
+    tests_block = ""
+    if test_files:
+        tests_block = "\nTest files (restored before grading):\n" + "".join(f"- {t}\n" for t in test_files)
+    return PROMPT + tests_block + "\nCommit message:\n\n" + "\n".join(lines).strip() + "\n"
 
 
 def apply_commit_files(repo, wt, commit, files):
-    """Put the files as they are at `commit` into the worktree (deleted ones are removed)."""
+    """Put the files as they are at `commit` into the worktree (deleted ones are removed).
+
+    Every path component is validated against the worktree root so an agent replacing a test
+    directory with a symlink cannot redirect writes or recursive deletes outside the worktree."""
+    root = os.path.realpath(wt)
     for f in files:
+        parts = pathlib.PurePosixPath(f).parts
+        if not parts or pathlib.PurePosixPath(f).is_absolute() or ".." in parts:
+            raise ValueError(f"unsafe test path: {f!r}")
+        cur = root
+        for part in parts[:-1]:
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                os.remove(cur)
+            elif os.path.exists(cur) and not os.path.isdir(cur):
+                os.remove(cur)
+        target = os.path.join(root, *parts)
+        real_parent = os.path.realpath(os.path.dirname(target))
+        if real_parent != root and not real_parent.startswith(root + os.sep):
+            raise ValueError(f"test path escapes worktree: {f!r}")
         show = subprocess.run(["git", "-C", repo, "show", f"{commit}:{f}"], capture_output=True)
-        target = os.path.join(wt, f)
+        if os.path.islink(target):
+            os.remove(target)
+        elif os.path.isdir(target):
+            shutil.rmtree(target)
         if show.returncode == 0:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             pathlib.Path(target).write_bytes(show.stdout)
-        elif os.path.exists(target):
+        elif os.path.lexists(target):
             os.remove(target)
 
 
@@ -460,8 +482,9 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=Non
                 shutil.rmtree(target, ignore_errors=True)
             if git(repo, "cat-file", "-e", f"{commit}:{p}", check=False).returncode == 0:
                 extract(repo, commit, p, wt)
-        seal(wt)  # the arm's configuration is part of the starting point, not a change to explain
-        instruction = prompt_for(instruction)
+        apply_commit_files(repo, wt, task["commit"], tests)
+        seal(wt)  # the arm's configuration and finished test files are part of the starting point
+        instruction = prompt_for(instruction, tests)
         usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
         if os.path.lexists(usage):
             os.remove(usage)  # an earlier attempt's usage must never be read as this one's
@@ -546,12 +569,12 @@ def cmd_run(a):
     except Stop as s:
         return stop_run(store, contract_sha, s, store.observations())
     config = {"model": a.model, "agent_cmd": a.agent_cmd, "test_cmd": a.test_cmd,
-              "repeats": a.repeats, "arms": dict(arms), "contract_sha256": contract_sha,
+              "repeats": a.repeats, "tests_visible": True, "arms": dict(arms), "contract_sha256": contract_sha,
               "max_tokens": a.max_tokens, "max_seconds": a.max_seconds}
     pinned = store.read_json("run-config.json")
-    if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats")} != \
-            {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats")}:
-        print("refusing: model, agent command, test command and repeats are pinned for the run",
+    if pinned and {k: pinned.get(k) for k in ("model", "agent_cmd", "test_cmd", "repeats", "tests_visible")} != \
+            {k: config[k] for k in ("model", "agent_cmd", "test_cmd", "repeats", "tests_visible")}:
+        print("refusing: model, agent command, test command, repeats and test visibility are pinned for the run",
               file=sys.stderr)
         return 2
     # An arm that has started keeps its saved commit and ceiling; only an unstarted arm may change them.
