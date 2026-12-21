@@ -1453,6 +1453,17 @@ pub enum Request {
         policy: String,
         #[serde(default)]
         request_id: Option<String>,
+        /// Optional optimistic-concurrency precondition bundle (same shape as
+        /// `approve`, `reject`, `case_commit`, `case_add_item`). Evaluated
+        /// under the case lock before any write; returns `rejected_as_stale`
+        /// with no side effect when any digest differs.
+        #[serde(default)]
+        preconditions: Option<sfwp::precondition::Precondition>,
+        /// Optional shorthand for pinning `case:<case_id>`'s digest directly.
+        /// Equivalent to including `{ref: "case:<case_id>", expected_digest}`
+        /// in `preconditions.records`.
+        #[serde(default)]
+        expected_digest: Option<String>,
     },
     /// Content-addressed artifact fetch by SHA-256 digest, bounded in size.
     /// Read-only projection over evidence records the kernel already
@@ -4952,8 +4963,18 @@ pub async fn handle_request_as(
             justification,
             policy,
             request_id,
+            preconditions,
+            expected_digest,
         } => {
             record_pending(state, request_id.as_deref(), "human_task.complete");
+            let mut merged_preconditions = preconditions;
+            if let Some(digest) = expected_digest {
+                let bundle = merged_preconditions.get_or_insert_with(Default::default);
+                bundle.records.push(sfwp::precondition::RecordDigest {
+                    r#ref: format!("case:{case_id}"),
+                    expected_digest: digest,
+                });
+            }
             let actor = actor_id.unwrap_or("operator_local").to_string();
             let gate = admit_episode(
                 state,
@@ -4977,19 +4998,18 @@ pub async fn handle_request_as(
             let response = match gate {
                 Err(refusal) => refusal,
                 Ok(_) => match sfwp::case_mutations::human_task_complete(
-                state,
-                &actor,
-                &case_id,
-                &item_id,
-                &justification,
-                &policy,
-            )
-            .await
-            {
-                Ok(result) => serde_json::to_value(result).unwrap_or_else(
-                    |_| serde_json::json!({"error": "human_task_complete serialization failed"}),
-                ),
-                Err(error) => forge_error_response(&error),
+                    state,
+                    &actor,
+                    &case_id,
+                    &item_id,
+                    &justification,
+                    &policy,
+                    merged_preconditions.as_ref(),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => forge_error_response(&error),
                 },
             };
             record_outcome(
@@ -5713,6 +5733,19 @@ fn current_record_digest(
         r#ref: ref_,
         expected_digest,
     })
+}
+
+pub(crate) fn evaluate_case_preconditions(
+    root: &Path,
+    case_id: &str,
+    precondition: &sfwp::precondition::Precondition,
+) -> Result<Option<sfwp::precondition::RejectedAsStale>, ForgeError> {
+    let resolver = LedgerRecordResolver {
+        root,
+        case_id,
+        entries: std::cell::RefCell::new(None),
+    };
+    sfwp::precondition::evaluate(precondition, &resolver)
 }
 
 /// Handle an `approve`/`reject` decision with optional precondition + request
@@ -6681,6 +6714,7 @@ mod field_recover_tests {
                             "task-a",
                             "why",
                             "policy.yaml",
+                            None,
                         )
                         .await
                         .map(|_| ()),

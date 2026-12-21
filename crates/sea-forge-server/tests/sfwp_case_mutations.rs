@@ -916,6 +916,111 @@ async fn human_task_complete_closes_the_case_and_mandates_a_justification() {
     assert_eq!(completion["payload"]["note"], "reviewed and accepted");
 }
 
+#[tokio::test]
+async fn human_task_complete_refuses_stale_expected_digest_and_preconditions_without_side_effect() {
+    let (root, socket) = boot(local_operator()).await;
+    let policy = full_policy(root.path());
+    let mut client = Client::connect(&socket).await;
+    let case_id = submit_plan(
+        client_ref(&mut client),
+        root.path(),
+        human_task_plan(),
+        &policy,
+    )
+    .await;
+
+    let overview = client
+        .call(json!({
+            "verb": "case_get_overview",
+            "case_id": case_id,
+        }))
+        .await;
+    let current_digest = overview["digest"]["expected_digest"]
+        .as_str()
+        .expect("case_get_overview must return digest.expected_digest")
+        .to_string();
+
+    // 1. Stale top-level `expected_digest`: refused as stale, zero side effects.
+    let stale_shorthand = client
+        .call(json!({
+            "verb": "human_task_complete",
+            "case_id": case_id,
+            "item_id": "judge",
+            "justification": "stale shorthand",
+            "policy": policy,
+            "request_id": format!("req-htc-stale-1-{}", line_nonce()),
+            "expected_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "actor": actor_block("operator_local"),
+        }))
+        .await;
+    assert_eq!(
+        stale_shorthand["outcome"], "rejected_as_stale",
+        "{stale_shorthand}"
+    );
+    assert_eq!(stale_shorthand["code"], "precondition_failed");
+    assert_eq!(
+        stale_shorthand["changed_records"][0]["ref"],
+        format!("case:{case_id}")
+    );
+    assert_eq!(
+        stale_shorthand["changed_records"][0]["current_digest"],
+        current_digest
+    );
+    assert_eq!(
+        kinds_of(&case_events(root.path(), &case_id)),
+        vec!["case_created", "item_activated"]
+    );
+
+    // 2. Stale `preconditions` bundle: refused as stale, zero side effects.
+    let stale_bundle = client
+        .call(json!({
+            "verb": "human_task_complete",
+            "case_id": case_id,
+            "item_id": "judge",
+            "justification": "stale bundle",
+            "policy": policy,
+            "request_id": format!("req-htc-stale-2-{}", line_nonce()),
+            "preconditions": {
+                "records": [{
+                    "ref": format!("case:{case_id}"),
+                    "expected_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                }]
+            },
+            "actor": actor_block("operator_local"),
+        }))
+        .await;
+    assert_eq!(
+        stale_bundle["outcome"], "rejected_as_stale",
+        "{stale_bundle}"
+    );
+    assert_eq!(
+        kinds_of(&case_events(root.path(), &case_id)),
+        vec!["case_created", "item_activated"]
+    );
+
+    // 3. Matching `expected_digest` and `preconditions`: succeeds and closes the case.
+    let ok = client
+        .call(json!({
+            "verb": "human_task_complete",
+            "case_id": case_id,
+            "item_id": "judge",
+            "justification": "confirmed at current digest",
+            "policy": policy,
+            "request_id": format!("req-htc-ok-{}", line_nonce()),
+            "expected_digest": current_digest,
+            "preconditions": {
+                "records": [{
+                    "ref": format!("case:{case_id}"),
+                    "expected_digest": current_digest,
+                }]
+            },
+            "actor": actor_block("operator_local"),
+        }))
+        .await;
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(case_state(root.path(), &case_id), "completed");
+}
+
 // ---------------------------------------------------------------------------
 // artifact.get
 // ---------------------------------------------------------------------------

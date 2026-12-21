@@ -1,24 +1,24 @@
 # Current status
 
-**Status revision:** 581
+**Status revision:** 582
 
-**Stage:** #166 step 2 (#271) review fixes: symlink-safe test restoration and pinned test visibility
+**Stage:** human_task_complete accepts optional preconditions / expected_digest (#268)
 
-**Summary:** Fixed both codex review findings on PR #279: (1) apply_commit_files validates every ancestor component inside the worktree root and unlinks symlinked ancestors before restoring or removing test files so an agent cannot redirect writes/deletes outside the worktree; (2) cmd_run pins tests_visible: true in run-config.json so legacy hidden-test runs cannot be mixed with visible-test runs on resume.
+**Summary:** Request::HumanTaskComplete now accepts optional preconditions (same {records: [{ref, expected_digest}]} shape as approve/reject/case_commit/case_add_item) and optional expected_digest shorthand pinned to case:<case_id>. Evaluated under the per-case lock before recheck_human_completion and complete_human_task_with; returns structured rejected_as_stale with zero side effects when stale.
 
 **Verified:**
 
-- Workspaces + test_arm_run_once.py (11 tests) pass, including symlink-ancestor escape regression test
-- Full Python suite (95 tests) ran on 78cae41d prior to this small targeted hardening
+- Remote build worker 20261221-125610-8edca6: all 14 sfwp_case_mutations tests pass (incl. human_task_complete_refuses_stale_expected_digest_and_preconditions_without_side_effect) and cargo clippy -p sea-forge-server --tests --no-deps -- -D warnings exits 0
 
 **Limits:**
 
 - Contracts frozen before this change have no repeats field and are refused
 - No billed run has been made under the new design
 
-**Next:** Wait for PR #279 CI green, merge #279, update ~/projects/_wt/aa-run2 to main, and run #272.
+**Next:** Merge #268 PR once CI and review are green, then wire Horizon to send preconditions/expected_digest on human_task_complete alongside Horizon #105/#108/#106.
 
 **Evidence:**
 
-- scripts/improvement/paired_runner.py
-- scripts/tests/test_improvement_runner.py
+- crates/sea-forge-server/src/lib.rs
+- crates/sea-forge-server/src/sfwp/case_mutations.rs
+- crates/sea-forge-server/tests/sfwp_case_mutations.rs

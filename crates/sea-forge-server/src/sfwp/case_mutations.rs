@@ -451,7 +451,9 @@ pub(crate) async fn terminate(
 
 /// `human_task.complete`: wrap `case_ops::complete_human_task_with`. The
 /// justification is mandatory at this boundary — a judgment with no recorded
-/// reason is not a governed completion.
+/// reason is not a governed completion. Optional `preconditions` are evaluated
+/// under the case lock before any write; on staleness no side effect occurs and
+/// a structured `rejected_as_stale` response is returned.
 pub(crate) async fn human_task_complete(
     state: &Arc<ServerState>,
     actor: &str,
@@ -459,7 +461,8 @@ pub(crate) async fn human_task_complete(
     item_id: &str,
     justification: &str,
     policy: &str,
-) -> Result<HumanTaskCompleteResult, ForgeError> {
+    preconditions: Option<&crate::sfwp::precondition::Precondition>,
+) -> Result<serde_json::Value, ForgeError> {
     if justification.trim().is_empty() {
         return Err(ForgeError::Input(
             "human_task.complete requires a non-empty justification".into(),
@@ -474,10 +477,33 @@ pub(crate) async fn human_task_complete(
     let item_id_for_result = item_id.clone();
     let case_id_for_task = case_id.clone();
     // The whole completion runs under this case's keyed lock, and the case is
-    // read again under it (WP-21b review round 2, item 2): the admission
-    // released its lock before this point, so a suspension, a close or a failing
-    // gate may have landed since. Nothing is written on a refusal.
+    // read again under it (WP-21b review round 2, item 2; #268): preconditions
+    // and the episode gate are both checked under the lock so no concurrent
+    // write can land between the digest check and the completion. Nothing is
+    // written on a refusal or staleness rejection.
     let case_lock = state.acquire_case_lock(&case_id).await;
+    if let Some(precondition) = preconditions.cloned() {
+        let check_root = root.clone();
+        let check_case_id = case_id.clone();
+        let evaluated = tokio::task::spawn_blocking(move || {
+            crate::evaluate_case_preconditions(&check_root, &check_case_id, &precondition)
+        })
+        .await
+        .map_err(|e| ForgeError::Internal(format!("precondition check task panic: {e}")));
+        match evaluated {
+            Ok(Ok(Some(rejected))) => {
+                drop(case_lock);
+                state.prune_case_lock(&case_id).await;
+                return Ok(serde_json::to_value(rejected)?);
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) | Err(error) => {
+                drop(case_lock);
+                state.prune_case_lock(&case_id).await;
+                return Err(error);
+            }
+        }
+    }
     if let Err(refusal) =
         crate::sfwp::episode_gate::recheck_human_completion(&root, &case_id, &item_id)
     {
@@ -503,12 +529,12 @@ pub(crate) async fn human_task_complete(
     drop(case_lock);
     state.prune_case_lock(&case_id).await;
     let exit_code = exit_code?;
-    Ok(HumanTaskCompleteResult {
+    Ok(serde_json::to_value(HumanTaskCompleteResult {
         ok: true,
         case_id,
         item_id: item_id_for_result,
         exit_code,
-    })
+    })?)
 }
 
 /// Render an [`AdvanceOutcome`] for the wire.
