@@ -21,7 +21,7 @@
 //! The decision itself is never made here: [`decide`] feeds the arm results to the frozen six-rule
 //! evaluator in [`crate::comparison`] and commits its settlement.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -407,10 +407,17 @@ impl LegacyContract {
             .filter(|sha| sha.len() >= 7)
             .ok_or_else(|| refuse("prediction candidate field names no baseline commit"))?
             .to_string();
-        let repeats = u32::try_from(first_number("repeats", &field("repeats")?)?)
+        let repeats_raw = field("repeats")?;
+        let repeats = repeats_raw
+            .trim()
+            .parse::<u32>()
             .ok()
             .filter(|repeats| *repeats > 0)
-            .ok_or_else(|| refuse("repeats must be a small positive number"))?;
+            .ok_or_else(|| {
+                refuse(format!(
+                    "repeats must be a positive integer, got {repeats_raw:?}"
+                ))
+            })?;
         let plan = ArmPlan {
             model: field("pinned_model")?,
             agent_command: field("agent_command")?,
@@ -633,6 +640,8 @@ pub struct RunObservation {
     pub oracle_log_sha256: Option<String>,
     #[serde(default)]
     pub workspace_head: Option<String>,
+    #[serde(default)]
+    pub arm_commit: Option<String>,
 }
 
 /// Why the experiment stopped.
@@ -743,6 +752,73 @@ impl ArmLedger {
             .iter()
             .filter(|o| o.arm == arm && o.task == task && o.repeat == repeat)
             .count()
+    }
+
+    /// Check comparison-level invariants before resuming a paired run:
+    /// 1. Every recorded observation belongs to one of the two named arms.
+    /// 2. Every recorded arm commit matches the commit supplied for that arm.
+    /// 3. If any `(task, repeat)` pair already has one partner finished, that task must be
+    ///    the first unfinished task in `tasks` so other tasks cannot interleave into an open pair.
+    pub fn validate_pair_resume(
+        &self,
+        arms: &[&str],
+        arm_commits: &BTreeMap<String, String>,
+        tasks: &[LegacyTask],
+    ) -> Result<(), String> {
+        for run in &self.observations {
+            if !arms.contains(&run.arm.as_str()) {
+                return Err(format!(
+                    "this comparison already holds runs of arm {}: nothing was run",
+                    run.arm
+                ));
+            }
+            if let Some(recorded) = run.arm_commit.as_deref() {
+                if let Some(supplied) = arm_commits.get(&run.arm).map(String::as_str) {
+                    if recorded != supplied {
+                        return Err(format!(
+                            "arm {} was recorded at commit {recorded}, not {supplied}: nothing was run",
+                            run.arm
+                        ));
+                    }
+                }
+            }
+        }
+        // Check for any unfinished pair across the whole comparison ledger.
+        let mut seen_slots: BTreeSet<(&str, u32)> = BTreeSet::new();
+        for run in &self.observations {
+            if !run.status.is_infrastructure_failure() {
+                seen_slots.insert((run.task.as_str(), run.repeat));
+            }
+        }
+        let mut unfinished_tasks: Vec<(&str, u32)> = Vec::new();
+        for (task, repeat) in seen_slots {
+            let done = arms
+                .iter()
+                .filter(|arm| self.has_run(arm, task, repeat))
+                .count();
+            if done > 0 && done < arms.len() {
+                unfinished_tasks.push((task, repeat));
+            }
+        }
+        if let Some((open_task, open_repeat)) = unfinished_tasks.first().copied() {
+            let first_unfinished = tasks.iter().find(|t| {
+                let max_rep = self
+                    .observations
+                    .iter()
+                    .filter(|o| o.task == t.task_id)
+                    .map(|o| o.repeat)
+                    .max()
+                    .unwrap_or(1)
+                    .max(open_repeat);
+                (1..=max_rep).any(|r| arms.iter().any(|a| !self.has_run(a, &t.task_id, r)))
+            });
+            if first_unfinished.map(|t| t.task_id.as_str()) != Some(open_task) {
+                return Err(format!(
+                    "pair ({open_task}, repeat {open_repeat}) is unfinished: finish it before running other tasks"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Tokens charged for one observation. An infrastructure failure with no usage record is charged
@@ -1061,10 +1137,12 @@ pub fn check_controls(executor: &mut dyn RunExecutor, task: &LegacyTask) -> Opti
     None
 }
 
-/// The order in which `arms` run for one task and repeat. Two arms are ordered by a coin that anyone can
-/// recompute, so neither arm systematically runs first and a drift over time hits both alike.
+/// The order in which `arms` run for one task and repeat. Two arms are canonicalized by name first
+/// and then ordered by a coin that anyone can recompute, so CLI argument order never flips the coin
+/// and a drift over time hits both arms alike.
 pub fn pair_order<'a>(arms: &[&'a str], comparison: &str, task: &str, repeat: u32) -> Vec<&'a str> {
     let mut order = arms.to_vec();
+    order.sort_unstable();
     let coin = Sha256::digest(format!("{comparison}\n{task}\n{repeat}").as_bytes())[0] & 1;
     if coin == 1 {
         order.reverse();
@@ -1201,10 +1279,18 @@ struct BridgeRecord {
     oracle_exit: Option<i32>,
     oracle_log_sha256: Option<String>,
     workspace_head: Option<String>,
+    #[serde(default)]
+    arm_commit: Option<String>,
 }
 
 impl CommandExecutor {
-    fn failed(arm: &str, task: &LegacyTask, repeat: u32, status: RunStatus) -> RunObservation {
+    fn failed(
+        arm: &str,
+        task: &LegacyTask,
+        repeat: u32,
+        status: RunStatus,
+        arm_commit: Option<String>,
+    ) -> RunObservation {
         RunObservation {
             arm: arm.into(),
             task: task.task_id.clone(),
@@ -1218,6 +1304,7 @@ impl CommandExecutor {
             oracle_exit: None,
             oracle_log_sha256: None,
             workspace_head: None,
+            arm_commit,
         }
     }
 
@@ -1254,14 +1341,14 @@ impl CommandExecutor {
             "--max-seconds".into(),
             self.max_seconds.to_string(),
         ];
-        let expected_arm = match control {
+        let (expected_arm, expected_commit) = match control {
             Some(kind) => {
                 args.extend(["--control".into(), kind.name().into()]);
-                format!("control-{}", kind.name())
+                (format!("control-{}", kind.name()), None)
             }
             None => {
                 let Some(commit) = self.arm_commits.get(arm) else {
-                    return Self::failed(arm, task, repeat, RunStatus::AgentFailed);
+                    return Self::failed(arm, task, repeat, RunStatus::AgentFailed, None);
                 };
                 args.extend([
                     "--arm".into(),
@@ -1275,7 +1362,7 @@ impl CommandExecutor {
                     "--max-tokens".into(),
                     self.max_tokens.to_string(),
                 ]);
-                arm.to_string()
+                (arm.to_string(), Some(commit.clone()))
             }
         };
         let output = Command::new("python3")
@@ -1289,9 +1376,22 @@ impl CommandExecutor {
             .ok()
             .filter(|out| out.status.success())
             .and_then(|out| serde_json::from_slice::<BridgeRecord>(&out.stdout).ok())
-            .filter(|r| r.arm == expected_arm && r.task == task.task_id && r.repeat == repeat);
+            .filter(|r| {
+                r.arm == expected_arm
+                    && r.task == task.task_id
+                    && r.repeat == repeat
+                    && (expected_commit.is_none()
+                        || r.arm_commit.is_none()
+                        || r.arm_commit == expected_commit)
+            });
         let Some(record) = record else {
-            return Self::failed(&expected_arm, task, repeat, RunStatus::AgentFailed);
+            return Self::failed(
+                &expected_arm,
+                task,
+                repeat,
+                RunStatus::AgentFailed,
+                expected_commit,
+            );
         };
         let status = match record.status.as_str() {
             "ok" => RunStatus::Ok,
@@ -1322,6 +1422,7 @@ impl CommandExecutor {
             oracle_exit: record.oracle_exit,
             oracle_log_sha256: record.oracle_log_sha256,
             workspace_head: record.workspace_head,
+            arm_commit: record.arm_commit.or(expected_commit),
         }
     }
 }

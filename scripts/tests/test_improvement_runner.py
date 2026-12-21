@@ -871,6 +871,8 @@ class ClaudeWrapper(Base):
         os.makedirs(os.path.dirname(agent))
         pathlib.Path(agent).write_text(
             '#!/bin/sh\ngrep -rl secret "$HOME" --exclude=claude > found\ncat "$HOME/projects/CLAUDE.md" >> found\n'
+            'if (echo tampered > "$HOME/.local/bin/evil") 2>/dev/null; then echo writable >> found; fi\n'
+            'ls -A "$HOME/.claude/projects" > seen_prior_transcripts\n'
             'echo mine > "$HOME/.claude/projects/t.jsonl"\nsetsid sleep 60 &\necho closed > left\n'
             'echo \'{"modelUsage":{"m-1":{"inputTokens":1}}}\'\n')
         os.chmod(agent, 0o755)
@@ -878,7 +880,17 @@ class ClaudeWrapper(Base):
                              PATH=os.path.dirname(agent) + os.pathsep + os.environ["PATH"])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(pathlib.Path(self.tmp.name, "work", "found").read_text(), "rules")
-        self.assertEqual(pathlib.Path(self.tmp.name, "usage.transcripts", "t.jsonl").read_text(), "mine\n")
+        self.assertFalse(os.path.exists(os.path.join(home, ".local", "bin", "evil")))
+        self.assertEqual(pathlib.Path(self.tmp.name, "work", "seen_prior_transcripts").read_text(), "")
+        attempts = sorted(pathlib.Path(self.tmp.name, "usage.transcripts").glob("attempt-*"))
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual((attempts[0] / "t.jsonl").read_text(), "mine\n")
+        # A second invocation (retry) gets a fresh empty transcript directory and cannot see the first attempt.
+        p2 = self.run_wrapper("#!/bin/sh\nexit 9\n", HOME=home, CLAUDE_AGENT_ISOLATE="1",
+                              PATH=os.path.dirname(agent) + os.pathsep + os.environ["PATH"])
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertEqual(pathlib.Path(self.tmp.name, "work", "seen_prior_transcripts").read_text(), "")
+        self.assertEqual(len(list(pathlib.Path(self.tmp.name, "usage.transcripts").glob("attempt-*"))), 2)
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "work", "left")))
         # Processes are matched by this test's own folder, which they inherit as their working directory.
         work = os.path.join(self.tmp.name, "work")

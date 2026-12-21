@@ -216,6 +216,7 @@ fn obs(
         oracle_exit: None,
         oracle_log_sha256: None,
         workspace_head: None,
+        arm_commit: None,
     }
 }
 
@@ -1631,4 +1632,72 @@ fn a_contract_without_an_aa_check_cannot_run_one() {
     assert!(ArmLedger::new(contract.ceilings(ExperimentKind::Aa))
         .admit("A")
         .is_err());
+}
+
+#[test]
+fn pair_order_is_independent_of_cli_arm_order() {
+    for task in ["T001", "T002", "T003", "T004"] {
+        for repeat in 1..=3 {
+            assert_eq!(
+                pair_order(&["A", "B"], "cmp-1", task, repeat),
+                pair_order(&["B", "A"], "cmp-1", task, repeat),
+            );
+        }
+    }
+}
+
+#[test]
+fn validate_pair_resume_pins_arm_commits_and_prevents_task_interleaving() {
+    let f = files(30);
+    let contract = contract_from(&f).unwrap();
+    let mut ledger = ArmLedger::new(contract.ceilings(ExperimentKind::Candidate));
+    let mut run = obs("A", "T001", 1, true, Some(100), RunStatus::Ok);
+    run.arm_commit = Some("commit-a1".into());
+    assert!(ledger.record(run).is_none());
+
+    let commits = std::collections::BTreeMap::from([
+        ("A".into(), "commit-a1".into()),
+        ("B".into(), "commit-b1".into()),
+    ]);
+    let wrong_commits = std::collections::BTreeMap::from([
+        ("A".into(), "commit-a2".into()),
+        ("B".into(), "commit-b1".into()),
+    ]);
+
+    // Changing an arm's commit on resume is refused.
+    assert!(ledger
+        .validate_pair_resume(&["A", "B"], &wrong_commits, &contract.tasks)
+        .is_err());
+    // Interleaving T002 while T001 has an unfinished partner is refused.
+    assert!(ledger
+        .validate_pair_resume(&["A", "B"], &commits, &contract.tasks[1..])
+        .is_err());
+    // Resuming with T001 first (or the full task list) is accepted.
+    assert!(ledger
+        .validate_pair_resume(&["A", "B"], &commits, &contract.tasks)
+        .is_ok());
+    assert!(ledger
+        .validate_pair_resume(&["A", "B"], &commits, &contract.tasks[..1])
+        .is_ok());
+}
+
+#[test]
+fn repeats_must_be_a_strict_positive_integer() {
+    for bad in ["-3", "1.5", "0", "3 repeats"] {
+        let mut f = files(30);
+        f.prediction = f
+            .prediction
+            .replace("| repeats | 3 |", &format!("| repeats | {bad} |"));
+        f.manifest = format!(
+            "{}  criteria.md\n{}  prediction.md\n{}  regression.md\n{}  tasks.md\n",
+            sha(&f.criteria),
+            sha(&f.prediction),
+            sha(REGRESSION),
+            sha(&f.tasks)
+        );
+        assert!(
+            contract_from(&f).is_err(),
+            "expected repeats={bad:?} to be refused"
+        );
+    }
 }

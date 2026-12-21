@@ -1,26 +1,28 @@
 # Current status
 
-**Status revision:** 578
+**Status revision:** 579
 
-**Stage:** The #166 comparison runs as randomised pairs scored by share of passes
+**Stage:** PR #269 third review fixes: canonical comparison state and isolated read-only sandbox (#166)
 
-**Summary:** sea-forge experiment run-arm runs two arms as adjacent pairs in a recomputable random order, and paired_noninferiority scores each task by the share of its repeats that passed instead of a 2-of-3 vote (owner decision 2026-12-20). An A/A check is optional. The pruned agent setup now exists and cuts the tool definitions a run loads by 47%, measured without calling a model.
+**Summary:** Fixed all 6 findings from the independent codex review of PR #269 under two shared mechanisms: (1) comparison-level invariants validated from canonical ledger state (pin arm commits on resume, forbid task interleaving into an unfinished pair, canonicalize arm order before pair coin, parse repeats strictly as a positive integer); (2) read-only host toolchains/config and isolated per-attempt mutable Claude state and transcript directories in claude-agent.sh.
 
 **Verified:**
 
-- 74 improvement runner tests and 9 bridge tests pass; sea-forge-cli tests and clippy pass on the build worker
-- Through the real wrapper with a local stand-in endpoint, no model called: Claude Code starts in the closed view and loads 30328 characters of tool definitions before, 15359 after
-- Known-pass and known-fail controls right on T001, T031 and T069; a stopped runner leaves no agent and no workspace
+- 94 Python tests pass locally (85 in test_improvement_rules/runner + 9 in test_arm_run_once), including read-only host mount and per-attempt transcript isolation tests
+- Remote build worker 20261221-043953-d358aa: 132 sea-forge-settlement tests pass (incl. 44 experiment_task tests) and sea-forge-cli --tests compiles cleanly
+- Remote build worker 20261221-044104-8b06a2: cargo clippy -p sea-forge-settlement -p sea-forge-cli --tests --no-deps -- -D warnings exits 0
 
 **Limits:**
 
 - Contracts frozen before this change have no repeats field and are refused
 - No billed run has been made under the new design
 
-**Next:** Screen the 69 listed tasks on the baseline, then freeze contract 1c with the tasks that pass.
+**Next:** Wait for PR #269 CI green, merge #269, close #270, and implement #271 (visible tests in runner).
 
 **Evidence:**
 
-- crates/sea-forge-settlement/src/experiment_rules.rs
 - crates/sea-forge-settlement/src/experiment_task.rs
 - crates/sea-forge-settlement/tests/experiment_task.rs
+- crates/sea-forge-cli/src/commands/experiment.rs
+- scripts/improvement/claude-agent.sh
+- scripts/tests/test_improvement_runner.py
