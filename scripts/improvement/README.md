@@ -42,13 +42,17 @@ pilot refuses to compute ceilings if any run lacks usage.
 ## Run rules
 
 - One pinned model and agent command; `run-config.json` pins them, a change is refused.
-- Sequential. Each run gets its own repository with one commit: the files at the task's parent plus the
-  arm's agent configuration (`--config-paths`). It shares no history with the source, so the finished
-  commit cannot be found in it. `claude-agent.sh` runs the agent with only the system's programs, its
-  workspace, Claude Code's setup and the toolchains in view (bwrap), ends every process it leaves, and keeps its transcript
-  beside the usage file. The network stays open, so check the transcripts for a fetched solution.
-- The agent is asked to make the change: `PROMPT` in `paired_runner.py`, then the commit message without its
-  trailers. A bare commit message is not a request; agents often answered it with a question and stopped.
+- Sequential. Each run gets its own repository with one commit: the files at the task's parent, the
+  arm's agent configuration (`--config-paths`), and the task's finished test files (with any test files
+  deleted by the task commit removed). It shares no history with the source, so the finished
+  commit cannot be found in it. Just before grading, the task's test files are restored from the task
+  commit so editing or deleting them during the session does not help. `claude-agent.sh` runs the agent
+  with only the system's programs, its workspace, Claude Code's setup and the toolchains in view (bwrap),
+  ends every process it leaves, and keeps its transcript beside the usage file. The network stays open,
+  so check the transcripts for a fetched solution.
+- The agent is asked to make the task's tests pass: `PROMPT` in `paired_runner.py`, the list of test
+  files (noting they are restored before grading), and the commit message without its trailers. A bare
+  commit message is not a request; agents often answered it with a question and stopped.
 - Agent contract: reads the instruction from stdin or `$IMPROVEMENT_INSTRUCTION_FILE`, works in the
   current directory, and writes `{"tokens": N}` to `$IMPROVEMENT_USAGE_FILE`.
 - Ceilings: 150,000 tokens and 900 seconds per run (`--max-tokens`, `--max-seconds`), plus

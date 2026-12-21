@@ -254,22 +254,23 @@ def seal(wt):
 
 # What the agent is asked. A bare commit message is not a request: agents answered it with a question,
 # or said the work was done already, and stopped (143 of 219 runs of one experiment made no edit).
-PROMPT = """Make the change described below in this repository. The text is the commit message of the finished \
-change, but none of that work is here yet: you write it.
+PROMPT = """Make the change described below in this repository so that the task's tests pass. The commit \
+message describes the finished change, and the finished test files are already in the workspace; \
+none of the implementation work is here yet: you write it.
 
-- Read the code first, then write the implementation and the tests the message describes.
-- Use the names, files and exports the message gives. Tests you cannot see will check the result.
+- Read the code and the test files listed below, then implement the change to make them pass.
+- Do not rely on editing or deleting the test files: they are restored to their original contents before grading.
 - Run the tests you need. Finish the work in this one session: nobody can answer questions.
 - Leave the result as changed files. Do not commit.
-
-Commit message:
-
 """
 
 
-def prompt_for(message):
+def prompt_for(message, test_files=()):
     lines = [line for line in message.splitlines() if not re.match(r"(Co-Authored-By|Claude-Session):", line, re.I)]
-    return PROMPT + "\n".join(lines).strip() + "\n"
+    tests_block = ""
+    if test_files:
+        tests_block = "\nTest files (restored before grading):\n" + "".join(f"- {t}\n" for t in test_files)
+    return PROMPT + tests_block + "\nCommit message:\n\n" + "\n".join(lines).strip() + "\n"
 
 
 def apply_commit_files(repo, wt, commit, files):
@@ -277,10 +278,14 @@ def apply_commit_files(repo, wt, commit, files):
     for f in files:
         show = subprocess.run(["git", "-C", repo, "show", f"{commit}:{f}"], capture_output=True)
         target = os.path.join(wt, f)
+        if os.path.islink(target):
+            os.remove(target)
+        elif os.path.isdir(target):
+            shutil.rmtree(target)
         if show.returncode == 0:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             pathlib.Path(target).write_bytes(show.stdout)
-        elif os.path.exists(target):
+        elif os.path.lexists(target):
             os.remove(target)
 
 
@@ -460,8 +465,9 @@ def one_run(a, repo, scratch, task, arm, commit, repeat, instruction, record=Non
                 shutil.rmtree(target, ignore_errors=True)
             if git(repo, "cat-file", "-e", f"{commit}:{p}", check=False).returncode == 0:
                 extract(repo, commit, p, wt)
-        seal(wt)  # the arm's configuration is part of the starting point, not a change to explain
-        instruction = prompt_for(instruction)
+        apply_commit_files(repo, wt, task["commit"], tests)
+        seal(wt)  # the arm's configuration and finished test files are part of the starting point
+        instruction = prompt_for(instruction, tests)
         usage = os.path.join(scratch, f"usage-{arm}-{task['task_id']}-{repeat}.json")
         if os.path.lexists(usage):
             os.remove(usage)  # an earlier attempt's usage must never be read as this one's
