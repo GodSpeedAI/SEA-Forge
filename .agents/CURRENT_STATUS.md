@@ -1,24 +1,25 @@
 # Current status
 
-**Status revision:** 582
+**Status revision:** 583
 
-**Stage:** human_task_complete accepts optional preconditions / expected_digest (#268)
+**Stage:** PR #280 review fixes: cross-process CaseLock + FDE schema (#268)
 
-**Summary:** Request::HumanTaskComplete now accepts optional preconditions (same {records: [{ref, expected_digest}]} shape as approve/reject/case_commit/case_add_item) and optional expected_digest shorthand pinned to case:<case_id>. Evaluated under the per-case lock before recheck_human_completion and complete_human_task_with; returns structured rejected_as_stale with zero side effects when stale.
+**Summary:** Fixed both codex review findings on PR #280: (1) human_task_complete now holds the cross-process CaseLock continuously across precondition evaluation, episode-gate recheck, and complete_human_task_with on the same blocking thread; (2) added optional expected_digest and bounded preconditions (maxItems: 16) to HumanTaskCompleteRequest in contracts/fde/execution-episode-ref.v1.json and updated contracts/fde/DIGESTS.
 
 **Verified:**
 
-- Remote build worker 20261221-125610-8edca6: all 14 sfwp_case_mutations tests pass (incl. human_task_complete_refuses_stale_expected_digest_and_preconditions_without_side_effect) and cargo clippy -p sea-forge-server --tests --no-deps -- -D warnings exits 0
+- Remote build worker 20261221-130656-ae8f0b: all 14 sfwp_case_mutations tests pass with cross-process CaseLock
+- Remote build worker 20261221-131438-489eb3: all 34 fde_contracts tests pass and cargo clippy -p sea-forge-server --tests --no-deps -- -D warnings exits 0
 
 **Limits:**
 
 - Contracts frozen before this change have no repeats field and are refused
 - No billed run has been made under the new design
 
-**Next:** Merge #268 PR once CI and review are green, then wire Horizon to send preconditions/expected_digest on human_task_complete alongside Horizon #105/#108/#106.
+**Next:** Wait for PR #280 CI green, merge #280, then update Horizon to send preconditions on human_task_complete.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/lib.rs
 - crates/sea-forge-server/src/sfwp/case_mutations.rs
-- crates/sea-forge-server/tests/sfwp_case_mutations.rs
+- contracts/fde/execution-episode-ref.v1.json
+- contracts/fde/DIGESTS

@@ -476,46 +476,40 @@ pub(crate) async fn human_task_complete(
     let note = justification.to_string();
     let item_id_for_result = item_id.clone();
     let case_id_for_task = case_id.clone();
-    // The whole completion runs under this case's keyed lock, and the case is
-    // read again under it (WP-21b review round 2, item 2; #268): preconditions
-    // and the episode gate are both checked under the lock so no concurrent
-    // write can land between the digest check and the completion. Nothing is
-    // written on a refusal or staleness rejection.
+    let preconditions = preconditions.cloned();
+    // The whole completion runs under both the in-process keyed lock and the
+    // cross-process `CaseLock` on the same blocking thread (WP-21b review round 2,
+    // item 2; #268): preconditions, episode gate recheck, and completion execute
+    // inside one cross-process critical section so neither another request nor a
+    // concurrent CLI process can mutate the case between the digest check and the
+    // completion. Nothing is written on a refusal or staleness rejection.
     let case_lock = state.acquire_case_lock(&case_id).await;
-    if let Some(precondition) = preconditions.cloned() {
-        let check_root = root.clone();
-        let check_case_id = case_id.clone();
-        let evaluated = tokio::task::spawn_blocking(move || {
-            crate::evaluate_case_preconditions(&check_root, &check_case_id, &precondition)
-        })
-        .await
-        .map_err(|e| ForgeError::Internal(format!("precondition check task panic: {e}")));
-        match evaluated {
-            Ok(Ok(Some(rejected))) => {
-                drop(case_lock);
-                state.prune_case_lock(&case_id).await;
+    let outcome = run_case_mutation(state, &case_id, move |notify| {
+        if !sea_forge_core::path::valid_id_segment(&case_id_for_task, 128) {
+            return Err(ForgeError::Input(format!(
+                "unsafe case id: {case_id_for_task}"
+            )));
+        }
+        let _cross_process_lock = sea_forge_case_runner::case_ops::case_guard::CaseLock::acquire(
+            &root.join("cases").join(&case_id_for_task),
+        )
+        .map_err(sea_forge_case_runner::case_ops::field_guard::Refusal::into_error)?;
+        if let Some(precondition) = &preconditions {
+            if let Some(rejected) =
+                crate::evaluate_case_preconditions(&root, &case_id_for_task, precondition)?
+            {
                 return Ok(serde_json::to_value(rejected)?);
             }
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) | Err(error) => {
-                drop(case_lock);
-                state.prune_case_lock(&case_id).await;
-                return Err(error);
-            }
         }
-    }
-    if let Err(refusal) =
-        crate::sfwp::episode_gate::recheck_human_completion(&root, &case_id, &item_id)
-    {
-        drop(case_lock);
-        state.prune_case_lock(&case_id).await;
-        return Err(ForgeError::Plan {
-            class: "episode_gate_refused",
-            message: refusal.to_string(),
-        });
-    }
-    let exit_code = run_case_mutation(state, &case_id, move |notify| {
-        sea_forge_case_runner::case_ops::complete_human_task_with(
+        if let Err(refusal) =
+            crate::sfwp::episode_gate::recheck_human_completion(&root, &case_id_for_task, &item_id)
+        {
+            return Err(ForgeError::Plan {
+                class: "episode_gate_refused",
+                message: refusal.to_string(),
+            });
+        }
+        let exit_code = sea_forge_case_runner::case_ops::complete_human_task_with(
             &root,
             &policy_path,
             &actor,
@@ -523,18 +517,18 @@ pub(crate) async fn human_task_complete(
             &item_id,
             Some(note.as_str()),
             notify,
-        )
+        )?;
+        Ok(serde_json::to_value(HumanTaskCompleteResult {
+            ok: true,
+            case_id: case_id_for_task,
+            item_id: item_id_for_result,
+            exit_code,
+        })?)
     })
     .await;
     drop(case_lock);
     state.prune_case_lock(&case_id).await;
-    let exit_code = exit_code?;
-    Ok(serde_json::to_value(HumanTaskCompleteResult {
-        ok: true,
-        case_id,
-        item_id: item_id_for_result,
-        exit_code,
-    })?)
+    outcome
 }
 
 /// Render an [`AdvanceOutcome`] for the wire.
