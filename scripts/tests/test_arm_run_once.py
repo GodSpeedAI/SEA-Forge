@@ -82,7 +82,7 @@ class Bridge(unittest.TestCase):
         self.assertTrue(rec["run_id"].startswith("A-T9-r2-"))
         self.assertEqual(rec["task_commit"], self.commit)
         self.assertEqual(rec["arm_commit"], self.parent)
-        self.assertEqual(rec["workspace_head"], self.parent)
+        self.assertEqual(rec["workspace_source"], self.parent)
         self.assertNotEqual(rec["oracle_exit"], 0)
         self.assertEqual(hashlib.sha256(self.stored(rec)).hexdigest(), rec["oracle_log_sha256"])
         self.assertTrue(self.stored(rec).endswith(f"ORACLE_EXIT={rec['oracle_exit']}\n".encode()))
@@ -100,7 +100,7 @@ class Bridge(unittest.TestCase):
         rec = self.run_bridge("--control", "pass")
         self.assertEqual((rec["arm"], rec["control"], rec["pass"], rec["oracle_exit"], rec["status"]),
                          ("control-pass", "pass", True, 0, "ok"))
-        self.assertEqual(rec["workspace_head"], self.commit)
+        self.assertEqual(rec["workspace_source"], self.commit)
         self.assertEqual(hashlib.sha256(self.stored(rec)).hexdigest(), rec["oracle_log_sha256"])
 
     def test_known_fail_control_records_a_fail_at_the_parent_with_the_tests_applied(self):
@@ -108,7 +108,7 @@ class Bridge(unittest.TestCase):
         self.assertEqual((rec["arm"], rec["control"], rec["pass"], rec["status"]),
                          ("control-fail", "fail", False, "ok"))
         self.assertNotIn(rec["oracle_exit"], (0, None))
-        self.assertEqual(rec["workspace_head"], self.parent)
+        self.assertEqual(rec["workspace_source"], self.parent)
 
     def test_an_oracle_with_no_verdict_is_an_oracle_error_not_a_fail(self):
         rec = self.arm_run(oracle=os.path.join(self.tmp.name, "does-not-exist.sh"))

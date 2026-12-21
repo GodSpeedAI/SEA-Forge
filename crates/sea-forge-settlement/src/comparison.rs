@@ -419,6 +419,16 @@ pub fn evaluate_comparison(
     request: &ComparisonRequest,
 ) -> Result<ComparisonSettlement, ComparisonEvaluationError> {
     let computed = check_contract(admitted_criterion, request)?;
+    // A pass share is only comparable over the frozen number of repeats.
+    if let ComparisonInputs::Paired { pairs } = &request.inputs {
+        let frozen = request.declaration.repeats;
+        if let Some(pair) = pairs.iter().find(|pair| pair.repeats != frozen) {
+            return Err(ComparisonEvaluationError::RuleRefused(format!(
+                "task {} has {} repeats, the declaration froze {frozen}",
+                pair.task_id, pair.repeats
+            )));
+        }
+    }
 
     let input = request.inputs.as_rule_input(request.budget_exhausted);
     let evaluation: RuleEvaluation = request

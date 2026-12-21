@@ -5,6 +5,7 @@ import io
 import json
 import pathlib
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -318,11 +319,13 @@ class ScoreReport(Base):
         sha = "s"
         self.observe(sha, "a1"); self.observe(sha, "a2")
         class A: aa = "a1,a2"; repeats = 3; seed = 158
-        pr.gate_aa(A, pr.Store(self.evid), sha, {"margin": 0.05, "level": 0.9}, pr.Store(self.evid).observations())
+        pr.gate_aa(A, pr.Store(self.evid), sha, {"margin": 0.05, "level": 0.9}, pr.Store(self.evid).observations(),
+                   {f"T{i:03d}" for i in range(30)})
         self.observe(sha, "a3", fail_tasks=[f"T{i:03d}" for i in range(10)])
         A.aa = "a1,a3"
         with self.assertRaises(pr.Stop) as cm:
-            pr.gate_aa(A, pr.Store(self.evid), sha, {"margin": 0.05, "level": 0.9}, pr.Store(self.evid).observations())
+            pr.gate_aa(A, pr.Store(self.evid), sha, {"margin": 0.05, "level": 0.9}, pr.Store(self.evid).observations(),
+                   {f"T{i:03d}" for i in range(30)})
         self.assertEqual(cm.exception.basis, "aa_noise_too_large")
 
     def test_runner_never_writes_to_contracts_root(self):
@@ -756,6 +759,61 @@ class ArmCeilingAndUsage(GitTasks):
         self.assertNotIn('"deny"', text.split("---")[1])
 
 
+class MissingRuns(unittest.TestCase):
+    def test_an_interrupted_task_leaves_the_paired_rule_unresolved(self):
+        rule = {"margin": 0.05, "level": 0.90}
+        full = {f"T{i}": [True] * 3 for i in range(30)}
+        cut = {**full, "T29": [True]}  # its only finished repeat passed
+        whole = pr.paired_outcome([pr.arm_share(full, 3)] * 2, set(full), rule, 1)
+        self.assertEqual(whole["outcome"], rules.SUPPORTED)
+        r = pr.paired_outcome([pr.arm_share({**full, "T30": [True] * 3}, 3), pr.arm_share({**cut, "T30": [True] * 3}, 3)],
+                              {*full, "T30"}, rule, 1)
+        self.assertEqual((r["outcome"], r["basis"], r["pending"]), (rules.UNRESOLVED, "runs_missing", ["T29"]))
+
+
+class Workspaces(Base):
+    def test_the_finished_commit_cannot_be_reached_and_the_prompt_asks_for_the_work(self):
+        repo = os.path.join(self.tmp.name, "src")
+        os.makedirs(repo)
+        sh = lambda *c: subprocess.run(["git", "-C", repo, "-c", "user.name=a", "-c", "user.email=a@b", *c],
+                                       check=True, capture_output=True, text=True).stdout.strip()
+        sh("init", "-q")
+        put(repo, "a.txt", "start")
+        put(repo, ".gitattributes", "helper.txt export-ignore\n")
+        put(repo, "helper.txt", "needed")
+        sh("add", "."); sh("commit", "-q", "-m", "start")
+        parent = sh("rev-parse", "HEAD")
+        put(repo, "a.txt", "finished")
+        sh("commit", "-q", "-am", "feat: finish")
+        done = sh("rev-parse", "HEAD")
+        with pr.Workspace(repo, self.tmp.name, parent, "w") as wt:
+            self.assertNotEqual(subprocess.run(["git", "-C", wt, "cat-file", "-e", done], capture_output=True).returncode, 0)
+            self.assertEqual(pr.git(wt, "rev-list", "--all", "--count").stdout.strip(), "1")
+            self.assertEqual(pr.git(wt, "status", "--porcelain").stdout, "")
+            self.assertEqual(pathlib.Path(wt, "a.txt").read_text(), "start")
+            self.assertTrue(os.path.exists(os.path.join(wt, "helper.txt")))
+            first = pr.git(wt, "rev-parse", "HEAD").stdout
+        with pr.Workspace(repo, self.tmp.name, parent, "w") as wt:
+            self.assertEqual(pr.git(wt, "rev-parse", "HEAD").stdout, first)
+        self.assertFalse([d for d in os.listdir(self.tmp.name) if d.startswith("w-")])
+        self.assertEqual(sh("status", "--porcelain"), "")
+        self.assertEqual(sh("rev-parse", "HEAD"), done)
+        mine = os.path.join(self.tmp.name, "mine")
+        os.makedirs(mine)
+        with pr.Workspace(repo, self.tmp.name, parent, mine) as wt:  # a label that is a path
+            self.assertEqual(os.path.dirname(wt), self.tmp.name)
+        self.assertTrue(os.path.isdir(mine))
+        text = pr.prompt_for("feat: finish\n\nCo-Authored-By: x <y>\n")
+        self.assertTrue(text.startswith("Make the change described below") and text.endswith("feat: finish\n"), text)
+
+
+def cwd_of(proc):
+    try:
+        return os.readlink(proc / "cwd")
+    except OSError:
+        return None
+
+
 class ClaudeWrapper(Base):
     WRAPPER = os.path.join(os.path.dirname(__file__), "..", "improvement", "claude-agent.sh")
 
@@ -769,8 +827,10 @@ class ClaudeWrapper(Base):
         put(self.tmp.name, "instr.txt", "fix the bug --with-dashes")
         e = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ["PATH"], "IMPROVEMENT_USAGE_FILE": self.usage,
              "IMPROVEMENT_INSTRUCTION_FILE": ifile, "IMPROVEMENT_MODEL": "m-1",
-             "ARGS_OUT": os.path.join(self.tmp.name, "args.txt"), **env}
-        return subprocess.run(["bash", self.WRAPPER], cwd=self.tmp.name, env=e, capture_output=True, text=True)
+             "ARGS_OUT": os.path.join(self.tmp.name, "args.txt"), "CLAUDE_AGENT_ISOLATE": "0", **env}
+        work = os.path.join(self.tmp.name, "work")  # apart from the fake home, as a real workspace is
+        os.makedirs(work, exist_ok=True)
+        return subprocess.run(["bash", self.WRAPPER], cwd=work, env=e, capture_output=True, text=True)
 
     # Top-level usage excludes sub-agent calls (here cache creation 300); modelUsage includes them.
     FAKE = ('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_OUT"\n'
@@ -798,6 +858,43 @@ class ClaudeWrapper(Base):
         put(self.tmp.name, "usage.json", '{"tokens": 1}')
         self.run_wrapper("#!/bin/sh\necho garbage; exit 1\n")
         self.assertFalse(os.path.exists(self.usage))
+
+    @unittest.skipUnless(shutil.which("bwrap") and subprocess.run(
+        ["bwrap", "--dev-bind", "/", "/", "true"], capture_output=True).returncode == 0, "needs bwrap")
+    def test_the_agent_cannot_see_other_checkouts_or_earlier_sessions(self):
+        home = os.path.join(self.tmp.name, "home")
+        for p in ("projects/cognate/solution.ts", ".claude/projects/old/session.jsonl", ".claude/history.jsonl",
+                  ".config/gh/hosts.yml", ".codex/sessions/s.jsonl", "projects/CLAUDE.md"):
+            os.makedirs(os.path.dirname(os.path.join(home, p)), exist_ok=True)
+            put(home, p, "rules" if p.endswith("CLAUDE.md") else "secret")
+        agent = os.path.join(home, ".local", "bin", "claude")  # the wrapper's own fake is in /tmp, which is hidden
+        os.makedirs(os.path.dirname(agent))
+        pathlib.Path(agent).write_text(
+            '#!/bin/sh\ngrep -rl secret "$HOME" --exclude=claude > found\ncat "$HOME/projects/CLAUDE.md" >> found\n'
+            'if (echo tampered > "$HOME/.local/bin/evil") 2>/dev/null; then echo writable >> found; fi\n'
+            'ls -A "$HOME/.claude/projects" > seen_prior_transcripts\n'
+            'echo mine > "$HOME/.claude/projects/t.jsonl"\nsetsid sleep 60 &\necho closed > left\n'
+            'echo \'{"modelUsage":{"m-1":{"inputTokens":1}}}\'\n')
+        os.chmod(agent, 0o755)
+        p = self.run_wrapper("#!/bin/sh\nexit 9\n", HOME=home, CLAUDE_AGENT_ISOLATE="1",
+                             PATH=os.path.dirname(agent) + os.pathsep + os.environ["PATH"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(pathlib.Path(self.tmp.name, "work", "found").read_text(), "rules")
+        self.assertFalse(os.path.exists(os.path.join(home, ".local", "bin", "evil")))
+        self.assertEqual(pathlib.Path(self.tmp.name, "work", "seen_prior_transcripts").read_text(), "")
+        attempts = sorted(pathlib.Path(self.tmp.name, "usage.transcripts").glob("attempt-*"))
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual((attempts[0] / "t.jsonl").read_text(), "mine\n")
+        # A second invocation (retry) gets a fresh empty transcript directory and cannot see the first attempt.
+        p2 = self.run_wrapper("#!/bin/sh\nexit 9\n", HOME=home, CLAUDE_AGENT_ISOLATE="1",
+                              PATH=os.path.dirname(agent) + os.pathsep + os.environ["PATH"])
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertEqual(pathlib.Path(self.tmp.name, "work", "seen_prior_transcripts").read_text(), "")
+        self.assertEqual(len(list(pathlib.Path(self.tmp.name, "usage.transcripts").glob("attempt-*"))), 2)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "work", "left")))
+        # Processes are matched by this test's own folder, which they inherit as their working directory.
+        work = os.path.join(self.tmp.name, "work")
+        self.assertEqual([p for p in pathlib.Path("/proc").glob("[0-9]*") if cwd_of(p) == work], [])
 
     def test_default_permission_mode_is_auto_not_bypass(self):
         self.run_wrapper(self.FAKE)

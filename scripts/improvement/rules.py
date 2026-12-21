@@ -24,7 +24,7 @@ def paired_noninferiority(baseline, candidate, margin, level, seed, resamples=RE
                           min_tasks=MIN_TASKS):
     """Candidate pass rate minus baseline pass rate, paired bootstrap over tasks.
 
-    `baseline` and `candidate` map task id to a per-task pass boolean. One-sided bounds at `level`:
+    `baseline` and `candidate` map task id to the share of its repeats that passed (0 to 1). One-sided bounds at `level`:
     supported when the lower bound >= -margin, contradicted when the upper bound < -margin.
     """
     tasks = sorted(set(baseline) & set(candidate))
@@ -33,7 +33,7 @@ def paired_noninferiority(baseline, candidate, margin, level, seed, resamples=RE
            "resamples": resamples, "tasks": n}
     if n < min_tasks:
         return {**out, "outcome": UNRESOLVED, "basis": f"too_few_tasks(min={min_tasks})"}
-    diffs = [int(bool(candidate[t])) - int(bool(baseline[t])) for t in tasks]
+    diffs = [float(candidate[t]) - float(baseline[t]) for t in tasks]
     rng = random.Random(seed)
     means = sorted(sum(rng.choices(diffs, k=n)) / n for _ in range(resamples))
     lower = means[min(resamples - 1, max(0, math.floor((1 - level) * resamples)))]

@@ -21,7 +21,7 @@
 //! The decision itself is never made here: [`decide`] feeds the arm results to the frozen six-rule
 //! evaluator in [`crate::comparison`] and commits its settlement.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -101,7 +101,7 @@ pub struct LegacyTask {
 pub enum ExperimentKind {
     /// Baseline against baseline: the noise check that gates the candidate.
     Aa,
-    /// The toolprune candidate against the first baseline arm.
+    /// The candidate against the baseline, both arms run side by side.
     Candidate,
 }
 
@@ -162,7 +162,8 @@ pub struct ArmPlan {
     pub per_run_tokens: u64,
     pub per_run_seconds: u64,
     pub cap_behaviour: CapBehaviour,
-    pub ceiling_aa: u64,
+    /// Absent when the contract plans no A/A check.
+    pub ceiling_aa: Option<u64>,
     pub ceiling_candidate: u64,
 }
 
@@ -406,19 +407,17 @@ impl LegacyContract {
             .filter(|sha| sha.len() >= 7)
             .ok_or_else(|| refuse("prediction candidate field names no baseline commit"))?
             .to_string();
-        let aa_gate = field("aa_gate")?;
-        let repeats = aa_gate
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .find(|pair| pair[1].trim_matches(|c: char| !c.is_alphabetic()) == "repeats")
-            .and_then(|pair| {
-                pair[0]
-                    .trim_matches(|c: char| !c.is_ascii_digit())
-                    .parse::<u32>()
-                    .ok()
-            })
-            .ok_or_else(|| refuse("aa_gate does not state repeats"))?;
+        let repeats_raw = field("repeats")?;
+        let repeats = repeats_raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|repeats| *repeats > 0)
+            .ok_or_else(|| {
+                refuse(format!(
+                    "repeats must be a positive integer, got {repeats_raw:?}"
+                ))
+            })?;
         let plan = ArmPlan {
             model: field("pinned_model")?,
             agent_command: field("agent_command")?,
@@ -429,7 +428,10 @@ impl LegacyContract {
             per_run_tokens,
             per_run_seconds,
             cap_behaviour,
-            ceiling_aa: first_number("ceiling_aa", &field("ceiling_aa")?)?,
+            ceiling_aa: fields
+                .get("ceiling_aa")
+                .map(|cell| first_number("ceiling_aa", cell))
+                .transpose()?,
             ceiling_candidate: first_number("ceiling_candidate", &field("ceiling_candidate")?)?,
         };
         if plan.model.trim().is_empty() || plan.agent_command.trim().is_empty() {
@@ -453,25 +455,23 @@ impl LegacyContract {
         format!("contract:{}", self.manifest_sha256)
     }
 
-    /// The ceilings for one comparison. The A/A experiment ceiling covers both baseline arms, so each
-    /// arm gets half of it (the legacy run used `--arm-max-tokens 12650000 --experiment-max-tokens
-    /// 25300000`). The candidate comparison runs one new arm under its own ceiling.
+    /// The ceilings for one comparison. Both arms share the experiment ceiling. In an A/A each arm also
+    /// gets at most half; a candidate may honestly spend more than its baseline, so there the shared
+    /// ceiling is the only one. A contract that plans no A/A allows it no tokens.
     pub fn ceilings(&self, kind: ExperimentKind) -> Ceilings {
-        match kind {
-            ExperimentKind::Aa => Ceilings {
-                per_run_tokens: self.plan.per_run_tokens,
-                per_run_seconds: self.plan.per_run_seconds,
-                arm_tokens: self.plan.ceiling_aa / 2,
-                experiment_tokens: self.plan.ceiling_aa,
-                cap_behaviour: self.plan.cap_behaviour,
-            },
-            ExperimentKind::Candidate => Ceilings {
-                per_run_tokens: self.plan.per_run_tokens,
-                per_run_seconds: self.plan.per_run_seconds,
-                arm_tokens: self.plan.ceiling_candidate,
-                experiment_tokens: self.plan.ceiling_candidate,
-                cap_behaviour: self.plan.cap_behaviour,
-            },
+        let (arm_tokens, experiment_tokens) = match kind {
+            ExperimentKind::Aa => {
+                let ceiling = self.plan.ceiling_aa.unwrap_or(0);
+                (ceiling / 2, ceiling)
+            }
+            ExperimentKind::Candidate => (self.plan.ceiling_candidate, self.plan.ceiling_candidate),
+        };
+        Ceilings {
+            per_run_tokens: self.plan.per_run_tokens,
+            per_run_seconds: self.plan.per_run_seconds,
+            arm_tokens,
+            experiment_tokens,
+            cap_behaviour: self.plan.cap_behaviour,
         }
     }
 
@@ -484,10 +484,12 @@ impl LegacyContract {
         &self,
         kind: ExperimentKind,
     ) -> Result<ExperimentDeclaration, ExperimentTaskError> {
+        if kind == ExperimentKind::Aa && self.plan.ceiling_aa.is_none() {
+            return Err(refuse("the contract plans no A/A check (no ceiling_aa)"));
+        }
         let revision = self.contract_digest();
         let ceilings = self.ceilings(kind);
         let runs = u32::try_from(self.tasks.len()).unwrap_or(u32::MAX) * self.plan.repeats;
-        let arms = if kind == ExperimentKind::Aa { 2 } else { 1 };
         let declaration = ExperimentDeclaration {
             version: EXPERIMENT_DECLARATION_VERSION.into(),
             comparison: record("comparison", &self.comparison_identity(kind), &revision),
@@ -503,8 +505,10 @@ impl LegacyContract {
             },
             scoring_command: self.plan.test_command.clone(),
             repeats: self.plan.repeats,
-            allocation: "sequential; a fresh worktree at the task's parent per task and repeat; \
-                         a task passes in an arm when the oracle passes in at least 2 of 3 repeats"
+            allocation: "adjacent pairs: for each task and repeat both arms run one after the other, \
+                         in an order drawn from sha256(comparison, task, repeat); a fresh worktree \
+                         at the task's parent per run; a task scores the share of its repeats in \
+                         which the oracle passed"
                 .into(),
             eligibility: match ceilings.cap_behaviour {
                 CapBehaviour::Stop => format!(
@@ -525,7 +529,7 @@ impl LegacyContract {
                 resamples: LEGACY_RESAMPLES,
                 min_tasks: u32::try_from(MIN_TASKS).unwrap_or(30),
             },
-            observable_property: "per-task oracle pass (at least 2 of 3 repeats) of the task's own test files".into(),
+            observable_property: "per-task share of repeats in which the oracle passed the task's own test files".into(),
             comparison_conditions: {
                 let mut conditions = vec![
                 format!("model={}", self.plan.model),
@@ -547,7 +551,7 @@ impl LegacyContract {
                 }
                 conditions
             },
-            budget: runs * arms,
+            budget: runs.saturating_mul(2),
             independent_unit: "task (repeats and retries stay within their task)".into(),
         };
         declaration
@@ -636,6 +640,8 @@ pub struct RunObservation {
     pub oracle_log_sha256: Option<String>,
     #[serde(default)]
     pub workspace_head: Option<String>,
+    #[serde(default)]
+    pub arm_commit: Option<String>,
 }
 
 /// Why the experiment stopped.
@@ -746,6 +752,73 @@ impl ArmLedger {
             .iter()
             .filter(|o| o.arm == arm && o.task == task && o.repeat == repeat)
             .count()
+    }
+
+    /// Check comparison-level invariants before resuming a paired run:
+    /// 1. Every recorded observation belongs to one of the two named arms.
+    /// 2. Every recorded arm commit matches the commit supplied for that arm.
+    /// 3. If any `(task, repeat)` pair already has one partner finished, that task must be
+    ///    the first unfinished task in `tasks` so other tasks cannot interleave into an open pair.
+    pub fn validate_pair_resume(
+        &self,
+        arms: &[&str],
+        arm_commits: &BTreeMap<String, String>,
+        tasks: &[LegacyTask],
+    ) -> Result<(), String> {
+        for run in &self.observations {
+            if !arms.contains(&run.arm.as_str()) {
+                return Err(format!(
+                    "this comparison already holds runs of arm {}: nothing was run",
+                    run.arm
+                ));
+            }
+            if let Some(recorded) = run.arm_commit.as_deref() {
+                if let Some(supplied) = arm_commits.get(&run.arm).map(String::as_str) {
+                    if recorded != supplied {
+                        return Err(format!(
+                            "arm {} was recorded at commit {recorded}, not {supplied}: nothing was run",
+                            run.arm
+                        ));
+                    }
+                }
+            }
+        }
+        // Check for any unfinished pair across the whole comparison ledger.
+        let mut seen_slots: BTreeSet<(&str, u32)> = BTreeSet::new();
+        for run in &self.observations {
+            if !run.status.is_infrastructure_failure() {
+                seen_slots.insert((run.task.as_str(), run.repeat));
+            }
+        }
+        let mut unfinished_tasks: Vec<(&str, u32)> = Vec::new();
+        for (task, repeat) in seen_slots {
+            let done = arms
+                .iter()
+                .filter(|arm| self.has_run(arm, task, repeat))
+                .count();
+            if done > 0 && done < arms.len() {
+                unfinished_tasks.push((task, repeat));
+            }
+        }
+        if let Some((open_task, open_repeat)) = unfinished_tasks.first().copied() {
+            let first_unfinished = tasks.iter().find(|t| {
+                let max_rep = self
+                    .observations
+                    .iter()
+                    .filter(|o| o.task == t.task_id)
+                    .map(|o| o.repeat)
+                    .max()
+                    .unwrap_or(1)
+                    .max(open_repeat);
+                (1..=max_rep).any(|r| arms.iter().any(|a| !self.has_run(a, &t.task_id, r)))
+            });
+            if first_unfinished.map(|t| t.task_id.as_str()) != Some(open_task) {
+                return Err(format!(
+                    "pair ({open_task}, repeat {open_repeat}) is unfinished: finish it before running other tasks"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Tokens charged for one observation. An infrastructure failure with no usage record is charged
@@ -1048,7 +1121,7 @@ pub struct ArmRunSummary {
     pub executed: usize,
     pub skipped: usize,
     pub stop: Option<ArmStop>,
-    /// Every task and repeat of the arm has an observation.
+    /// Every task and repeat of every arm has an observation.
     pub complete: bool,
 }
 
@@ -1064,15 +1137,28 @@ pub fn check_controls(executor: &mut dyn RunExecutor, task: &LegacyTask) -> Opti
     None
 }
 
-/// Run one arm: for each frozen task and repeat not already observed, admit against the ceilings,
-/// execute, and commit the observation. Stops (a ceiling, unknown usage, a run that did not complete)
+/// The order in which `arms` run for one task and repeat. Two arms are canonicalized by name first
+/// and then ordered by a coin that anyone can recompute, so CLI argument order never flips the coin
+/// and a drift over time hits both arms alike.
+pub fn pair_order<'a>(arms: &[&'a str], comparison: &str, task: &str, repeat: u32) -> Vec<&'a str> {
+    let mut order = arms.to_vec();
+    order.sort_unstable();
+    let coin = Sha256::digest(format!("{comparison}\n{task}\n{repeat}").as_bytes())[0] & 1;
+    if coin == 1 {
+        order.reverse();
+    }
+    order
+}
+
+/// Run the arms: for each frozen task, repeat and arm (see [`pair_order`]) not already observed, admit
+/// against the ceilings, execute, and commit the observation. Stops (a ceiling, unknown usage, a run that did not complete)
 /// are committed and end the call; `max_runs` bounds this call only (a pilot).
 #[allow(clippy::too_many_arguments)]
 pub fn run_arm(
     root: &Path,
     actor: &str,
     comparison: &str,
-    arm: &str,
+    arms: &[&str],
     tasks: &[LegacyTask],
     repeats: u32,
     max_runs: Option<usize>,
@@ -1082,7 +1168,11 @@ pub fn run_arm(
     let (mut executed, mut skipped) = (0usize, 0usize);
     let mut controls_checked = false;
     for task in tasks {
-        for repeat in 1..=repeats {
+        for (repeat, arm) in (1..=repeats).flat_map(|repeat| {
+            pair_order(arms, comparison, &task.task_id, repeat)
+                .into_iter()
+                .map(move |arm| (repeat, arm))
+        }) {
             if ledger.has_run(arm, &task.task_id, repeat) {
                 skipped += 1;
                 continue;
@@ -1189,10 +1279,18 @@ struct BridgeRecord {
     oracle_exit: Option<i32>,
     oracle_log_sha256: Option<String>,
     workspace_head: Option<String>,
+    #[serde(default)]
+    arm_commit: Option<String>,
 }
 
 impl CommandExecutor {
-    fn failed(arm: &str, task: &LegacyTask, repeat: u32, status: RunStatus) -> RunObservation {
+    fn failed(
+        arm: &str,
+        task: &LegacyTask,
+        repeat: u32,
+        status: RunStatus,
+        arm_commit: Option<String>,
+    ) -> RunObservation {
         RunObservation {
             arm: arm.into(),
             task: task.task_id.clone(),
@@ -1206,6 +1304,7 @@ impl CommandExecutor {
             oracle_exit: None,
             oracle_log_sha256: None,
             workspace_head: None,
+            arm_commit,
         }
     }
 
@@ -1242,14 +1341,14 @@ impl CommandExecutor {
             "--max-seconds".into(),
             self.max_seconds.to_string(),
         ];
-        let expected_arm = match control {
+        let (expected_arm, expected_commit) = match control {
             Some(kind) => {
                 args.extend(["--control".into(), kind.name().into()]);
-                format!("control-{}", kind.name())
+                (format!("control-{}", kind.name()), None)
             }
             None => {
                 let Some(commit) = self.arm_commits.get(arm) else {
-                    return Self::failed(arm, task, repeat, RunStatus::AgentFailed);
+                    return Self::failed(arm, task, repeat, RunStatus::AgentFailed, None);
                 };
                 args.extend([
                     "--arm".into(),
@@ -1263,7 +1362,7 @@ impl CommandExecutor {
                     "--max-tokens".into(),
                     self.max_tokens.to_string(),
                 ]);
-                arm.to_string()
+                (arm.to_string(), Some(commit.clone()))
             }
         };
         let output = Command::new("python3")
@@ -1277,9 +1376,22 @@ impl CommandExecutor {
             .ok()
             .filter(|out| out.status.success())
             .and_then(|out| serde_json::from_slice::<BridgeRecord>(&out.stdout).ok())
-            .filter(|r| r.arm == expected_arm && r.task == task.task_id && r.repeat == repeat);
+            .filter(|r| {
+                r.arm == expected_arm
+                    && r.task == task.task_id
+                    && r.repeat == repeat
+                    && (expected_commit.is_none()
+                        || r.arm_commit.is_none()
+                        || r.arm_commit == expected_commit)
+            });
         let Some(record) = record else {
-            return Self::failed(&expected_arm, task, repeat, RunStatus::AgentFailed);
+            return Self::failed(
+                &expected_arm,
+                task,
+                repeat,
+                RunStatus::AgentFailed,
+                expected_commit,
+            );
         };
         let status = match record.status.as_str() {
             "ok" => RunStatus::Ok,
@@ -1310,6 +1422,7 @@ impl CommandExecutor {
             oracle_exit: record.oracle_exit,
             oracle_log_sha256: record.oracle_log_sha256,
             workspace_head: record.workspace_head,
+            arm_commit: record.arm_commit.or(expected_commit),
         }
     }
 }
@@ -1623,13 +1736,11 @@ pub fn verify_evidence(
 
 // ---- decision ---------------------------------------------------------------------------------
 
-/// Per-task paired results from two arms' observations: a task passes in an arm when at least
-/// `min_pass` of its `repeats` runs passed. A task an arm did not fully run is `None` (unresolved),
+/// Per-task paired results from two arms' observations: how many of its `repeats` runs passed. A task an arm did not fully run is `None` (unresolved),
 /// never a pass or a fail.
 pub fn paired_inputs(
     tasks: &[LegacyTask],
     repeats: u32,
-    min_pass: u32,
     observations: &[RunObservation],
     arm_a: &str,
     arm_b: &str,
@@ -1637,7 +1748,6 @@ pub fn paired_inputs(
     paired_inputs_under(
         tasks,
         repeats,
-        min_pass,
         observations,
         arm_a,
         arm_b,
@@ -1656,14 +1766,13 @@ pub fn paired_inputs(
 pub fn paired_inputs_under(
     tasks: &[LegacyTask],
     repeats: u32,
-    min_pass: u32,
     observations: &[RunObservation],
     arm_a: &str,
     arm_b: &str,
     ceilings: &Ceilings,
 ) -> ComparisonInputs {
     let failed_run = ceilings.cap_behaviour == CapBehaviour::FailedRun;
-    let verdict = |arm: &str, task: &str| -> Option<bool> {
+    let passes = |arm: &str, task: &str| -> Option<u32> {
         let runs: Vec<_> = observations
             .iter()
             .filter(|o| {
@@ -1678,8 +1787,7 @@ pub fn paired_inputs_under(
             // does not rest on every caller storing `passed` through `run_passed`.
             runs.iter()
                 .filter(|o| o.passed && !(failed_run && cap_hit(o, ceilings.per_run_tokens)))
-                .count()
-                >= min_pass as usize
+                .count() as u32
         })
     };
     ComparisonInputs::Paired {
@@ -1687,8 +1795,9 @@ pub fn paired_inputs_under(
             .iter()
             .map(|task| PairedResult {
                 task_id: task.task_id.clone(),
-                baseline_passed: verdict(arm_a, &task.task_id),
-                candidate_passed: verdict(arm_b, &task.task_id),
+                repeats,
+                baseline_passes: passes(arm_a, &task.task_id),
+                candidate_passes: passes(arm_b, &task.task_id),
             })
             .collect(),
     }
@@ -1714,11 +1823,9 @@ pub fn decide(
         ))),
         None => return Err(to_forge(refuse("the experiment declaration is not frozen"))),
     }
-    let min_pass = declaration.repeats / 2 + 1;
     let inputs = paired_inputs_under(
         &contract.tasks,
         declaration.repeats,
-        min_pass,
         ledger.observations(),
         arm_a,
         arm_b,
@@ -1727,7 +1834,7 @@ pub fn decide(
     let exclusions = match (&inputs, ledger.stop()) {
         (ComparisonInputs::Paired { pairs }, Some(stop)) => pairs
             .iter()
-            .filter(|p| p.baseline_passed.is_none() || p.candidate_passed.is_none())
+            .filter(|p| p.baseline_passes.is_none() || p.candidate_passes.is_none())
             .map(|p| ComparisonExclusion {
                 opportunity: p.task_id.clone(),
                 unit: declaration.independent_unit.clone(),

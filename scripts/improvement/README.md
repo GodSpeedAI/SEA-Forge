@@ -42,8 +42,13 @@ pilot refuses to compute ceilings if any run lacks usage.
 ## Run rules
 
 - One pinned model and agent command; `run-config.json` pins them, a change is refused.
-- Sequential, fresh git worktree per task and repeat at the task's parent with the arm's agent
-  configuration (`--config-paths`) copied in from the arm commit.
+- Sequential. Each run gets its own repository with one commit: the files at the task's parent plus the
+  arm's agent configuration (`--config-paths`). It shares no history with the source, so the finished
+  commit cannot be found in it. `claude-agent.sh` runs the agent with only the system's programs, its
+  workspace, Claude Code's setup and the toolchains in view (bwrap), ends every process it leaves, and keeps its transcript
+  beside the usage file. The network stays open, so check the transcripts for a fetched solution.
+- The agent is asked to make the change: `PROMPT` in `paired_runner.py`, then the commit message without its
+  trailers. A bare commit message is not a request; agents often answered it with a question and stopped.
 - Agent contract: reads the instruction from stdin or `$IMPROVEMENT_INSTRUCTION_FILE`, works in the
   current directory, and writes `{"tokens": N}` to `$IMPROVEMENT_USAGE_FILE`.
 - Ceilings: 150,000 tokens and 900 seconds per run (`--max-tokens`, `--max-seconds`), plus
@@ -63,6 +68,14 @@ Evidence goes to `<repo>/.agents/evidence/improvement/<contract-id>/`: `observat
 
 Tests: `python3 -m unittest scripts/tests/test_improvement_rules.py scripts/tests/test_improvement_runner.py`
 (from `scripts/`: `python3 -m unittest tests/test_improvement_rules.py tests/test_improvement_runner.py`).
+
+## Converged path: the paired design (#166)
+
+`sea-forge experiment run-arm --arm A --arm B` runs both arms as adjacent pairs: for each task and repeat
+one run per arm, in an order drawn from sha256(comparison, task, repeat), so a drift over time hits both
+alike. A task's score in an arm is the share of its repeats that passed, not a 2-of-3 vote. Both arms share
+the contract's `ceiling_candidate`. Both arms and their commits must be named. A run cut off inside a pair
+starts with the missing partner when it resumes. `prediction.md` states `repeats`; `ceiling_aa` is only needed for an A/A.
 
 ## Converged path: attribution, controls and stops (#166)
 
