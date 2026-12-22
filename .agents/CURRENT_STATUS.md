@@ -1,24 +1,26 @@
 # Current status
 
-**Status revision:** 586
+**Status revision:** 587
 
-**Stage:** PR #280: the direct case verbs load the policy under the case lock, and an unsafe case id never reaches it (#268)
+**Stage:** PR #280: approve, reject, case.commit, case.add_item and human_task.complete check preconditions on one guarded path (#268, #282)
 
-**Summary:** An independent review of revision 585 found two defects, both fixed. complete_human_task and propose_item loaded the policy before waiting for the case lock, so a policy replaced meanwhile did not decide. A case.add_item dry run with an unsafe case id could create a lock file outside the case store. Both now go through lock_case, which checks the id and takes the lock.
+**Summary:** Review findings on 32863271 addressed. The four case write verbs go through guarded_case_write: case id valid and existing, case lock, one policy load, stale check, admission and authorization, write. A matching policy_bundle_digest pin now succeeds for approve, reject and case.commit; a pinned commit runs every episode under the one loaded policy. A case that does not exist is refused before any lock file is created.
 
 **Verified:**
 
-- Remote build worker 20261222-074739-999c8e: sea-forge-case-runner 110 passed; sea-forge-server --lib and 4 case/sfwp/fde test targets 398 passed; 0 failed; cargo fmt --check clean
-- Remote build worker 20261222-074329-130753: both new tests fail on the previous order
+- Remote build worker: the new tests failed on the old order (4 failures) before the fix
+- Remote build worker: sea-forge-server test targets in groups, sfwp_case_mutations 23 passed, conformance_m16 and conformance_sfwp 49 passed
+- Remote build worker: fde_contracts 35 passed
+- Remote build worker: sea-forge-case-runner and sea-forge-cli 236 passed, 0 failed, 20 ignored; clippy on server, case-runner, cli and realitytrace 0 errors, 0 warnings in them; cargo fmt check clean
 
 **Limits:**
 
-- The full workspace suite and clippy -D warnings are left to CI
-- approve/reject still check preconditions before the case lock (#282)
+- file_effect_observation and one security_acceptance_v1 test fail on the build worker; CI ubuntu passed both at 32863271 and the diff does not touch their modules
+- macOS and Windows not run for this revision
+- The full server crate does not fit the worker disk in one job
 
-**Next:** Answer the two open review threads on PR #280, wait for CI and review, then merge.
+**Next:** Push, then get CI and review on the new head.
 
 **Evidence:**
 
-- crates/sea-forge-case-runner/tests/review2_field_guard.rs
-- crates/sea-forge-server/tests/conformance_case_authoring.rs
+- jobs 20261222-114437-ee0dbf (red), 20261222-123545-f194f3, 20261222-124039-5ac879, 20261222-124547-b5dd00, 20261222-125042-d57f6c, 20261222-125540-2a6fb0, 20261222-125837-f3cd63, 20261222-130832-ab0776, 20261222-131531-4e1f66, 20261222-132549-d43809, 20261222-133733-afc580

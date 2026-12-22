@@ -47,10 +47,19 @@ fn boot_config(root: &Path, identity: IdentityBindings) -> ServerConfig {
 }
 
 async fn boot(identity: IdentityBindings) -> (tempfile::TempDir, PathBuf) {
+    let (root, socket, _server) = boot_stoppable(identity).await;
+    (root, socket)
+}
+
+/// As [`boot`], with the server's task for a test that boots many and stops
+/// each one before the next.
+async fn boot_stoppable(
+    identity: IdentityBindings,
+) -> (tempfile::TempDir, PathBuf, tokio::task::JoinHandle<()>) {
     let root = tempfile::tempdir().unwrap();
     let config = boot_config(root.path(), identity);
     let socket = config.socket_path.clone();
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         let _ = run(config).await;
     });
     for _ in 0..500 {
@@ -60,7 +69,12 @@ async fn boot(identity: IdentityBindings) -> (tempfile::TempDir, PathBuf) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(socket.exists(), "server socket never appeared");
-    (root, socket)
+    (root, socket, server)
+}
+
+async fn stop(server: tokio::task::JoinHandle<()>) {
+    server.abort();
+    let _ = server.await;
 }
 
 fn local_operator() -> IdentityBindings {
@@ -2007,7 +2021,7 @@ fn assert_refusal(row: &dyn std::fmt::Debug, want: &Expected, response: &Value) 
 }
 
 async fn run_completion(row: Row) {
-    let (root, socket) = boot(local_operator()).await;
+    let (root, socket, server) = boot_stoppable(local_operator()).await;
     let setup_policy = full_policy(root.path());
     let mut client = Client::connect(&socket).await;
     let case_id = if row.suspended {
@@ -2091,10 +2105,10 @@ async fn run_completion(row: Row) {
 
     let want = expected(row);
     assert_refusal(&row, &want, &response);
-    let completed = !row.suspended
-        && kinds_of(&case_events(root.path(), &case_id))
-            .contains(&"human_task_completed".to_owned());
+    let completed =
+        kinds_of(&case_events(root.path(), &case_id)).contains(&"human_task_completed".to_owned());
     assert_eq!(completed, want == Expected::Written, "{row:?}: {response}");
+    stop(server).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2150,7 +2164,7 @@ async fn model_case_add_item_is_stale_then_authorized_then_written() {
                 shorthand: Shorthand::Absent,
                 rewrite,
             };
-            let (root, socket) = boot(local_operator()).await;
+            let (root, socket, server) = boot_stoppable(local_operator()).await;
             let setup_policy = full_policy(root.path());
             let mut client = Client::connect(&socket).await;
             let case_id = submit_plan(
@@ -2212,6 +2226,257 @@ async fn model_case_add_item_is_stale_then_authorized_then_written() {
                 want == Expected::Written,
                 "{row:?}: {response}"
             );
+            stop(server).await;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The same model for approve and reject (#282): the one policy is
+// authority/active-policy.json, and the request may wait for the case lock
+// while the case or that file changes.
+// ---------------------------------------------------------------------------
+
+const RESOLVE_RULE: &str = "  - name: allow-resolve\n    verdict: allow\n    actor_role: operator\n    operation_kind: approval_resolution\n";
+const ACTIVE_POLICY: &str = "authority/active-policy.json";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    /// After the request arrives, before it holds the case lock.
+    BeforeLock,
+    /// After the request loaded its policy.
+    AfterLoad,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DecideRow {
+    approve: bool,
+    pin: Pin,
+    case_changed: bool,
+    rewrite: Rewrite,
+    at: At,
+}
+
+fn resolve_texts(rewrite: Rewrite) -> (String, String) {
+    let allow = format!("{ESCALATE_RULES}{RESOLVE_RULE}");
+    let deny = ESCALATE_RULES.to_string();
+    match rewrite {
+        Rewrite::None | Rewrite::Missing => (allow.clone(), format!("{allow}{REOPEN_RULE}")),
+        Rewrite::Revoked => (allow, deny),
+        Rewrite::Granted => (deny, allow),
+    }
+}
+
+fn expected_decision(row: DecideRow) -> Expected {
+    if row.rewrite == Rewrite::Missing {
+        return Expected::Unloadable;
+    }
+    let replaced = row.at == At::BeforeLock && row.rewrite != Rewrite::None;
+    let mut changed = Vec::new();
+    if row.case_changed {
+        changed.push("case");
+    }
+    if (row.pin == Pin::Loaded && replaced) || (row.pin == Pin::Rewritten && !replaced) {
+        changed.push("policy_bundle");
+    }
+    let allowed = match row.rewrite {
+        Rewrite::Revoked => !replaced,
+        Rewrite::Granted => replaced,
+        _ => true,
+    };
+    if !changed.is_empty() {
+        Expected::Stale(changed)
+    } else if allowed {
+        Expected::Written
+    } else {
+        Expected::Unauthorized
+    }
+}
+
+async fn run_decision(row: DecideRow) {
+    let root = tempfile::tempdir().unwrap();
+    let mut cell = authenticated::Cell::start(boot_config(root.path(), two_actors())).await;
+    let resolver =
+        authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+    let executor =
+        authenticated::principal("operator_b", sea_forge_core::types::ActorRole::Operator);
+    let escalate = write_policy(root.path(), "escalate.yaml", ESCALATE_RULES);
+    fs::write(
+        root.path().join("plan-decide.json"),
+        serde_json::to_vec(&manual_sandbox_plan(root.path())).unwrap(),
+    )
+    .unwrap();
+    let submitted = cell
+        .call_for(
+            &resolver,
+            json!({
+                "verb": "submit", "plan": "plan-decide.json", "policy": escalate,
+                "entity": "operator_a", "process": "test", "timeout": 60,
+                "request_id": format!("req-model-submit-{}", line_nonce()),
+                "actor": actor_block("operator_a"),
+            }),
+        )
+        .await;
+    let case_id = submitted["case_id"].as_str().expect("case_id").to_owned();
+    let executed = cell
+        .call_for(
+            &executor,
+            json!({
+                "verb": "item_execute", "case_id": case_id, "item_id": "task",
+                "policy": escalate, "timeout": 60,
+                "request_id": format!("req-model-exec-{}", line_nonce()),
+                "actor": actor_block("operator_b"),
+            }),
+        )
+        .await;
+    assert_eq!(
+        executed["episodes"][0]["settlement_status"], "escalated",
+        "{executed}"
+    );
+    let listed = cell
+        .call_for(
+            &executor,
+            json!({"verb": "approval_list", "case_id": case_id}),
+        )
+        .await;
+    let approval_id = listed["approvals"][0]["approval_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{row:?}: no pending approval: {listed}"))
+        .to_owned();
+
+    let (loaded, rewritten) = resolve_texts(row.rewrite);
+    let loaded_digest = digest_of_policy(root.path(), &loaded);
+    let rewritten_digest = digest_of_policy(root.path(), &rewritten);
+    write_policy(root.path(), ACTIVE_POLICY, &loaded);
+    let request = |preconditions: Value| {
+        json!({
+            "verb": "approval_decide", "case_id": case_id, "approval_id": approval_id,
+            "decision": if row.approve { "approve" } else { "reject" }, "note": "model",
+            "request_id": format!("req-model-decide-{}", line_nonce()),
+            "preconditions": preconditions, "actor": actor_block("operator_a"),
+        })
+    };
+    let record =
+        |digest: &str| json!({"ref": format!("case:{case_id}"), "expected_digest": digest});
+    let probe = cell
+        .call_for(&resolver, request(json!({"records": [record(GARBAGE)]})))
+        .await;
+    let current = probe["changed_records"][0]["current_digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{row:?}: no case digest: {probe}"))
+        .to_string();
+    let mut preconditions = json!({"records": [record(&current)]});
+    match row.pin {
+        Pin::Absent => {}
+        Pin::Loaded => preconditions["policy_bundle_digest"] = json!(loaded_digest),
+        Pin::Rewritten => preconditions["policy_bundle_digest"] = json!(rewritten_digest),
+    }
+    let wire = request(preconditions);
+
+    if row.rewrite == Rewrite::Missing {
+        fs::remove_file(root.path().join(ACTIVE_POLICY)).unwrap();
+    }
+    let changes = row.case_changed || matches!(row.rewrite, Rewrite::Revoked | Rewrite::Granted);
+    let response = if changes {
+        let pause = match row.at {
+            At::BeforeLock => sea_forge_server::pause_after_admission(root.path()),
+            At::AfterLoad => sea_forge_server::pause_after_decide_policy_load(root.path()),
+        };
+        let mut connection = cell.connect_for(&resolver, &wire).await;
+        let call = tokio::spawn(async move { connection.call(wire).await });
+        tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+            .await
+            .unwrap_or_else(|_| panic!("{row:?}: the request never reached its pause"));
+        if row.case_changed {
+            sea_forge_ledger::LedgerStream::open(root.path(), format!("case-{case_id}"), "seed")
+                .unwrap()
+                .commit_typed("seed", vec![], &json!({}), vec![])
+                .unwrap();
+        } else {
+            write_policy(root.path(), ACTIVE_POLICY, &rewritten);
+        }
+        pause.resume.notify_one();
+        call.await.unwrap()
+    } else {
+        cell.call_for(&resolver, wire).await
+    };
+
+    let want = expected_decision(row);
+    assert_refusal(&row, &want, &response);
+    let status = if row.approve { "approved" } else { "rejected" };
+    let resolved = read_jsonl(&root.path().join("approvals.jsonl"))
+        .iter()
+        .any(|entry| entry["approval_id"] == approval_id.as_str() && entry["status"] == status);
+    assert_eq!(resolved, want == Expected::Written, "{row:?}: {response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_approve_and_reject_are_stale_then_authorized_then_written() {
+    for approve in [true, false] {
+        for pin in [Pin::Absent, Pin::Loaded, Pin::Rewritten] {
+            for (case_changed, rewrite, at) in [
+                (false, Rewrite::None, At::BeforeLock),
+                (true, Rewrite::None, At::BeforeLock),
+                (false, Rewrite::Revoked, At::BeforeLock),
+                (false, Rewrite::Revoked, At::AfterLoad),
+                (false, Rewrite::Granted, At::BeforeLock),
+                (false, Rewrite::Granted, At::AfterLoad),
+                (false, Rewrite::Missing, At::BeforeLock),
+            ] {
+                run_decision(DecideRow {
+                    approve,
+                    pin,
+                    case_changed,
+                    rewrite,
+                    at,
+                })
+                .await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_write_verb_on_a_case_that_does_not_exist_creates_no_lock_file() {
+    let (root, socket) = boot(local_operator()).await;
+    let policy = full_policy(root.path());
+    fs::create_dir_all(root.path().join("authority")).unwrap();
+    write_policy(root.path(), ACTIVE_POLICY, RESOLVE_RULE);
+    let mut client = Client::connect(&socket).await;
+    let item = json!({
+        "plan_item_id": "extra", "name": "discretionary", "operations": [],
+        "entry_criteria": [], "exit_criteria": [],
+        "settlement_criteria": {"require_approval": true},
+        "item_kind": "human_task", "markers": {"required": false},
+        "max_instances": 1, "depends_on": []
+    });
+    for request in [
+        json!({"verb": "human_task_complete", "item_id": "judge", "justification": "none",
+               "policy": policy}),
+        json!({"verb": "case_add_item", "item": item, "policy": policy}),
+        json!({"verb": "case_add_item", "item": item, "policy": policy, "dry_run": true}),
+        json!({"verb": "approval_decide", "approval_id": "apr-none", "decision": "approve"}),
+        json!({"verb": "approval_decide", "approval_id": "apr-none", "decision": "reject"}),
+    ] {
+        let mut request = request;
+        request["case_id"] = json!("case-nope");
+        request["request_id"] = json!(format!("req-nocase-{}", line_nonce()));
+        request["actor"] = actor_block("operator_local");
+        let response = client.call(request.clone()).await;
+        assert!(
+            response["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("read case state")),
+            "{request}: {response}"
+        );
+        let locks: Vec<_> = fs::read_dir(root.path().join(".case-locks"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with("case-nope"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(locks, Vec::<String>::new(), "{request}: {response}");
     }
 }

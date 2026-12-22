@@ -491,12 +491,19 @@ pub fn commit_staged_plan(
     Ok(0)
 }
 
-/// Take the cross-process lock of a case, after its id is known to name one: the
-/// lock file's place comes from the id, so an unchecked id could create a file
-/// outside the case store. Nests on one thread.
+/// Take the cross-process lock of a case, after its id is known to name one that
+/// exists: the lock file's place comes from the id, so an unchecked id could
+/// create a file outside the case store, and a case that does not exist gets no
+/// file. A published (versioned) case cannot be written: this answers its
+/// integrity refusal before any precondition is looked at, for a dry run as for
+/// the real call. Nests on one thread.
 pub fn lock_case(root: &Path, case_id: &str) -> Result<case_guard::CaseLock, ForgeError> {
     if !sea_forge_core::path::valid_id_segment(case_id, 128) {
         return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
+    }
+    // A case is its plan; without one, refuse as reading it would.
+    if !case_snapshot_dir(root, case_id)?.join("plan.json").exists() {
+        read_case_plan(root, case_id)?;
     }
     case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
         .map_err(field_guard::Refusal::into_error)
@@ -716,6 +723,25 @@ pub fn resolve_approval(
     note: Option<&str>,
     approved: bool,
 ) -> Result<ApprovalRequest, ForgeError> {
+    // Loaded under the lock, as for the other direct verbs.
+    let _case_lock = lock_case(root, case_id)?;
+    let policy = sea_forge_authority::AuthorityPolicyBundle::load(policy);
+    resolve_approval_with(root, policy, case_id, approval_id, actor, note, approved)
+}
+
+/// [`resolve_approval`] authorized by the policy the caller already loaded, so a
+/// check made against that value holds for the resolution. A policy that failed
+/// to load is reported where authorization needs it.
+pub fn resolve_approval_with(
+    root: &Path,
+    policy: Result<sea_forge_authority::AuthorityPolicyBundle, ForgeError>,
+    case_id: &str,
+    approval_id: &str,
+    actor: &str,
+    note: Option<&str>,
+    approved: bool,
+) -> Result<ApprovalRequest, ForgeError> {
+    let _case_lock = lock_case(root, case_id)?;
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
     stream.verify()?;
     let entries = stream.read_entries()?;
@@ -836,7 +862,7 @@ pub fn resolve_approval(
         ));
     }
     authorize_resolution(
-        &stream, root, policy, actor, case_id, &latest, &decision, &criteria, approved,
+        &stream, root, &policy?, actor, case_id, &latest, &decision, &criteria, approved,
     )?;
     // Check TTL expiry before resolving.
     let now = sea_forge_core::timefmt::now();
@@ -890,7 +916,7 @@ pub fn resolve_approval(
 fn authorize_resolution(
     stream: &LedgerStream,
     root: &Path,
-    policy: &Path,
+    bundle: &sea_forge_authority::AuthorityPolicyBundle,
     actor_id: &str,
     case_id: &str,
     approval: &ApprovalRequest,
@@ -898,7 +924,6 @@ fn authorize_resolution(
     criteria: &SettlementCriteriaRecord,
     approved: bool,
 ) -> Result<(), ForgeError> {
-    let bundle = sea_forge_authority::AuthorityPolicyBundle::load(policy)?;
     let required_roles = original
         .required_next_steps
         .iter()

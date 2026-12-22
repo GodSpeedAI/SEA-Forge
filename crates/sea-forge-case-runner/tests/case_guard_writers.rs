@@ -107,7 +107,7 @@ const RAW_ALLOWED: [(&str, &str); 12] = [
         "writes the legacy-migration marker at the store root, not in a case",
     ),
     (
-        "execute_with_permission_broker",
+        "execute_under",
         "the transcript artifact under <root>/runs/<run>",
     ),
     (

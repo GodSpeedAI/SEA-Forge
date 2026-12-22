@@ -365,6 +365,7 @@ pub(crate) async fn submit(
                     )?;
                     let config = state.config();
                     let policy = payload.policy.clone();
+                    let pinned = payload.pinned_policy.clone();
                     let entity = payload.entity.clone();
                     let process = payload.process.clone();
                     // F-08: the verified role rides with the episode, so the
@@ -399,6 +400,7 @@ pub(crate) async fn submit(
                                             role_for_task.clone(),
                                             permission_broker,
                                             cancel,
+                                            pinned.as_deref(),
                                         )
                                         .await
                                     }
@@ -419,6 +421,7 @@ pub(crate) async fn submit(
                                     root,
                                     timeout,
                                     role_for_task,
+                                    pinned.as_deref(),
                                 )
                             })
                             .await
@@ -594,6 +597,7 @@ async fn execute_agent(
     actor_role: ActorRole,
     permission_broker: delegation::AcpApprovalBroker,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    pinned: Option<&AuthorityPolicyBundle>,
 ) -> Result<SettlementEvent, ForgeError> {
     let Operation::AgentTask {
         endpoint_ref,
@@ -617,7 +621,8 @@ async fn execute_agent(
         &config.agent,
     )
     .map_err(ForgeError::Input)?;
-    let outcome = delegation::execute_with_permission_broker(
+    let outcome = delegation::execute_under(
+        pinned,
         config,
         delegation::DelegationRequest {
             endpoint_id: endpoint_ref,
@@ -738,6 +743,7 @@ pub(crate) fn execute_sandbox(
     root: PathBuf,
     timeout: u64,
     actor_role: ActorRole,
+    pinned: Option<&AuthorityPolicyBundle>,
 ) -> Result<SettlementEvent, ForgeError> {
     let operation = item
         .operations
@@ -764,8 +770,13 @@ pub(crate) fn execute_sandbox(
     let mut trace = JsonlTraceRecorder::create(&run_dir.join("trace.jsonl"), run_id, entity)?;
     let mut evidence = JsonlEvidenceWriter::create(&run_dir.join("evidence.jsonl"), run_id)?;
 
-    let policy = agent_probe::resolve_policy_path(&config.root, policy_path)?;
-    let bundle = AuthorityPolicyBundle::load(&policy)?;
+    let bundle = match pinned {
+        Some(bundle) => bundle.clone(),
+        None => AuthorityPolicyBundle::load(&agent_probe::resolve_policy_path(
+            &config.root,
+            policy_path,
+        )?)?,
+    };
     let engine = PolicyAuthorityEngine::new(bundle.clone())?;
     let actor = Actor {
         actor_id: entity.into(),
@@ -1279,6 +1290,7 @@ rules:
             root.into(),
             30,
             ActorRole::Operator,
+            None,
         )
         .unwrap();
         assert_eq!(result.status, SettlementStatus::Accepted);

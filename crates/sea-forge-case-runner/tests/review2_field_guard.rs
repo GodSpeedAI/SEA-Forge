@@ -533,3 +533,37 @@ fn a_policy_replaced_while_waiting_for_the_lock_decides() {
         );
     }
 }
+
+/// Case 6: a case that does not exist gets no lock file.
+#[test]
+fn locking_a_case_that_does_not_exist_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let path = policy(&root, &["human_task_completion", "discretionary_task_add"]);
+    for error in [
+        case_ops::complete_human_task(&root, &path, "operator_local", "case-nope", "task-a", None)
+            .unwrap_err(),
+        case_ops::propose_item_with(
+            &root,
+            &path,
+            "operator_local",
+            "case-nope",
+            item("task-c", ItemKind::HumanTask, &[]),
+            &mut |_| {},
+        )
+        .unwrap_err(),
+        case_ops::resolve_approval(
+            &root,
+            &path,
+            "case-nope",
+            "apr",
+            "operator_local",
+            None,
+            true,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("read case state"), "{error}");
+    }
+    assert!(!root.join(".case-locks").exists());
+}

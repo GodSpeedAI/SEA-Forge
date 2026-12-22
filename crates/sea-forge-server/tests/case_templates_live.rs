@@ -534,3 +534,57 @@ async fn commit_without_the_operator_identity_is_refused_with_no_case() {
         .unwrap_or(0);
     assert_eq!(cases_before, cases_after, "refusal must create no case");
 }
+
+/// The policy `case.commit` is pinned to is the policy it commits under: a
+/// matching pin succeeds, another one is stale, and replacing the file after
+/// the check changes nothing about this commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_runs_under_the_one_policy_its_pin_was_compared_with() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Matching,
+        Other,
+        ReplacedAfterCheck,
+    }
+    let mut outcomes = Vec::new();
+    for case in [Case::Matching, Case::Other, Case::ReplacedAfterCheck] {
+        let (root, socket) = boot().await;
+        let mut client = Client::connect(&socket).await;
+        let active = root.path().join("authority/active-policy.json");
+        let mut bundle = sea_forge_authority::AuthorityPolicyBundle::load(&active).unwrap();
+        bundle.refresh_policy_bundle_hash().unwrap();
+        let digest = if case == Case::Other {
+            format!("sha256:{}", "2".repeat(64))
+        } else {
+            bundle.policy_bundle_hash.unwrap()
+        };
+        let commit = json!({
+            "verb": "case_commit", "actor": actor_block(),
+            "template_ref": SENTRY_CHAIN_REF, "params": sentry_chain_params(),
+            "policy": "authority/active-policy.json",
+            "entity": OPERATOR_ACTOR, "process": "case_templates_live",
+            "request_id": format!("req-commit-pin-{case:?}"),
+            "preconditions": {"policy_bundle_digest": digest},
+        });
+        let response = if case == Case::ReplacedAfterCheck {
+            let pause = sea_forge_server::pause_after_commit_policy_load(root.path());
+            let call = tokio::spawn(async move { client.call(commit).await });
+            tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+                .await
+                .expect("the commit reached its pause");
+            std::fs::write(&active, "version: \"0.1\"\nrules: []\n").unwrap();
+            pause.resume.notify_one();
+            call.await.unwrap()
+        } else {
+            client.call(commit).await
+        };
+        if case == Case::Other {
+            assert_eq!(response["outcome"], "rejected_as_stale", "{response}");
+            assert_eq!(response["changed_records"][0]["ref"], "policy_bundle");
+            continue;
+        }
+        assert!(response["case_id"].is_string(), "{case:?}: {response}");
+        outcomes.push((response["state"].clone(), response["exit_code"].clone()));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}

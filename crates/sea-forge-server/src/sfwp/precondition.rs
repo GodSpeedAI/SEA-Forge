@@ -1,6 +1,10 @@
 //! SFWP precondition / expected-digest checks (Task 3).
 //!
-//! Protected verbs (`approve`, `reject`) may carry a [`Precondition`] that
+//! A published (versioned) case cannot be written: a write verb answers its
+//! integrity refusal before any precondition, for a dry run as for the real call.
+//!
+//! Protected verbs (`approve`, `reject`, `case.commit`, `case.add_item`,
+//! `human_task.complete`) may carry a [`Precondition`] that
 //! pins the caller's expected digest of the record(s) they are acting on. If
 //! the record's *current* digest (sha256 of its canonical JSON serialization)
 //! no longer matches, the decision is stale: the server returns a structured

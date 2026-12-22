@@ -622,9 +622,15 @@ async fn add_item_with_an_unsafe_case_id_writes_nothing() {
     let (root, socket) = boot().await;
     let mut client = Client::connect(&socket).await;
     let outside = tempfile::tempdir().unwrap();
+    // From `<root>/cases`, two levels up is the directory both temp dirs are in.
+    assert_eq!(outside.path().parent(), root.path().parent());
+    let traversal = format!(
+        "../../{}/example",
+        outside.path().file_name().unwrap().to_string_lossy()
+    );
     for case_id in [
         outside.path().join("example").display().to_string(),
-        "../../example".to_string(),
+        traversal,
     ] {
         let refused = client
             .call(add_item_request(
@@ -635,8 +641,12 @@ async fn add_item_with_an_unsafe_case_id_writes_nothing() {
             ))
             .await;
         assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(
+            std::fs::read_dir(outside.path()).unwrap().count(),
+            0,
+            "{case_id}"
+        );
     }
-    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]
