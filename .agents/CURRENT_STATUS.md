@@ -1,22 +1,23 @@
 # Current status
 
-**Status revision:** 590
+**Status revision:** 591
 
-**Stage:** PR #280: nested holds of a ledger stream keep its append lock until the last one drops
+**Stage:** PR #280: decisions on two cases at once no longer wait for each other forever
 
-**Summary:** Holds of one stream on a thread share the lock file, so dropping the first no longer releases the lock under the second. Independent review of c7795d3d..bf7e1896 found all six earlier findings closed. The CLI policy overwrite is filed as #283.
+**Summary:** Keeping a stream's append lock now also takes the root's one turn (ledger-hold.lock), always first. Two guarded decisions that each kept their own ledger and read the other's could block forever (CodeRabbit on 7a9e833b).
 
 **Verified:**
 
-- Remote build worker (started 2026-12-22T19:07:16Z): sea-forge-ledger lib, sfwp_case_mutations and conformance_approvals, 85 passed, 0 failed; ledger clippy with -D warnings clean
+- Remote build worker 20261222-193545-a8b4eb: sea-forge-ledger all targets, sfwp_case_mutations, conformance_approvals, case_templates_live, conformance_case_episode: 148 passed, 0 failed; ledger clippy 0 warnings
+- 20261222-194210-4978dc: the two-holder test passes, and times out with one turn per stream instead of per root
 
 **Limits:**
 
-- Someone who can write the cell root can still redirect authority/ or stream.lock with links; that person already controls the policy and the ledger
+- Guarded decisions of one cell run one after another
 - macOS and Windows not run; CI not run for this revision
 
-**Next:** CI and review on the pushed head, then merge (#268, #282).
+**Next:** CI on the pushed head, then merge (#268, #282).
 
 **Evidence:**
 
-- job started 2026-12-22T19:07:16Z
+- jobs 20261222-193545-a8b4eb, 20261222-194210-4978dc
