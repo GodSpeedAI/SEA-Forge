@@ -615,6 +615,30 @@ async fn add_item_dry_run_commits_nothing() {
     assert!(refused.get("error").is_some(), "{refused}");
 }
 
+/// The lock file's place comes from the case id, so an id that names no case
+/// must be refused before the lock is taken.
+#[tokio::test]
+async fn add_item_with_an_unsafe_case_id_writes_nothing() {
+    let (root, socket) = boot().await;
+    let mut client = Client::connect(&socket).await;
+    let outside = tempfile::tempdir().unwrap();
+    for case_id in [
+        outside.path().join("example").display().to_string(),
+        "../../example".to_string(),
+    ] {
+        let refused = client
+            .call(add_item_request(
+                root.path(),
+                &case_id,
+                extra_item("a"),
+                json!({"dry_run": true}),
+            ))
+            .await;
+        assert!(refused.get("error").is_some(), "{refused}");
+    }
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn add_item_with_stale_plan_digest_is_refused() {
     let (root, socket) = boot().await;

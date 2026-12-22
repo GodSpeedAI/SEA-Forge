@@ -287,9 +287,7 @@ async fn add_item_locked(
     // (the guard inside the commit nests under it on this thread), so the plan
     // that was checked is the plan that is written.
     run_case_mutation(state, case_id, move |notify| {
-        let _case_lock =
-            case_ops::case_guard::CaseLock::acquire(&root.join("cases").join(&case_id_owned))
-                .map_err(case_ops::field_guard::Refusal::into_error)?;
+        let _case_lock = case_ops::lock_case(&root, &case_id_owned)?;
         // Loaded once: the pin is compared with, and the write is authorized
         // by, this one value.
         let loaded = AuthorityPolicyBundle::load(&policy_path);
@@ -504,15 +502,8 @@ pub(crate) async fn human_task_complete(
     crate::admission_pause(&state.root).await;
     let case_lock = state.acquire_case_lock(&case_id).await;
     let outcome = run_case_mutation(state, &case_id, move |notify| {
-        if !sea_forge_core::path::valid_id_segment(&case_id_for_task, 128) {
-            return Err(ForgeError::Input(format!(
-                "unsafe case id: {case_id_for_task}"
-            )));
-        }
-        let _cross_process_lock = sea_forge_case_runner::case_ops::case_guard::CaseLock::acquire(
-            &root.join("cases").join(&case_id_for_task),
-        )
-        .map_err(sea_forge_case_runner::case_ops::field_guard::Refusal::into_error)?;
+        let _cross_process_lock =
+            sea_forge_case_runner::case_ops::lock_case(&root, &case_id_for_task)?;
         let loaded = AuthorityPolicyBundle::load(&policy_path);
         // Test hook (#268 review). Unregistered cells never wait.
         crate::fire_pause_sync(&crate::HUMAN_TASK_PAUSES, &root);

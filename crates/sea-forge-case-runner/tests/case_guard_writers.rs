@@ -230,6 +230,7 @@ fn every_cli_verb_takes_the_case_lock() {
         checked += 1;
         assert!(
             body.contains("CaseLock::acquire(")
+                || body.contains("lock_case(")
                 || body.contains("case_guard::check(")
                 || body.contains("commit("),
             "case_ops::{name} mutates a case with no lock or commit"

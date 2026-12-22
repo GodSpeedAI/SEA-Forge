@@ -1,26 +1,24 @@
 # Current status
 
-**Status revision:** 585
+**Status revision:** 586
 
-**Stage:** PR #280: preconditions evaluated once inside the case lock against the one loaded policy (#268)
+**Stage:** PR #280: the direct case verbs load the policy under the case lock, and an unsafe case id never reaches it (#268)
 
-**Summary:** human_task_complete has no earlier precondition check or admission: inside one CaseLock it loads the policy once, answers stale, then admits and authorizes with that value, then writes. case_add_item uses one loaded policy for the pin and authorization. expected_digest is outside the 16-record cap. Table-driven model tests cover request, case state and a policy file rewritten between load and check.
+**Summary:** An independent review of revision 585 found two defects, both fixed. complete_human_task and propose_item loaded the policy before waiting for the case lock, so a policy replaced meanwhile did not decide. A case.add_item dry run with an unsafe case id could create a lock file outside the case store. Both now go through lock_case, which checks the id and takes the lock.
 
 **Verified:**
 
-- Remote build worker 20261222-065052-c47864: sea-forge-server --lib and 8 case/sfwp/fde test targets, 436 passed, 0 failed
-- Remote build worker 20261222-065813-f4a3c9: sea-forge-case-runner tests, 109 passed, 0 failed
-- Remote build worker 20261222-070920-3fb874: fde_contracts 35 passed, clippy on the four touched crates exits 0 with no warnings in them, cargo fmt --check clean
+- Remote build worker 20261222-074739-999c8e: sea-forge-case-runner 110 passed; sea-forge-server --lib and 4 case/sfwp/fde test targets 398 passed; 0 failed; cargo fmt --check clean
+- Remote build worker 20261222-074329-130753: both new tests fail on the previous order
 
 **Limits:**
 
-- Committed locally, not pushed; CI and review have not seen it
-- The full workspace test suite and clippy -D warnings were not run on the ARM worker
-- No mutation run was made against the new model tests
+- The full workspace suite and clippy -D warnings are left to CI
+- approve/reject still check preconditions before the case lock (#282)
 
-**Next:** Push to PR #280, answer the two open review threads, and wait for CI and review.
+**Next:** Answer the two open review threads on PR #280, wait for CI and review, then merge.
 
 **Evidence:**
 
-- crates/sea-forge-server/tests/sfwp_case_mutations.rs
-- crates/sea-forge-realitytrace/tests/fde_contracts.rs
+- crates/sea-forge-case-runner/tests/review2_field_guard.rs
+- crates/sea-forge-server/tests/conformance_case_authoring.rs

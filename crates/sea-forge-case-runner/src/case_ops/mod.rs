@@ -491,6 +491,17 @@ pub fn commit_staged_plan(
     Ok(0)
 }
 
+/// Take the cross-process lock of a case, after its id is known to name one: the
+/// lock file's place comes from the id, so an unchecked id could create a file
+/// outside the case store. Nests on one thread.
+pub fn lock_case(root: &Path, case_id: &str) -> Result<case_guard::CaseLock, ForgeError> {
+    if !sea_forge_core::path::valid_id_segment(case_id, 128) {
+        return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
+    }
+    case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
+        .map_err(field_guard::Refusal::into_error)
+}
+
 /// [`propose_item`], notifying the host sink of the appended `PlanMutated`
 /// event. The event is only appended after the ledger commit and the
 /// `plan.json` view materialize, so a refused proposal notifies nothing.
@@ -502,6 +513,9 @@ pub fn propose_item_with(
     item: PlanItem,
     notify: CaseEventNotifier<'_>,
 ) -> Result<u8, ForgeError> {
+    // The plan that is read and the policy that authorizes are those in force
+    // once the lock is held, however long that took.
+    let _case_lock = lock_case(root, case_id)?;
     let current = read_case_plan(root, case_id)?;
     let plan = validate_staged_plan(&plan_with_item(&current, &item))?;
     commit_staged_plan(
@@ -530,6 +544,9 @@ pub fn complete_human_task(
     item_id: &str,
     note: Option<&str>,
 ) -> Result<u8, ForgeError> {
+    // Loaded under the lock: a policy replaced while this waited is the one
+    // that decides.
+    let _case_lock = lock_case(root, case_id)?;
     complete_human_task_with(
         root,
         &AuthorityPolicyBundle::load(policy)?,
@@ -551,13 +568,9 @@ pub fn complete_human_task_with(
     note: Option<&str>,
     notify: CaseEventNotifier<'_>,
 ) -> Result<u8, ForgeError> {
-    if !sea_forge_core::path::valid_id_segment(case_id, 128) {
-        return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
-    }
     // The cross-process case lock, held from the first read to the last write
     // (the guard inside the append nests under it).
-    let _case_lock = case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
-        .map_err(field_guard::Refusal::into_error)?;
+    let _case_lock = lock_case(root, case_id)?;
     let (mut case, plan, mut events) = load_case_plan(root, case_id)?;
     let item = plan
         .items

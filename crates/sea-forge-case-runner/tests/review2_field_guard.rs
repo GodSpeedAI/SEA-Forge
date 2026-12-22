@@ -475,3 +475,61 @@ fn review4_completion_that_reaches_a_close_writes_nothing() {
     .is_err());
     assert_eq!(event_kinds(dir.path()).len(), 2, "no repeat");
 }
+
+/// Case 5: The direct verbs wait for the case lock with nothing decided: the policy in
+/// force when the lock is held authorizes, not the one from before the wait.
+#[test]
+fn a_policy_replaced_while_waiting_for_the_lock_decides() {
+    for verb in ["complete", "propose"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        seed_items(
+            &root,
+            vec![
+                item("task-a", ItemKind::HumanTask, &[]),
+                item("task-b", ItemKind::HumanTask, &[]),
+            ],
+            false,
+        );
+        let path = policy(&root, &["human_task_completion", "discretionary_task_add"]);
+        let allowing = fs::read(&path).unwrap();
+        let denying = fs::read(policy(&root, &["case_reopen"])).unwrap();
+        fs::write(&path, allowing).unwrap();
+        let plan_before = fs::read(root.join("cases").join(CASE).join("plan.json")).unwrap();
+
+        let held = case_ops::lock_case(&root, CASE).unwrap();
+        let worker = {
+            let (root, path) = (root.clone(), path.clone());
+            std::thread::spawn(move || match verb {
+                "complete" => case_ops::complete_human_task(
+                    &root,
+                    &path,
+                    "operator_local",
+                    CASE,
+                    "task-a",
+                    None,
+                ),
+                _ => case_ops::propose_item_with(
+                    &root,
+                    &path,
+                    "operator_local",
+                    CASE,
+                    item("task-c", ItemKind::HumanTask, &[]),
+                    &mut |_| {},
+                ),
+            })
+        };
+        // Long enough for the worker to reach the lock.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::write(&path, denying).unwrap();
+        drop(held);
+        let got = worker.join().unwrap();
+        assert!(got.is_err(), "{verb}: {got:?}");
+        assert!(event_kinds(&root).is_empty(), "{verb}");
+        assert_eq!(
+            fs::read(root.join("cases").join(CASE).join("plan.json")).unwrap(),
+            plan_before,
+            "{verb}"
+        );
+    }
+}
