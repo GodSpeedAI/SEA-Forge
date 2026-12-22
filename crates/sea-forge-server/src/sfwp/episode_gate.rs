@@ -164,7 +164,7 @@ pub fn recheck_lifecycle(root: &Path, case_id: &str, item: Option<&str>) -> Resu
     }
 }
 
-/// [`admit`] again for a human completion, at the write: the lifecycle, the
+/// The admission of a human completion, at the write: the lifecycle, the
 /// close rule and the gate rule are decided on the state the write sees.
 pub fn recheck_human_completion(root: &Path, case_id: &str, item: &str) -> Result<(), Value> {
     admit(

@@ -27,6 +27,7 @@ pub mod field_guard;
 pub mod mediation;
 mod versioned_store;
 
+use sea_forge_authority::AuthorityPolicyBundle;
 use sea_forge_core::{
     errors::ForgeError,
     ids,
@@ -442,7 +443,7 @@ fn add_item_action(case_id: &str, item_id: &str) -> AuthorityAction {
 /// anything (see [`mediation::authorize_preview`]).
 pub fn preview_add_item_authority(
     root: &Path,
-    policy: &Path,
+    policy: &AuthorityPolicyBundle,
     actor: &str,
     case_id: &str,
     item_id: &str,
@@ -455,7 +456,7 @@ pub fn preview_add_item_authority(
 /// plan it checked, so nothing is re-read between its check and this write.
 pub fn commit_staged_plan(
     root: &Path,
-    policy: &Path,
+    policy: &AuthorityPolicyBundle,
     actor: &str,
     case_id: &str,
     plan: &CasePlan,
@@ -463,7 +464,7 @@ pub fn commit_staged_plan(
     notify: CaseEventNotifier<'_>,
 ) -> Result<u8, ForgeError> {
     let (_, plan_path, _) = paths(root, case_id);
-    mediation::authorize_read(root, policy, actor, &add_item_action(case_id, item_id))?;
+    mediation::authorize_read_loaded(root, policy, actor, &add_item_action(case_id, item_id))?;
     // The plan and its `PlanMutated` event are ONE commit: the guard decides
     // both before either is written, and writes the plan file itself.
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
@@ -490,6 +491,38 @@ pub fn commit_staged_plan(
     Ok(0)
 }
 
+/// Take the cross-process lock of a case, after its id is known to name one that
+/// exists: the lock file's place comes from the id, so an unchecked id could
+/// create a file outside the case store, and a case that does not exist gets no
+/// file. A published (versioned) case cannot be written: this answers its
+/// integrity refusal before any precondition is looked at, for a dry run as for
+/// the real call. Nests on one thread.
+pub fn lock_case(root: &Path, case_id: &str) -> Result<case_guard::CaseLock, ForgeError> {
+    case_guard::CaseLock::acquire(&existing_case_dir(root, case_id)?)
+        .map_err(field_guard::Refusal::into_error)
+}
+
+/// [`lock_case`] for resolving an approval, which writes approval records and
+/// never the plan: a published (versioned) case is locked too.
+pub fn lock_case_for_resolution(
+    root: &Path,
+    case_id: &str,
+) -> Result<case_guard::CaseLock, ForgeError> {
+    case_guard::CaseLock::acquire_for_resolution(&existing_case_dir(root, case_id)?)
+        .map_err(field_guard::Refusal::into_error)
+}
+
+fn existing_case_dir(root: &Path, case_id: &str) -> Result<std::path::PathBuf, ForgeError> {
+    if !sea_forge_core::path::valid_id_segment(case_id, 128) {
+        return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
+    }
+    // A case is its plan; without one, refuse as reading it would.
+    if !case_snapshot_dir(root, case_id)?.join("plan.json").exists() {
+        read_case_plan(root, case_id)?;
+    }
+    Ok(root.join("cases").join(case_id))
+}
+
 /// [`propose_item`], notifying the host sink of the appended `PlanMutated`
 /// event. The event is only appended after the ledger commit and the
 /// `plan.json` view materialize, so a refused proposal notifies nothing.
@@ -501,11 +534,14 @@ pub fn propose_item_with(
     item: PlanItem,
     notify: CaseEventNotifier<'_>,
 ) -> Result<u8, ForgeError> {
+    // The plan that is read and the policy that authorizes are those in force
+    // once the lock is held, however long that took.
+    let _case_lock = lock_case(root, case_id)?;
     let current = read_case_plan(root, case_id)?;
     let plan = validate_staged_plan(&plan_with_item(&current, &item))?;
     commit_staged_plan(
         root,
-        policy,
+        &AuthorityPolicyBundle::load(policy)?,
         actor,
         case_id,
         &plan,
@@ -529,9 +565,12 @@ pub fn complete_human_task(
     item_id: &str,
     note: Option<&str>,
 ) -> Result<u8, ForgeError> {
+    // Loaded under the lock: a policy replaced while this waited is the one
+    // that decides.
+    let _case_lock = lock_case(root, case_id)?;
     complete_human_task_with(
         root,
-        policy,
+        &AuthorityPolicyBundle::load(policy)?,
         actor,
         case_id,
         item_id,
@@ -543,20 +582,16 @@ pub fn complete_human_task(
 /// [`complete_human_task`], notifying the host sink of each appended event.
 pub fn complete_human_task_with(
     root: &Path,
-    policy: &Path,
+    policy: &AuthorityPolicyBundle,
     actor: &str,
     case_id: &str,
     item_id: &str,
     note: Option<&str>,
     notify: CaseEventNotifier<'_>,
 ) -> Result<u8, ForgeError> {
-    if !sea_forge_core::path::valid_id_segment(case_id, 128) {
-        return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
-    }
     // The cross-process case lock, held from the first read to the last write
     // (the guard inside the append nests under it).
-    let _case_lock = case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
-        .map_err(field_guard::Refusal::into_error)?;
+    let _case_lock = lock_case(root, case_id)?;
     let (mut case, plan, mut events) = load_case_plan(root, case_id)?;
     let item = plan
         .items
@@ -579,7 +614,7 @@ pub fn complete_human_task_with(
     );
     case_guard::check(&case_dir, &case_guard::Batch::of_events(&batch))
         .map_err(field_guard::Refusal::into_error)?;
-    mediation::authorize_read(
+    mediation::authorize_read_loaded(
         root,
         policy,
         actor,
@@ -702,6 +737,25 @@ pub fn resolve_approval(
     note: Option<&str>,
     approved: bool,
 ) -> Result<ApprovalRequest, ForgeError> {
+    // Loaded under the lock, as for the other direct verbs.
+    let _case_lock = lock_case_for_resolution(root, case_id)?;
+    let policy = sea_forge_authority::AuthorityPolicyBundle::load(policy);
+    resolve_approval_with(root, policy, case_id, approval_id, actor, note, approved)
+}
+
+/// [`resolve_approval`] authorized by the policy the caller already loaded, so a
+/// check made against that value holds for the resolution. A policy that failed
+/// to load is reported where authorization needs it.
+pub fn resolve_approval_with(
+    root: &Path,
+    policy: Result<sea_forge_authority::AuthorityPolicyBundle, ForgeError>,
+    case_id: &str,
+    approval_id: &str,
+    actor: &str,
+    note: Option<&str>,
+    approved: bool,
+) -> Result<ApprovalRequest, ForgeError> {
+    let _case_lock = lock_case_for_resolution(root, case_id)?;
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
     stream.verify()?;
     let entries = stream.read_entries()?;
@@ -822,7 +876,7 @@ pub fn resolve_approval(
         ));
     }
     authorize_resolution(
-        &stream, root, policy, actor, case_id, &latest, &decision, &criteria, approved,
+        &stream, root, &policy?, actor, case_id, &latest, &decision, &criteria, approved,
     )?;
     // Check TTL expiry before resolving.
     let now = sea_forge_core::timefmt::now();
@@ -876,7 +930,7 @@ pub fn resolve_approval(
 fn authorize_resolution(
     stream: &LedgerStream,
     root: &Path,
-    policy: &Path,
+    bundle: &sea_forge_authority::AuthorityPolicyBundle,
     actor_id: &str,
     case_id: &str,
     approval: &ApprovalRequest,
@@ -884,7 +938,6 @@ fn authorize_resolution(
     criteria: &SettlementCriteriaRecord,
     approved: bool,
 ) -> Result<(), ForgeError> {
-    let bundle = sea_forge_authority::AuthorityPolicyBundle::load(policy)?;
     let required_roles = original
         .required_next_steps
         .iter()

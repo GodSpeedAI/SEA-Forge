@@ -1,24 +1,23 @@
 # Current status
 
-**Status revision:** 581
+**Status revision:** 591
 
-**Stage:** #166 step 2 (#271) review fixes: symlink-safe test restoration and pinned test visibility
+**Stage:** PR #280: decisions on two cases at once no longer wait for each other forever
 
-**Summary:** Fixed both codex review findings on PR #279: (1) apply_commit_files validates every ancestor component inside the worktree root and unlinks symlinked ancestors before restoring or removing test files so an agent cannot redirect writes/deletes outside the worktree; (2) cmd_run pins tests_visible: true in run-config.json so legacy hidden-test runs cannot be mixed with visible-test runs on resume.
+**Summary:** Keeping a stream's append lock now also takes the root's one turn (ledger-hold.lock), always first. Two guarded decisions that each kept their own ledger and read the other's could block forever (CodeRabbit on 7a9e833b).
 
 **Verified:**
 
-- Workspaces + test_arm_run_once.py (11 tests) pass, including symlink-ancestor escape regression test
-- Full Python suite (95 tests) ran on 78cae41d prior to this small targeted hardening
+- Remote build worker 20261222-193545-a8b4eb: sea-forge-ledger all targets, sfwp_case_mutations, conformance_approvals, case_templates_live, conformance_case_episode: 148 passed, 0 failed; ledger clippy 0 warnings
+- 20261222-194210-4978dc: the two-holder test passes, and times out with one turn per stream instead of per root
 
 **Limits:**
 
-- Contracts frozen before this change have no repeats field and are refused
-- No billed run has been made under the new design
+- Guarded decisions of one cell run one after another
+- macOS and Windows not run; CI not run for this revision
 
-**Next:** Wait for PR #279 CI green, merge #279, update ~/projects/_wt/aa-run2 to main, and run #272.
+**Next:** CI on the pushed head, then merge (#268, #282).
 
 **Evidence:**
 
-- scripts/improvement/paired_runner.py
-- scripts/tests/test_improvement_runner.py
+- jobs 20261222-193545-a8b4eb, 20261222-194210-4978dc

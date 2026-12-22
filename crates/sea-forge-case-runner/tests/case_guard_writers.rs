@@ -107,7 +107,7 @@ const RAW_ALLOWED: [(&str, &str); 12] = [
         "writes the legacy-migration marker at the store root, not in a case",
     ),
     (
-        "execute_with_permission_broker",
+        "execute_under",
         "the transcript artifact under <root>/runs/<run>",
     ),
     (
@@ -230,6 +230,7 @@ fn every_cli_verb_takes_the_case_lock() {
         checked += 1;
         assert!(
             body.contains("CaseLock::acquire(")
+                || body.contains("lock_case(")
                 || body.contains("case_guard::check(")
                 || body.contains("commit("),
             "case_ops::{name} mutates a case with no lock or commit"

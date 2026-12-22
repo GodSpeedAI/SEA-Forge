@@ -2153,3 +2153,28 @@ fn every_s2_string_and_array_is_bounded() {
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+/// #268: the schema admits what the server takes. `expected_digest` is a field
+/// of its own, so it rides along with a full set of sixteen records.
+#[test]
+fn human_task_complete_takes_expected_digest_beside_sixteen_precondition_records() {
+    let v = validator(
+        "urn:sea-forge:fde:execution-episode-ref:v1",
+        Some("HumanTaskCompleteRequest"),
+    );
+    let record = serde_json::json!({"ref": "case:case-1", "expected_digest": "sha256:0"});
+    let request = |records: usize| {
+        serde_json::json!({
+            "verb": "human_task_complete", "case_id": "case-1", "item_id": "judge",
+            "request_id": "req-1",
+            "justification": "why", "policy": "policy.yaml",
+            "expected_digest": "sha256:0",
+            "preconditions": {
+                "policy_bundle_digest": "sha256:0",
+                "records": vec![record.clone(); records],
+            },
+        })
+    };
+    assert_eq!(errors(&v, &request(16)), vec![]);
+    assert!(!errors(&v, &request(17)).is_empty(), "the cap is sixteen");
+}
