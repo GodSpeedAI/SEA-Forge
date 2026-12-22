@@ -27,6 +27,7 @@ pub mod field_guard;
 pub mod mediation;
 mod versioned_store;
 
+use sea_forge_authority::AuthorityPolicyBundle;
 use sea_forge_core::{
     errors::ForgeError,
     ids,
@@ -442,7 +443,7 @@ fn add_item_action(case_id: &str, item_id: &str) -> AuthorityAction {
 /// anything (see [`mediation::authorize_preview`]).
 pub fn preview_add_item_authority(
     root: &Path,
-    policy: &Path,
+    policy: &AuthorityPolicyBundle,
     actor: &str,
     case_id: &str,
     item_id: &str,
@@ -455,7 +456,7 @@ pub fn preview_add_item_authority(
 /// plan it checked, so nothing is re-read between its check and this write.
 pub fn commit_staged_plan(
     root: &Path,
-    policy: &Path,
+    policy: &AuthorityPolicyBundle,
     actor: &str,
     case_id: &str,
     plan: &CasePlan,
@@ -463,7 +464,7 @@ pub fn commit_staged_plan(
     notify: CaseEventNotifier<'_>,
 ) -> Result<u8, ForgeError> {
     let (_, plan_path, _) = paths(root, case_id);
-    mediation::authorize_read(root, policy, actor, &add_item_action(case_id, item_id))?;
+    mediation::authorize_read_loaded(root, policy, actor, &add_item_action(case_id, item_id))?;
     // The plan and its `PlanMutated` event are ONE commit: the guard decides
     // both before either is written, and writes the plan file itself.
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
@@ -505,7 +506,7 @@ pub fn propose_item_with(
     let plan = validate_staged_plan(&plan_with_item(&current, &item))?;
     commit_staged_plan(
         root,
-        policy,
+        &AuthorityPolicyBundle::load(policy)?,
         actor,
         case_id,
         &plan,
@@ -531,7 +532,7 @@ pub fn complete_human_task(
 ) -> Result<u8, ForgeError> {
     complete_human_task_with(
         root,
-        policy,
+        &AuthorityPolicyBundle::load(policy)?,
         actor,
         case_id,
         item_id,
@@ -543,7 +544,7 @@ pub fn complete_human_task(
 /// [`complete_human_task`], notifying the host sink of each appended event.
 pub fn complete_human_task_with(
     root: &Path,
-    policy: &Path,
+    policy: &AuthorityPolicyBundle,
     actor: &str,
     case_id: &str,
     item_id: &str,
@@ -579,7 +580,7 @@ pub fn complete_human_task_with(
     );
     case_guard::check(&case_dir, &case_guard::Batch::of_events(&batch))
         .map_err(field_guard::Refusal::into_error)?;
-    mediation::authorize_read(
+    mediation::authorize_read_loaded(
         root,
         policy,
         actor,

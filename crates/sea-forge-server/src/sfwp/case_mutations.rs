@@ -26,6 +26,7 @@
 
 use crate::ServerState;
 use schemars::JsonSchema;
+use sea_forge_authority::AuthorityPolicyBundle;
 use sea_forge_case_runner::case_ops::advance::{advance_case, AdvanceOutcome, AdvanceScope};
 use sea_forge_core::{
     errors::ForgeError,
@@ -68,9 +69,9 @@ pub struct CaseAddItemResult {
 struct ResultingPlan<'a> {
     case_id: &'a str,
     plan: &'a serde_json::Value,
-    /// The request's policy, the only way a `policy_bundle_digest` pin can be
-    /// verified.
-    policy_path: &'a Path,
+    /// The policy the write is authorized under; `None` only when it could not
+    /// be loaded and the request pins no digest of it.
+    policy: Option<&'a AuthorityPolicyBundle>,
 }
 
 impl crate::sfwp::precondition::RecordResolver for ResultingPlan<'_> {
@@ -79,7 +80,7 @@ impl crate::sfwp::precondition::RecordResolver for ResultingPlan<'_> {
     }
 
     fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
-        crate::policy_bundle_digest_of(self.policy_path)
+        self.policy.map_or(Ok(None), crate::policy_bundle_digest_of)
     }
 }
 
@@ -289,6 +290,15 @@ async fn add_item_locked(
         let _case_lock =
             case_ops::case_guard::CaseLock::acquire(&root.join("cases").join(&case_id_owned))
                 .map_err(case_ops::field_guard::Refusal::into_error)?;
+        // Loaded once: the pin is compared with, and the write is authorized
+        // by, this one value.
+        let loaded = AuthorityPolicyBundle::load(&policy_path);
+        // Test hook (#268 review). Unregistered cells never wait.
+        crate::fire_pause_sync(&crate::ADD_ITEM_PAUSES, &root);
+        let pinned = preconditions
+            .as_ref()
+            .is_some_and(|p| p.policy_bundle_digest.is_some());
+        let loaded = surface_if_pinned(loaded, pinned)?;
         let current = case_ops::read_case_plan(&root, &case_id_owned)?;
         let candidate = case_ops::plan_with_item(&current, &item);
         let candidate_value = serde_json::to_value(&candidate)?;
@@ -296,17 +306,18 @@ async fn add_item_locked(
             let resolver = ResultingPlan {
                 case_id: &case_id_owned,
                 plan: &candidate_value,
-                policy_path: &policy_path,
+                policy: loaded.as_ref().ok(),
             };
             if let Some(rejected) = crate::sfwp::precondition::evaluate(precondition, &resolver)? {
                 return Ok(serde_json::to_value(rejected)?);
             }
         }
         let validated = case_ops::validate_staged_plan(&candidate)?;
+        let policy = loaded?;
         if dry_run {
             case_ops::preview_add_item_authority(
                 &root,
-                &policy_path,
+                &policy,
                 &actor_owned,
                 &case_id_owned,
                 &item.plan_item_id,
@@ -332,12 +343,9 @@ async fn add_item_locked(
             };
             return Ok(serde_json::to_value(result)?);
         }
-        // Test hook (#268 review): a registered cell parks between the check
-        // and the commit, with the lock held. Unregistered cells never wait.
-        crate::fire_pause_sync(&crate::ADD_ITEM_CHECK_PAUSES, &root);
         case_ops::commit_staged_plan(
             &root,
-            &policy_path,
+            &policy,
             &actor_owned,
             &case_id_owned,
             &validated,
@@ -356,6 +364,18 @@ async fn add_item_locked(
         })?)
     })
     .await
+}
+
+/// A policy that failed to load is an error at once when the request pins its
+/// digest; otherwise the failure waits for the authorization that needs it.
+fn surface_if_pinned(
+    loaded: Result<AuthorityPolicyBundle, ForgeError>,
+    pinned: bool,
+) -> Result<Result<AuthorityPolicyBundle, ForgeError>, ForgeError> {
+    match loaded {
+        Err(error) if pinned => Err(error),
+        loaded => Ok(loaded),
+    }
 }
 
 /// `case.reopen`: wrap `case_ops::reopen_with`.
@@ -440,9 +460,20 @@ pub(crate) async fn terminate(
 
 /// `human_task.complete`: wrap `case_ops::complete_human_task_with`. The
 /// justification is mandatory at this boundary — a judgment with no recorded
-/// reason is not a governed completion. Optional `preconditions` are evaluated
-/// under the case lock before any write; on staleness no side effect occurs and
-/// a structured `rejected_as_stale` response is returned.
+/// reason is not a governed completion.
+///
+/// The order, all inside one cross-process `CaseLock`, is:
+/// 1. load the policy, once (a load failure is answered where the policy is
+///    first needed: at step 2 when the request pins its digest, otherwise at
+///    step 3, after admission);
+/// 2. stale: the preconditions (`preconditions`, `expected_digest`, the policy
+///    pin) against the locked case and that policy value. A stale request is
+///    answered `rejected_as_stale` and nothing else happens;
+/// 3. admission (the execution gate), then authorization by that policy value;
+/// 4. write.
+///
+/// There is no earlier check of any of these.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn human_task_complete(
     state: &Arc<ServerState>,
     actor: &str,
@@ -451,6 +482,7 @@ pub(crate) async fn human_task_complete(
     justification: &str,
     policy: &str,
     preconditions: Option<&crate::sfwp::precondition::Precondition>,
+    expected_digest: Option<&str>,
 ) -> Result<serde_json::Value, ForgeError> {
     if justification.trim().is_empty() {
         return Err(ForgeError::Input(
@@ -465,13 +497,11 @@ pub(crate) async fn human_task_complete(
     let note = justification.to_string();
     let item_id_for_result = item_id.clone();
     let case_id_for_task = case_id.clone();
-    let preconditions = preconditions.cloned();
-    // The whole completion runs under both the in-process keyed lock and the
-    // cross-process `CaseLock` on the same blocking thread (WP-21b review round 2,
-    // item 2; #268): preconditions, episode gate recheck, and completion execute
-    // inside one cross-process critical section so neither another request nor a
-    // concurrent CLI process can mutate the case between the digest check and the
-    // completion. Nothing is written on a refusal or staleness rejection.
+    let preconditions = preconditions.cloned().unwrap_or_default();
+    let expected_digest = expected_digest.map(str::to_string);
+    // A test may park the request here: whatever changes the case before the
+    // lock is taken is what the checks and the write see.
+    crate::admission_pause(&state.root).await;
     let case_lock = state.acquire_case_lock(&case_id).await;
     let outcome = run_case_mutation(state, &case_id, move |notify| {
         if !sea_forge_core::path::valid_id_segment(&case_id_for_task, 128) {
@@ -483,19 +513,19 @@ pub(crate) async fn human_task_complete(
             &root.join("cases").join(&case_id_for_task),
         )
         .map_err(sea_forge_case_runner::case_ops::field_guard::Refusal::into_error)?;
-        if let Some(precondition) = &preconditions {
-            if let Some(rejected) = crate::evaluate_case_preconditions(
-                &root,
-                &case_id_for_task,
-                precondition,
-                Some(&policy_path),
-            )? {
-                return Ok(serde_json::to_value(rejected)?);
-            }
+        let loaded = AuthorityPolicyBundle::load(&policy_path);
+        // Test hook (#268 review). Unregistered cells never wait.
+        crate::fire_pause_sync(&crate::HUMAN_TASK_PAUSES, &root);
+        let loaded = surface_if_pinned(loaded, preconditions.policy_bundle_digest.is_some())?;
+        if let Some(rejected) = crate::evaluate_case_preconditions(
+            &root,
+            &case_id_for_task,
+            &preconditions,
+            expected_digest.as_deref(),
+            loaded.as_ref().ok(),
+        )? {
+            return Ok(serde_json::to_value(rejected)?);
         }
-        // Test hook (#268 review): a registered cell parks between the check
-        // and the completion, with the lock held.
-        crate::fire_pause_sync(&crate::HUMAN_TASK_CHECK_PAUSES, &root);
         if let Err(refusal) =
             crate::sfwp::episode_gate::recheck_human_completion(&root, &case_id_for_task, &item_id)
         {
@@ -504,9 +534,10 @@ pub(crate) async fn human_task_complete(
                 message: refusal.to_string(),
             });
         }
+        let policy = loaded?;
         let exit_code = sea_forge_case_runner::case_ops::complete_human_task_with(
             &root,
-            &policy_path,
+            &policy,
             &actor,
             &case_id_for_task,
             &item_id,

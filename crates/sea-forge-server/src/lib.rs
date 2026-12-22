@@ -4967,96 +4967,21 @@ pub async fn handle_request_as(
             expected_digest,
         } => {
             record_pending(state, request_id.as_deref(), "human_task.complete");
-            let mut merged_preconditions = preconditions;
-            if let Some(digest) = expected_digest {
-                let bundle = merged_preconditions.get_or_insert_with(Default::default);
-                bundle.records.push(sfwp::precondition::RecordDigest {
-                    r#ref: format!("case:{case_id}"),
-                    expected_digest: digest,
-                });
-            }
-            // Stale first, like every other verb that takes preconditions
-            // (`add_item`, `decide`, `case.commit`): a caller whose view is
-            // already outdated is answered `rejected_as_stale` before the
-            // episode gate admits anything, instead of the gate's lifecycle
-            // refusal plus an admission record for a request that was stale.
-            // This read is outside the cross-process case lock, so it can only
-            // ever answer "stale" (a differing digest is stale whatever the
-            // lock would say); any error falls through to the locked evaluation
-            // in `human_task_complete`, which stays authoritative.
-            if let Some(precondition) = merged_preconditions.as_ref() {
-                // A policy path the request got wrong is not staleness: the
-                // verb answers it with its own error, as it did before this
-                // check existed.
-                let checked = match crate::agent_probe::resolve_policy_path(&state.root, &policy) {
-                    Ok(policy_path) => tokio::task::spawn_blocking({
-                        let root = state.root.clone();
-                        let case_id = case_id.clone();
-                        let precondition = precondition.clone();
-                        move || {
-                            crate::evaluate_case_preconditions(
-                                &root,
-                                &case_id,
-                                &precondition,
-                                Some(&policy_path),
-                            )
-                        }
-                    })
-                    .await
-                    .ok()
-                    .and_then(|result| result.ok())
-                    .flatten(),
-                    Err(_) => None,
-                };
-                if let Some(rejected) = checked {
-                    let response = serde_json::to_value(rejected).unwrap_or_else(
-                        |_| serde_json::json!({"error": "rejected_as_stale serialization failed"}),
-                    );
-                    record_outcome(
-                        state,
-                        request_id.as_deref(),
-                        "human_task.complete",
-                        &response,
-                    );
-                    return response;
-                }
-            }
             let actor = actor_id.unwrap_or("operator_local").to_string();
-            let gate = admit_episode(
+            let response = match sfwp::case_mutations::human_task_complete(
                 state,
-                sfwp::episode_gate::Verb::HumanTaskComplete,
+                &actor,
                 &case_id,
-                Some(&item_id),
-                &serde_json::Value::Null,
-                &serde_json::Value::Null,
-                None,
-                GateActor {
-                    actor: actor_id,
-                    gateway: verified
-                        .and_then(|a| a.delegation())
-                        .map(|d| d.gateway_actor_id()),
-                    endpoint: None,
-                    timeout_s: 0,
-                    ..GateActor::default()
-                },
+                &item_id,
+                &justification,
+                &policy,
+                preconditions.as_ref(),
+                expected_digest.as_deref(),
             )
-            .await;
-            let response = match gate {
-                Err(refusal) => refusal,
-                Ok(_) => match sfwp::case_mutations::human_task_complete(
-                    state,
-                    &actor,
-                    &case_id,
-                    &item_id,
-                    &justification,
-                    &policy,
-                    merged_preconditions.as_ref(),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(error) => forge_error_response(&error),
-                },
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => forge_error_response(&error),
             };
             record_outcome(
                 state,
@@ -5241,9 +5166,9 @@ pub struct AdmissionPause {
 static ADMISSION_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Parks registered for the `case.add_item` check pause (see
-/// [`pause_after_add_item_check`]).
-pub(crate) static ADD_ITEM_CHECK_PAUSES: std::sync::Mutex<
+/// Parks registered for the `case.add_item` pause (see
+/// [`pause_after_add_item_policy_load`]).
+pub(crate) static ADD_ITEM_PAUSES: std::sync::Mutex<
     Vec<(std::path::PathBuf, Arc<AdmissionPause>)>,
 > = std::sync::Mutex::new(Vec::new());
 
@@ -5275,41 +5200,38 @@ pub(crate) fn fire_pause_sync(
     }
 }
 
-/// Test hook (#268 review, item 3): a cell whose root is registered here parks
-/// inside the `case.add_item` mutation — after the plan read and the
-/// precondition evaluation, before the commit — so a test can prove that a
-/// competing writer cannot land between the check and the commit.
-/// Unregistered cells (every production cell) never wait.
+/// Test hook (#268 review): a cell whose root is registered here parks inside
+/// the `case.add_item` mutation, holding the case lock, after the policy is
+/// loaded and before the preconditions are checked. Unregistered cells (every
+/// production cell) never wait.
 #[doc(hidden)]
-pub fn pause_after_add_item_check(root: &std::path::Path) -> Arc<AdmissionPause> {
+pub fn pause_after_add_item_policy_load(root: &std::path::Path) -> Arc<AdmissionPause> {
     let pause = Arc::new(AdmissionPause {
         reached: tokio::sync::Notify::new(),
         resume: tokio::sync::Notify::new(),
     });
-    ADD_ITEM_CHECK_PAUSES
+    ADD_ITEM_PAUSES
         .lock()
         .unwrap()
         .push((root.to_path_buf(), pause.clone()));
     pause
 }
 
-/// Parks registered for the `human_task.complete` check pause (see
-/// [`pause_after_human_task_check`]).
-pub(crate) static HUMAN_TASK_CHECK_PAUSES: std::sync::Mutex<
+/// Parks registered for the `human_task.complete` pause (see
+/// [`pause_after_human_task_policy_load`]).
+pub(crate) static HUMAN_TASK_PAUSES: std::sync::Mutex<
     Vec<(std::path::PathBuf, Arc<AdmissionPause>)>,
 > = std::sync::Mutex::new(Vec::new());
 
-/// Test hook (#268 review): a cell whose root is registered here parks inside
-/// the `human_task.complete` mutation — after the precondition evaluation,
-/// before the completion — so a test can prove that a competing writer cannot
-/// land in between. Unregistered cells (every production cell) never wait.
+/// Test hook (#268 review): as [`pause_after_add_item_policy_load`], for
+/// `human_task.complete`.
 #[doc(hidden)]
-pub fn pause_after_human_task_check(root: &std::path::Path) -> Arc<AdmissionPause> {
+pub fn pause_after_human_task_policy_load(root: &std::path::Path) -> Arc<AdmissionPause> {
     let pause = Arc::new(AdmissionPause {
         reached: tokio::sync::Notify::new(),
         resume: tokio::sync::Notify::new(),
     });
-    HUMAN_TASK_CHECK_PAUSES
+    HUMAN_TASK_PAUSES
         .lock()
         .unwrap()
         .push((root.to_path_buf(), pause.clone()));
@@ -5761,27 +5683,28 @@ struct LedgerRecordResolver<'a> {
     /// F-24: the case ledger is opened and read once per resolver — one scan
     /// covers a whole precondition bundle instead of one scan per record.
     entries: std::cell::RefCell<Option<std::sync::Arc<sea_forge_ledger::Entries>>>,
-    /// The request's policy, when the verb knows it. It is the only way a
-    /// `policy_bundle_digest` pin can be verified; `None` fails such a pin
-    /// closed as stale.
-    policy_path: Option<&'a Path>,
+    /// The policy the request is authorized under, when the verb has one. It is
+    /// the only way a `policy_bundle_digest` pin can be verified; `None` fails
+    /// such a pin closed as stale.
+    policy: Option<&'a AuthorityPolicyBundle>,
 }
 
-/// The digest of the policy bundle at `policy_path`, in the form
-/// `sea-forge-authority` records it on a decision: `sha256:<hex>` of the
-/// loaded bundle's canonical content. It is computed here, never read from the
-/// file's own `policy_bundle_hash` field, which nothing verifies on a v0.1
-/// policy.
-pub(crate) fn policy_bundle_digest_of(policy_path: &Path) -> Result<Option<String>, ForgeError> {
-    let mut bundle = AuthorityPolicyBundle::load(policy_path)?;
+/// The digest of a loaded policy bundle, in the form `sea-forge-authority`
+/// records it on a decision: `sha256:<hex>` of its canonical content. It is
+/// computed here, never read from the file's own `policy_bundle_hash` field,
+/// which nothing verifies on a v0.1 policy.
+pub(crate) fn policy_bundle_digest_of(
+    bundle: &AuthorityPolicyBundle,
+) -> Result<Option<String>, ForgeError> {
+    let mut bundle = bundle.clone();
     bundle.refresh_policy_bundle_hash()?;
     Ok(bundle.policy_bundle_hash)
 }
 
 impl sfwp::precondition::RecordResolver for LedgerRecordResolver<'_> {
     fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
-        match self.policy_path {
-            Some(path) => policy_bundle_digest_of(path),
+        match self.policy {
+            Some(bundle) => policy_bundle_digest_of(bundle),
             None => Ok(None),
         }
     }
@@ -5868,7 +5791,7 @@ fn current_record_digest(
         root,
         case_id,
         entries: std::cell::RefCell::new(None),
-        policy_path: None,
+        policy: None,
     };
     let ref_ = format!("{kind}:{id}");
     let value = sfwp::precondition::RecordResolver::resolve(&resolver, &ref_).ok()??;
@@ -5879,22 +5802,26 @@ fn current_record_digest(
     })
 }
 
-/// Evaluate a precondition against the case's ledger. `policy_path` is the
-/// request's policy when the verb knows it; it is how a
-/// `policy_bundle_digest` pin is verified (`None` fails such a pin closed).
+/// Evaluate a request's preconditions against the case's ledger and the policy
+/// it is authorized under.
 pub(crate) fn evaluate_case_preconditions(
     root: &Path,
     case_id: &str,
     precondition: &sfwp::precondition::Precondition,
-    policy_path: Option<&Path>,
+    expected_digest: Option<&str>,
+    policy: Option<&AuthorityPolicyBundle>,
 ) -> Result<Option<sfwp::precondition::RejectedAsStale>, ForgeError> {
     let resolver = LedgerRecordResolver {
         root,
         case_id,
         entries: std::cell::RefCell::new(None),
-        policy_path,
+        policy,
     };
-    sfwp::precondition::evaluate(precondition, &resolver)
+    let shorthand = expected_digest.map(|digest| sfwp::precondition::RecordDigest {
+        r#ref: format!("case:{case_id}"),
+        expected_digest: digest.to_string(),
+    });
+    sfwp::precondition::evaluate_with_shorthand(precondition, shorthand.as_ref(), &resolver)
 }
 
 /// Handle an `approve`/`reject` decision with optional precondition + request
@@ -5925,7 +5852,7 @@ async fn decide(
             root: &state.root,
             case_id,
             entries: std::cell::RefCell::new(None),
-            policy_path: None,
+            policy: None,
         };
         match sfwp::precondition::evaluate(precondition, &resolver) {
             Ok(Some(rejected)) => {
@@ -6866,6 +6793,7 @@ mod field_recover_tests {
                             "task-a",
                             "why",
                             "policy.yaml",
+                            None,
                             None,
                         )
                         .await

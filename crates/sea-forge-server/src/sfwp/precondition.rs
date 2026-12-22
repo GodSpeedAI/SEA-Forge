@@ -131,6 +131,17 @@ pub fn evaluate<R: RecordResolver>(
     precondition: &Precondition,
     resolver: &R,
 ) -> Result<Option<RejectedAsStale>, ForgeError> {
+    evaluate_with_shorthand(precondition, None, resolver)
+}
+
+/// [`evaluate`], plus the request's shorthand record (`expected_digest`). The
+/// shorthand is a field of the request, not an entry of `records`, so it does
+/// not count toward [`MAX_PRECONDITION_RECORDS`].
+pub fn evaluate_with_shorthand<R: RecordResolver>(
+    precondition: &Precondition,
+    shorthand: Option<&RecordDigest>,
+    resolver: &R,
+) -> Result<Option<RejectedAsStale>, ForgeError> {
     if precondition.records.len() > MAX_PRECONDITION_RECORDS {
         return Err(ForgeError::Input(format!(
             "too many precondition records: {} > {MAX_PRECONDITION_RECORDS}",
@@ -138,7 +149,7 @@ pub fn evaluate<R: RecordResolver>(
         )));
     }
     let mut changed = Vec::new();
-    for record in &precondition.records {
+    for record in precondition.records.iter().chain(shorthand) {
         let current = resolver.resolve(&record.r#ref)?;
         let current_digest = match &current {
             Some(value) => Some(digest_of(value)?),

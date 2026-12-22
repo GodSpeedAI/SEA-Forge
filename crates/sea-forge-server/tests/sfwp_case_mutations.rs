@@ -1260,7 +1260,7 @@ async fn case_add_item_holds_the_cross_process_case_lock_across_check_and_commit
         .await
     };
 
-    let pause = sea_forge_server::pause_after_add_item_check(root.path());
+    let pause = sea_forge_server::pause_after_add_item_policy_load(root.path());
     let request_socket = socket.clone();
     let request_policy = policy.clone();
     let request_case = case_id.clone();
@@ -1289,7 +1289,7 @@ async fn case_add_item_holds_the_cross_process_case_lock_across_check_and_commit
     });
     tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
         .await
-        .expect("the request reached its check pause");
+        .expect("the request reached its pause");
 
     // The competing writer: exactly what a concurrent CLI process is — no
     // server lock, the cross-process CaseLock taken by the write itself. It
@@ -1804,7 +1804,7 @@ async fn human_task_complete_holds_the_cross_process_case_lock_across_check_and_
         .await
     };
 
-    let pause = sea_forge_server::pause_after_human_task_check(root.path());
+    let pause = sea_forge_server::pause_after_human_task_policy_load(root.path());
     let request_socket = socket.clone();
     let request_policy = policy.clone();
     let request_case = case_id.clone();
@@ -1825,7 +1825,7 @@ async fn human_task_complete_holds_the_cross_process_case_lock_across_check_and_
     });
     tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
         .await
-        .expect("the request reached its check pause");
+        .expect("the request reached its pause");
 
     let case_dir = root.path().join("cases").join(&case_id);
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<bool>();
@@ -1849,4 +1849,369 @@ async fn human_task_complete_holds_the_cross_process_case_lock_across_check_and_
         .expect("the competing writer got the lock after the request")
         .expect("the competing writer answered");
     assert!(locked);
+}
+
+// ---------------------------------------------------------------------------
+// Model of a precondition-carrying request (#268, all review rounds)
+//
+// request x case state x policy file rewritten between the load and the check.
+// The order under test is: stale, then admission and authorization, then write,
+// all against one locked case and one loaded policy.
+// ---------------------------------------------------------------------------
+
+/// A policy that grants neither of the two actions under test.
+const DENY_RULES: &str = ALLOW_RULES;
+const GARBAGE: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pin {
+    Absent,
+    /// The digest of the policy file as the server loads it.
+    Loaded,
+    /// The digest of the file the policy is rewritten to after the load.
+    Rewritten,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Records {
+    Absent,
+    /// Sixteen current records: the cap, which `expected_digest` is outside.
+    Full,
+    Stale,
+    OverCap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shorthand {
+    Absent,
+    Current,
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rewrite {
+    None,
+    /// Allow on load, deny in the file afterwards.
+    Revoked,
+    /// Deny on load, allow in the file afterwards.
+    Granted,
+    /// There is no policy file to load.
+    Missing,
+}
+
+#[derive(Debug, PartialEq)]
+enum Expected {
+    Refused,
+    Stale(Vec<&'static str>),
+    Suspended,
+    Unauthorized,
+    Unloadable,
+    Written,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    suspended: bool,
+    pin: Pin,
+    records: Records,
+    shorthand: Shorthand,
+    rewrite: Rewrite,
+}
+
+fn expected(row: Row) -> Expected {
+    // A pin cannot be checked against a policy that did not load.
+    if row.rewrite == Rewrite::Missing && row.pin != Pin::Absent {
+        return Expected::Unloadable;
+    }
+    if row.records == Records::OverCap {
+        return Expected::Refused;
+    }
+    let mut changed = Vec::new();
+    if row.records == Records::Stale {
+        changed.push("case");
+    }
+    if row.shorthand == Shorthand::Stale {
+        changed.push("case");
+    }
+    if row.pin == Pin::Rewritten {
+        changed.push("policy_bundle");
+    }
+    if !changed.is_empty() {
+        Expected::Stale(changed)
+    } else if row.suspended {
+        Expected::Suspended
+    } else if row.rewrite == Rewrite::Granted {
+        Expected::Unauthorized
+    } else if row.rewrite == Rewrite::Missing {
+        Expected::Unloadable
+    } else {
+        Expected::Written
+    }
+}
+
+/// The bytes of the request's policy file before and after the rewrite.
+fn policy_texts(rewrite: Rewrite) -> (String, String) {
+    let allow = format!("{ALLOW_RULES}{ADD_ITEM_RULE}{HUMAN_TASK_RULE}");
+    let other = format!("{allow}{REOPEN_RULE}");
+    match rewrite {
+        Rewrite::None | Rewrite::Missing => (allow, other),
+        Rewrite::Revoked => (allow, DENY_RULES.to_string()),
+        Rewrite::Granted => (DENY_RULES.to_string(), allow),
+    }
+}
+
+fn digest_of_policy(root: &Path, rules: &str) -> String {
+    let name = write_policy(root, "digest-probe.yaml", rules);
+    let mut bundle = sea_forge_authority::AuthorityPolicyBundle::load(&root.join(name)).unwrap();
+    bundle.refresh_policy_bundle_hash().unwrap();
+    bundle.policy_bundle_hash.unwrap()
+}
+
+fn assert_refusal(row: &dyn std::fmt::Debug, want: &Expected, response: &Value) {
+    match want {
+        Expected::Stale(refs) => {
+            assert_eq!(
+                response["outcome"], "rejected_as_stale",
+                "{row:?}: {response}"
+            );
+            let got: Vec<&str> = response["changed_records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["ref"].as_str().unwrap().split(':').next().unwrap())
+                .collect();
+            assert_eq!(&got, refs, "{row:?}: {response}");
+        }
+        Expected::Suspended => {
+            assert_eq!(response["code"], "CASE_SUSPENDED", "{row:?}: {response}")
+        }
+        Expected::Refused => assert!(
+            response["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("too many precondition records")),
+            "{row:?}: {response}"
+        ),
+        Expected::Unauthorized => {
+            assert!(response["error"].is_string(), "{row:?}: {response}");
+            assert_ne!(
+                response["outcome"], "rejected_as_stale",
+                "{row:?}: {response}"
+            );
+        }
+        Expected::Unloadable => assert_eq!(
+            response["error_class"], "missing_config_error",
+            "{row:?}: {response}"
+        ),
+        Expected::Written => assert_eq!(response["ok"], true, "{row:?}: {response}"),
+    }
+}
+
+async fn run_completion(row: Row) {
+    let (root, socket) = boot(local_operator()).await;
+    let setup_policy = full_policy(root.path());
+    let mut client = Client::connect(&socket).await;
+    let case_id = if row.suspended {
+        let case_id = "case-model".to_string();
+        seed_suspended_field_case(root.path(), &case_id, "judge");
+        // The seeded store has no ledger; give the case a digest to be current.
+        sea_forge_ledger::LedgerStream::open(root.path(), format!("case-{case_id}"), "seed")
+            .unwrap()
+            .commit_typed("seed", vec![], &json!({}), vec![])
+            .unwrap();
+        case_id
+    } else {
+        submit_plan(
+            client_ref(&mut client),
+            root.path(),
+            human_task_plan(),
+            &setup_policy,
+        )
+        .await
+    };
+    let (loaded, rewritten) = policy_texts(row.rewrite);
+    let rewritten_digest = digest_of_policy(root.path(), &rewritten);
+    let loaded_digest = digest_of_policy(root.path(), &loaded);
+    let policy = if row.rewrite == Rewrite::Missing {
+        "absent-policy.yaml".to_string()
+    } else {
+        write_policy(root.path(), "request-policy.yaml", &loaded)
+    };
+    let request = |expected_digest: Option<&str>, preconditions: Value| {
+        let mut request = json!({
+            "verb": "human_task_complete", "case_id": case_id, "item_id": "judge",
+            "justification": "model", "policy": policy,
+            "request_id": format!("req-model-{}", line_nonce()),
+            "preconditions": preconditions, "actor": actor_block("operator_local"),
+        });
+        if let Some(digest) = expected_digest {
+            request["expected_digest"] = json!(digest);
+        }
+        request
+    };
+    // A stale request has no effect, so it is how a client learns the digest.
+    let probe = client.call(request(Some(GARBAGE), json!({}))).await;
+    let current = probe["changed_records"][0]["current_digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{row:?}: no case digest: {probe}"))
+        .to_string();
+
+    let record =
+        |digest: &str| json!({"ref": format!("case:{case_id}"), "expected_digest": digest});
+    let records = match row.records {
+        Records::Absent => vec![],
+        Records::Full => vec![record(&current); 16],
+        Records::Stale => vec![record(GARBAGE)],
+        Records::OverCap => vec![record(&current); 17],
+    };
+    let mut preconditions = json!({"records": records});
+    match row.pin {
+        Pin::Absent => {}
+        Pin::Loaded => preconditions["policy_bundle_digest"] = json!(loaded_digest),
+        Pin::Rewritten => preconditions["policy_bundle_digest"] = json!(rewritten_digest),
+    }
+    let shorthand = match row.shorthand {
+        Shorthand::Absent => None,
+        Shorthand::Current => Some(current.as_str()),
+        Shorthand::Stale => Some(GARBAGE),
+    };
+    let wire = request(shorthand, preconditions);
+
+    let response = if matches!(row.rewrite, Rewrite::None | Rewrite::Missing) {
+        client.call(wire).await
+    } else {
+        let pause = sea_forge_server::pause_after_human_task_policy_load(root.path());
+        let call = tokio::spawn(async move { client.call(wire).await });
+        tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+            .await
+            .unwrap_or_else(|_| panic!("{row:?}: the request never loaded its policy"));
+        write_policy(root.path(), "request-policy.yaml", &rewritten);
+        pause.resume.notify_one();
+        call.await.unwrap()
+    };
+
+    let want = expected(row);
+    assert_refusal(&row, &want, &response);
+    let completed = !row.suspended
+        && kinds_of(&case_events(root.path(), &case_id))
+            .contains(&"human_task_completed".to_owned());
+    assert_eq!(completed, want == Expected::Written, "{row:?}: {response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_human_task_complete_is_stale_then_authorized_then_written() {
+    for suspended in [false, true] {
+        for pin in [Pin::Absent, Pin::Loaded, Pin::Rewritten] {
+            for records in [
+                Records::Absent,
+                Records::Full,
+                Records::Stale,
+                Records::OverCap,
+            ] {
+                for shorthand in [Shorthand::Absent, Shorthand::Current, Shorthand::Stale] {
+                    for rewrite in [
+                        Rewrite::None,
+                        Rewrite::Revoked,
+                        Rewrite::Granted,
+                        Rewrite::Missing,
+                    ] {
+                        // A refused request never reaches authorization; one
+                        // rewrite is enough to show the file is not re-read.
+                        if rewrite == Rewrite::Granted && records != Records::Absent {
+                            continue;
+                        }
+                        run_completion(Row {
+                            suspended,
+                            pin,
+                            records,
+                            shorthand,
+                            rewrite,
+                        })
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_case_add_item_is_stale_then_authorized_then_written() {
+    for pin in [Pin::Absent, Pin::Loaded, Pin::Rewritten] {
+        for rewrite in [
+            Rewrite::None,
+            Rewrite::Revoked,
+            Rewrite::Granted,
+            Rewrite::Missing,
+        ] {
+            let row = Row {
+                suspended: false,
+                pin,
+                records: Records::Absent,
+                shorthand: Shorthand::Absent,
+                rewrite,
+            };
+            let (root, socket) = boot(local_operator()).await;
+            let setup_policy = full_policy(root.path());
+            let mut client = Client::connect(&socket).await;
+            let case_id = submit_plan(
+                client_ref(&mut client),
+                root.path(),
+                human_task_plan(),
+                &setup_policy,
+            )
+            .await;
+            let (loaded, rewritten) = policy_texts(rewrite);
+            let rewritten_digest = digest_of_policy(root.path(), &rewritten);
+            let loaded_digest = digest_of_policy(root.path(), &loaded);
+            let policy = if rewrite == Rewrite::Missing {
+                "absent-policy.yaml".to_string()
+            } else {
+                write_policy(root.path(), "request-policy.yaml", &loaded)
+            };
+            let mut wire = json!({
+                "verb": "case_add_item", "case_id": case_id,
+                "item": {
+                    "plan_item_id": "extra", "name": "discretionary", "operations": [],
+                    "entry_criteria": [], "exit_criteria": [],
+                    "settlement_criteria": {"required_artifacts": [], "required_declarations": [], "require_approval": true},
+                    "item_kind": "human_task", "markers": {"required": false},
+                    "max_instances": 1, "depends_on": []
+                },
+                "policy": policy,
+                "request_id": format!("req-model-add-{}", line_nonce()),
+                "actor": actor_block("operator_local"),
+            });
+            match pin {
+                Pin::Absent => {}
+                Pin::Loaded => {
+                    wire["preconditions"] = json!({"policy_bundle_digest": loaded_digest})
+                }
+                Pin::Rewritten => {
+                    wire["preconditions"] = json!({"policy_bundle_digest": rewritten_digest})
+                }
+            }
+            let response = if matches!(rewrite, Rewrite::None | Rewrite::Missing) {
+                client.call(wire).await
+            } else {
+                let pause = sea_forge_server::pause_after_add_item_policy_load(root.path());
+                let call = tokio::spawn(async move { client.call(wire).await });
+                tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+                    .await
+                    .unwrap_or_else(|_| panic!("{row:?}: the request never loaded its policy"));
+                write_policy(root.path(), "request-policy.yaml", &rewritten);
+                pause.resume.notify_one();
+                call.await.unwrap()
+            };
+            let want = expected(row);
+            assert_refusal(&row, &want, &response);
+            let plan =
+                fs::read_to_string(root.path().join("cases").join(&case_id).join("plan.json"))
+                    .unwrap();
+            assert_eq!(
+                plan.contains("\"extra\""),
+                want == Expected::Written,
+                "{row:?}: {response}"
+            );
+        }
+    }
 }

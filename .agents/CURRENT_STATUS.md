@@ -1,23 +1,26 @@
 # Current status
 
-**Status revision:** 584
+**Status revision:** 585
 
-**Stage:** PR #280 review fixes: stale-first answer, enforced policy digest, one case lock over check and write (#268)
+**Stage:** PR #280: preconditions evaluated once inside the case lock against the one loaded policy (#268)
 
-**Summary:** human_task_complete answers rejected_as_stale before episode admission; a policy_bundle_digest pin is evaluated against the active bundle's content hash (verbs that name no policy fail it closed); case_add_item holds the cross-process CaseLock from precondition check to commit, and a test now proves the same for human_task_complete.
+**Summary:** human_task_complete has no earlier precondition check or admission: inside one CaseLock it loads the policy once, answers stale, then admits and authorizes with that value, then writes. case_add_item uses one loaded policy for the pin and authorization. expected_digest is outside the 16-record cap. Table-driven model tests cover request, case state and a policy file rewritten between load and check.
 
 **Verified:**
 
-- Remote build worker 20261222-022512-cffc7b: sea-forge-server --lib and 7 case/sfwp test targets, 377 passed, 0 failed
-- Remote build worker 20261222-021819-3a56cc: the four new behaviour tests pass as written and fail with their behaviour mutated out
-- Remote build worker 20261222-023147-890398: cargo clippy -p sea-forge-server --all-targets --all-features exits 0 with no sea-forge-server warnings
+- Remote build worker 20261222-065052-c47864: sea-forge-server --lib and 8 case/sfwp/fde test targets, 436 passed, 0 failed
+- Remote build worker 20261222-065813-f4a3c9: sea-forge-case-runner tests, 109 passed, 0 failed
+- Remote build worker 20261222-070920-3fb874: fde_contracts 35 passed, clippy on the four touched crates exits 0 with no warnings in them, cargo fmt --check clean
 
 **Limits:**
 
-- The worker is ARM: clippy -D warnings stops on dead code in sea-forge-sandbox there, so the denied-warnings gate is left to CI
+- Committed locally, not pushed; CI and review have not seen it
+- The full workspace test suite and clippy -D warnings were not run on the ARM worker
+- No mutation run was made against the new model tests
 
-**Next:** Wait for PR #280 CI and review, then merge.
+**Next:** Push to PR #280, answer the two open review threads, and wait for CI and review.
 
 **Evidence:**
 
 - crates/sea-forge-server/tests/sfwp_case_mutations.rs
+- crates/sea-forge-realitytrace/tests/fde_contracts.rs
