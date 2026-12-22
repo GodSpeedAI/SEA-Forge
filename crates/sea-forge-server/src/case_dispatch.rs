@@ -852,21 +852,11 @@ pub(crate) fn execute_sandbox(
         // escalated episode opened an approval that parked the case forever
         // with `approval criteria reference is missing`.
         let criteria = commit_item_criteria(&ledger, case_id, item)?;
-        // `approve` authorizes the resolution against the cell's active policy
-        // at `<root>/authority/active-policy.json`, which only the CLI's plan
-        // pipeline used to materialize (`cli/src/pipeline.rs:345-355`). A case
-        // submitted over SFWP therefore escalated into an approval that could
-        // never be resolved: `missing_config_error` on a file the server had
-        // never written. Recorded through the ledger rather than written
-        // loose, so the snapshot the approver is judged against is the one this
-        // decision was actually made under.
-        let committed_policy =
-            ledger.commit_typed("authority_policy", vec![case_id.into()], &bundle, vec![])?;
-        ledger.materialize_view(
-            &committed_policy,
-            &root.join("authority/active-policy.json"),
-            &serde_json::to_vec_pretty(&bundle)?,
-        )?;
+        // The episode records the bundle it decided under, as its own evidence.
+        // What judges the approval is the cell's active policy, which is the
+        // operator's: it is only filled in here when the cell has none.
+        ledger.commit_typed("authority_policy", vec![case_id.into()], &bundle, vec![])?;
+        crate::active_policy::publish_if_missing(config, &root)?;
         let requested_at = sea_forge_core::timefmt::now();
         let approval = ApprovalRequest {
             version: RECORD_VERSION.into(),

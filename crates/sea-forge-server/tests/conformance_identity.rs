@@ -522,6 +522,13 @@ async fn approval_decide_resolves_as_the_verified_actor_and_refuses_unbound_ones
          operation_kind: approval_resolution\n",
     )
     .unwrap();
+    // The approval is judged by the cell's own policy, never by the path the
+    // submit names: a cell that resolves approvals configures one.
+    fs::copy(
+        root.path().join("resolvable.yaml"),
+        root.path().join("sea-forge-policy.yaml"),
+    )
+    .unwrap();
     let submit_request = json!({"verb": "submit",
                      "actor": {"actor_id": "operator_a", "role": "operator"},
                      "plan": "plan.json", "policy": "resolvable.yaml",

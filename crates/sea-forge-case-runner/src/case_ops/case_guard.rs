@@ -231,6 +231,12 @@ impl CaseLock {
         Ok(lock)
     }
 
+    /// As [`Self::acquire`] for a holder that writes nothing under the case's
+    /// plan: a published (versioned) case can be locked this way.
+    pub fn acquire_for_resolution(case_dir: &Path) -> Result<Self, ContractError> {
+        Self::acquire_logical(case_dir)
+    }
+
     fn acquire_logical(case_dir: &Path) -> Result<Self, ContractError> {
         if super::versioned_store::is_generation_data(&store_root(case_dir)) {
             return Err(integrity("published case generations are immutable".into()));

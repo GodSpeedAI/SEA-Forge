@@ -151,6 +151,7 @@ use sfwp::events::EventFrame;
 /// below the 64-connection transport cap without serializing read-only views.
 const REQUEST_ADMISSION_WAIT_QUEUE_CAPACITY: usize = 8;
 
+mod active_policy;
 pub mod agent_probe;
 pub mod case_dispatch;
 mod cep_authority;
@@ -5943,7 +5944,7 @@ async fn decide(
     // so it resolved against the cell's active policy at
     // `<root>/authority/active-policy.json`; the same spelling keeps one
     // authorization path over both entrances.
-    let policy = state.root.join("authority/active-policy.json");
+    let policy = state.root.join(active_policy::ACTIVE_POLICY);
     // F-24: the resolution verifies and replays the case ledger and commits
     // authority decisions — blocking work belongs on a blocking thread.
     let root = state.root.clone();
@@ -5963,6 +5964,9 @@ async fn decide(
             &root,
             &case,
             &policy,
+            // A decision writes approval records, not the case's plan, so a
+            // published (versioned) case can still be decided.
+            sea_forge_case_runner::case_ops::lock_case_for_resolution,
             &DECIDE_PAUSES,
             preconditions.policy_bundle_digest.is_some(),
             |policy| {

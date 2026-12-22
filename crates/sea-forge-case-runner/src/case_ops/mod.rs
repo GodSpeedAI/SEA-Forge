@@ -498,6 +498,21 @@ pub fn commit_staged_plan(
 /// integrity refusal before any precondition is looked at, for a dry run as for
 /// the real call. Nests on one thread.
 pub fn lock_case(root: &Path, case_id: &str) -> Result<case_guard::CaseLock, ForgeError> {
+    case_guard::CaseLock::acquire(&existing_case_dir(root, case_id)?)
+        .map_err(field_guard::Refusal::into_error)
+}
+
+/// [`lock_case`] for resolving an approval, which writes approval records and
+/// never the plan: a published (versioned) case is locked too.
+pub fn lock_case_for_resolution(
+    root: &Path,
+    case_id: &str,
+) -> Result<case_guard::CaseLock, ForgeError> {
+    case_guard::CaseLock::acquire_for_resolution(&existing_case_dir(root, case_id)?)
+        .map_err(field_guard::Refusal::into_error)
+}
+
+fn existing_case_dir(root: &Path, case_id: &str) -> Result<std::path::PathBuf, ForgeError> {
     if !sea_forge_core::path::valid_id_segment(case_id, 128) {
         return Err(ForgeError::Input(format!("unsafe case id: {case_id}")));
     }
@@ -505,8 +520,7 @@ pub fn lock_case(root: &Path, case_id: &str) -> Result<case_guard::CaseLock, For
     if !case_snapshot_dir(root, case_id)?.join("plan.json").exists() {
         read_case_plan(root, case_id)?;
     }
-    case_guard::CaseLock::acquire(&root.join("cases").join(case_id))
-        .map_err(field_guard::Refusal::into_error)
+    Ok(root.join("cases").join(case_id))
 }
 
 /// [`propose_item`], notifying the host sink of the appended `PlanMutated`
@@ -724,7 +738,7 @@ pub fn resolve_approval(
     approved: bool,
 ) -> Result<ApprovalRequest, ForgeError> {
     // Loaded under the lock, as for the other direct verbs.
-    let _case_lock = lock_case(root, case_id)?;
+    let _case_lock = lock_case_for_resolution(root, case_id)?;
     let policy = sea_forge_authority::AuthorityPolicyBundle::load(policy);
     resolve_approval_with(root, policy, case_id, approval_id, actor, note, approved)
 }
@@ -741,7 +755,7 @@ pub fn resolve_approval_with(
     note: Option<&str>,
     approved: bool,
 ) -> Result<ApprovalRequest, ForgeError> {
-    let _case_lock = lock_case(root, case_id)?;
+    let _case_lock = lock_case_for_resolution(root, case_id)?;
     let stream = LedgerStream::open(root, format!("case-{case_id}"), actor)?;
     stream.verify()?;
     let entries = stream.read_entries()?;

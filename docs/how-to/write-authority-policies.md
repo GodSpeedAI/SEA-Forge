@@ -153,7 +153,9 @@ Both produce `Verdict::Escalate` and append an `ApprovalRequest` to `approvals.j
 
 ### On the server
 
-Place the bundle at `<cell-root>/sea-forge-policy.yaml`. The server loads it on startup and mirrors it into `<cell-root>/authority/active-policy.json`.
+Place the bundle at `<cell-root>/sea-forge-policy.yaml`.
+
+Approvals are resolved, and unattended case passes run, under `<cell-root>/authority/active-policy.json`. You own that file. When the cell has none, the first episode that opens an approval publishes `sea-forge-policy.yaml` there (or the bundle `cep_authority.policy` names in `server.yaml`). The server never overwrites it, and the policy a request names never becomes it. After you change your policy, replace `active-policy.json` yourself, or remove it so that the next escalation publishes the new bundle.
 
 ---
 

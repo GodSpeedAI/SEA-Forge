@@ -296,6 +296,7 @@ async fn add_item_locked(
             &root,
             &case_id_owned,
             &policy_path,
+            sea_forge_case_runner::case_ops::lock_case,
             &crate::ADD_ITEM_PAUSES,
             pinned,
             |policy| {
@@ -390,6 +391,11 @@ impl Guarded<serde_json::Value> {
     }
 }
 
+/// How the guarded path locks a case: `case_ops::lock_case`, or
+/// `lock_case_for_resolution` for a verb that does not write the case's plan.
+pub(crate) type CaseLocker =
+    fn(&Path, &str) -> Result<sea_forge_case_runner::case_ops::case_guard::CaseLock, ForgeError>;
+
 /// The one path of a write verb that carries preconditions:
 /// `human_task.complete`, `case.add_item`, `approval.approve` and
 /// `approval.reject`. Call it on a blocking thread. In order:
@@ -405,10 +411,12 @@ impl Guarded<serde_json::Value> {
 /// A policy that failed to load is an error before `check` when the request pins
 /// its digest (`pinned`); otherwise `write` gets the failure and reports it where
 /// it needs the policy.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn guarded_case_write<C, T>(
     root: &std::path::Path,
     case_id: &str,
     policy_path: &std::path::Path,
+    lock: CaseLocker,
     pauses: &std::sync::Mutex<Vec<(PathBuf, Arc<crate::AdmissionPause>)>>,
     pinned: bool,
     check: impl FnOnce(
@@ -417,7 +425,7 @@ pub(crate) fn guarded_case_write<C, T>(
         -> Result<ControlFlow<crate::sfwp::precondition::RejectedAsStale, C>, ForgeError>,
     write: impl FnOnce(C, Result<AuthorityPolicyBundle, ForgeError>) -> Result<T, ForgeError>,
 ) -> Result<Guarded<T>, ForgeError> {
-    let _case_lock = sea_forge_case_runner::case_ops::lock_case(root, case_id)?;
+    let _case_lock = lock(root, case_id)?;
     // A case without a ledger is left without one: a stale request creates nothing.
     let ledger_id = format!("case-{case_id}");
     let _ledger = if root.join("ledgers").join(&ledger_id).is_dir() {
@@ -575,6 +583,7 @@ pub(crate) async fn human_task_complete(
             &root,
             &case_id_for_task,
             &policy_path,
+            sea_forge_case_runner::case_ops::lock_case,
             &crate::HUMAN_TASK_PAUSES,
             preconditions.policy_bundle_digest.is_some(),
             |policy| {

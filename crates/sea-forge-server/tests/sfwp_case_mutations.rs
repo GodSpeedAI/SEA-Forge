@@ -18,6 +18,7 @@
 use sea_forge_server::identity::{IdentityBinding, IdentityBindings};
 use sea_forge_server::{run, ServerConfig};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -2005,13 +2006,14 @@ fn assert_refusal(row: &dyn std::fmt::Debug, want: &Expected, response: &Value) 
                 .is_some_and(|e| e.contains("too many precondition records")),
             "{row:?}: {response}"
         ),
-        Expected::Unauthorized => {
-            assert!(response["error"].is_string(), "{row:?}: {response}");
-            assert_ne!(
-                response["outcome"], "rejected_as_stale",
-                "{row:?}: {response}"
-            );
-        }
+        // The denial's own words: a decision, a human completion, an added item.
+        Expected::Unauthorized => assert!(
+            response["error"].as_str().is_some_and(|e| {
+                e.contains("approval resolution is not authorized by policy")
+                    || e.contains("authority decision does not grant this action")
+            }),
+            "{row:?}: {response}"
+        ),
         Expected::Unloadable => assert_eq!(
             response["error_class"], "missing_config_error",
             "{row:?}: {response}"
@@ -2297,12 +2299,22 @@ fn expected_decision(row: DecideRow) -> Expected {
 /// resolvable by `operator_a`.
 async fn escalated_approval() -> (tempfile::TempDir, authenticated::Cell, String, String) {
     let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("authority")).unwrap();
+    escalate_in(root, ESCALATE_RULES).await
+}
+
+/// [`escalated_approval`] on a prepared cell, the episode run under
+/// `episode_rules`.
+async fn escalate_in(
+    root: tempfile::TempDir,
+    episode_rules: &str,
+) -> (tempfile::TempDir, authenticated::Cell, String, String) {
     let mut cell = authenticated::Cell::start(boot_config(root.path(), two_actors())).await;
     let resolver =
         authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
     let executor =
         authenticated::principal("operator_b", sea_forge_core::types::ActorRole::Operator);
-    let escalate = write_policy(root.path(), "escalate.yaml", ESCALATE_RULES);
+    let escalate = write_policy(root.path(), "escalate.yaml", episode_rules);
     fs::write(
         root.path().join("plan-decide.json"),
         serde_json::to_vec(&manual_sandbox_plan(root.path())).unwrap(),
@@ -2567,5 +2579,225 @@ async fn nothing_is_appended_to_a_case_between_its_check_and_its_decision() {
             at("approval_resolution") < at("competing_settlement"),
             "{kinds:?}"
         );
+    }
+}
+
+/// The bundle of the policy file at `path` under `root`, as a digest.
+fn digest_of_file(root: &Path, path: &str) -> String {
+    let mut bundle = sea_forge_authority::AuthorityPolicyBundle::load(&root.join(path)).unwrap();
+    bundle.refresh_policy_bundle_hash().unwrap();
+    bundle.policy_bundle_hash.unwrap()
+}
+
+/// An episode run under policy A, which allows resolving, while the operator's
+/// active policy is B, which does not: B stays, and B judges the approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_leaves_the_operators_active_policy_alone() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("authority")).unwrap();
+    write_policy(root.path(), ACTIVE_POLICY, ESCALATE_RULES);
+    let installed = fs::read(root.path().join(ACTIVE_POLICY)).unwrap();
+    let episode = format!("{ESCALATE_RULES}{RESOLVE_RULE}");
+    let (root, mut cell, case_id, approval_id) = escalate_in(root, &episode).await;
+    assert_eq!(
+        fs::read(root.path().join(ACTIVE_POLICY)).unwrap(),
+        installed
+    );
+
+    let resolver =
+        authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+    let response = cell
+        .call_for(
+            &resolver,
+            json!({
+                "verb": "approval_decide", "case_id": case_id, "approval_id": approval_id,
+                "decision": "approve", "request_id": format!("req-b-{}", line_nonce()),
+                "actor": actor_block("operator_a"),
+            }),
+        )
+        .await;
+    assert_refusal(&"judged by B", &Expected::Unauthorized, &response);
+}
+
+/// A cell with no active policy gets its configured one, never the episode's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_active_policy_is_published_from_the_configured_one() {
+    let root = tempfile::tempdir().unwrap();
+    let configured = format!("{ESCALATE_RULES}{REOPEN_RULE}");
+    write_policy(root.path(), "sea-forge-policy.yaml", &configured);
+    let (root, _cell, _case_id, _approval_id) = escalate_in(root, ESCALATE_RULES).await;
+    assert_eq!(
+        digest_of_file(root.path(), ACTIVE_POLICY),
+        digest_of_policy(root.path(), &configured)
+    );
+
+    // With no configured policy nothing is published.
+    let bare = tempfile::tempdir().unwrap();
+    let (bare, _cell, _case_id, _approval_id) = escalate_in(bare, ESCALATE_RULES).await;
+    assert!(!bare.path().join(ACTIVE_POLICY).exists());
+}
+
+/// Two episodes of one cell escalating at once publish one whole file.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_escalations_at_once_publish_the_configured_policy() {
+    let root = tempfile::tempdir().unwrap();
+    write_policy(root.path(), "sea-forge-policy.yaml", ESCALATE_RULES);
+    let escalate = write_policy(root.path(), "escalate.yaml", ESCALATE_RULES);
+    fs::write(
+        root.path().join("plan-two.json"),
+        serde_json::to_vec(&manual_sandbox_plan(root.path())).unwrap(),
+    )
+    .unwrap();
+    let mut cell = authenticated::Cell::start(boot_config(root.path(), two_actors())).await;
+    let proposer =
+        authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+    let executor =
+        authenticated::principal("operator_b", sea_forge_core::types::ActorRole::Operator);
+    let mut executions = Vec::new();
+    for _ in 0..2 {
+        let submitted = cell
+            .call_for(
+                &proposer,
+                json!({
+                    "verb": "submit", "plan": "plan-two.json", "policy": escalate,
+                    "entity": "operator_a", "process": "test", "timeout": 60,
+                    "request_id": format!("req-two-submit-{}", line_nonce()),
+                    "actor": actor_block("operator_a"),
+                }),
+            )
+            .await;
+        let request = json!({
+            "verb": "item_execute", "case_id": submitted["case_id"], "item_id": "task",
+            "policy": escalate, "timeout": 60,
+            "request_id": format!("req-two-exec-{}", line_nonce()),
+            "actor": actor_block("operator_b"),
+        });
+        let mut connection = cell.connect_for(&executor, &request).await;
+        executions.push(async move { connection.call(request).await });
+    }
+    let second = executions.pop().unwrap();
+    let first = executions.pop().unwrap();
+    let (first, second) = tokio::join!(first, second);
+    for response in [first, second] {
+        assert_eq!(
+            response["episodes"][0]["settlement_status"], "escalated",
+            "{response}"
+        );
+    }
+    assert_eq!(
+        digest_of_file(root.path(), ACTIVE_POLICY),
+        digest_of_policy(root.path(), ESCALATE_RULES)
+    );
+    let mut left: Vec<String> = fs::read_dir(root.path().join("authority"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, [".active-policy.lock", "active-policy.json"]);
+}
+
+/// Publish the case's files as generation 1 of the versioned store.
+fn publish_versioned(root: &Path, case_id: &str) {
+    fn walk(directory: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let storage = root.join(".case-storage").join(case_id);
+    let data = storage.join("generations/1/data");
+    let mut sources = Vec::new();
+    walk(&root.join("cases").join(case_id), &mut sources);
+    // A generation names its case index; a case that never had one gets an
+    // empty one.
+    let index = root.join(".case-index").join(format!("{case_id}.json"));
+    if !index.exists() {
+        fs::create_dir_all(index.parent().unwrap()).unwrap();
+        fs::write(&index, b"{}").unwrap();
+    }
+    sources.push(index);
+    let mut files = serde_json::Map::new();
+    for source in &sources {
+        let relative = source.strip_prefix(root).unwrap();
+        let bytes = fs::read(source).unwrap();
+        fs::create_dir_all(data.join(relative).parent().unwrap()).unwrap();
+        fs::write(data.join(relative), &bytes).unwrap();
+        files.insert(
+            relative.to_string_lossy().into_owned(),
+            json!(hex::encode(Sha256::digest(&bytes))),
+        );
+    }
+    let manifest = serde_json::to_vec(
+        &json!({"version": 1, "case_id": case_id, "generation": 1, "files": files}),
+    )
+    .unwrap();
+    fs::write(storage.join("generations/1/manifest.json"), &manifest).unwrap();
+    fs::write(
+        storage.join("current.json"),
+        serde_json::to_vec(&json!({
+            "version": 1, "case_id": case_id, "generation": 1,
+            "manifest_sha256": hex::encode(Sha256::digest(&manifest)),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// A published case's plan cannot be written, but its pending approval can
+/// still be approved or rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_published_cases_approval_is_decided_and_its_plan_stays_unwritable() {
+    for decision in ["approve", "reject"] {
+        let (root, mut cell, case_id, approval_id) = escalated_approval().await;
+        write_policy(
+            root.path(),
+            ACTIVE_POLICY,
+            &format!("{ESCALATE_RULES}{RESOLVE_RULE}"),
+        );
+        publish_versioned(root.path(), &case_id);
+        let resolver =
+            authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+
+        let refused = cell
+            .call_for(
+                &resolver,
+                json!({
+                    "verb": "case_add_item", "case_id": case_id,
+                    "item": {
+                        "plan_item_id": "extra", "name": "discretionary", "operations": [],
+                        "entry_criteria": [], "exit_criteria": [],
+                        "settlement_criteria": {"require_approval": true},
+                        "item_kind": "human_task", "markers": {"required": false},
+                        "max_instances": 1, "depends_on": []
+                    },
+                    "policy": "escalate.yaml",
+                    "request_id": format!("req-pub-add-{}", line_nonce()),
+                    "actor": actor_block("operator_a"),
+                }),
+            )
+            .await;
+        assert_eq!(refused["outcome"], "refused", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("versioned writer")),
+            "{refused}"
+        );
+
+        let response = cell
+            .call_for(
+                &resolver,
+                json!({
+                    "verb": "approval_decide", "case_id": case_id, "approval_id": approval_id,
+                    "decision": decision, "request_id": format!("req-pub-{}", line_nonce()),
+                    "actor": actor_block("operator_a"),
+                }),
+            )
+            .await;
+        assert_eq!(response["ok"], true, "{decision}: {response}");
     }
 }

@@ -1,23 +1,24 @@
 # Current status
 
-**Status revision:** 588
+**Status revision:** 589
 
-**Stage:** PR #280: no case ledger commit lands between a decision's check and its write (#268)
+**Stage:** PR #280: an episode never publishes the cell's policy; approvals on published cases resolve again
 
-**Summary:** The dispatcher commits to the case ledger without the case lock. The guarded path now holds the ledger's append lock from the check to the write; record_completion holds the case lock across its writes. The pinned-commit test dispatches one episode on each execution branch.
+**Summary:** An escalating episode records its bundle in the case ledger only. A missing authority/active-policy.json is published from cep_authority.policy (default sea-forge-policy.yaml), under a lock, never over an existing file and never from a request's policy path. approve and reject lock a versioned case without the legacy-writer demand; plan writes stay refused. The CLI run pipeline still mirrors its own --policy into active-policy.json and is unchanged.
 
 **Verified:**
 
-- Remote build worker: affected server targets passed (job 20261222-135556-0100f9, pinned test fixed in 20261222-140616-aad7cf)
-- Remote build worker mutations: removing either branch's pin, the ledger hold, or checking before the locks fails the matching test (20261222-141105-6740ec, 20261222-141555-69a555)
+- Remote build worker: server lib and ledger 408 passed (20261222-172941-eed62b); server targets passed (172403-bb3164, 175338-971aa4, 173334-1b8abe apart from the identity fixture fixed in 175338); case-runner and cli 236 passed (182858-92b003); conformance_m16 19 passed (183555-2918a3); server clippy 0 errors 0 own warnings (184137-bc6dda)
+- Mutation job 20261222-172626-baa7df: restoring episode publication and the legacy-writer lock fails all four new tests
+- security_v1_a_sec12_resource_rejection_cannot_settle_as_success fails on this worker (175732-992fc8), as before this change; it passed in CI for c7795d3d
 
 **Limits:**
 
-- Ledger crate tests and clippy not yet run for this revision
-- macOS and Windows not run
+- A cell whose only policy is a caller-supplied path now fails approvals closed until the operator configures one
+- macOS and Windows not run; CI not run for this revision
 
-**Next:** Episode publication of the cell policy, and approvals on versioned cases.
+**Next:** Push, then answer the review threads.
 
 **Evidence:**
 
-- jobs 20261222-135556-0100f9, 20261222-140616-aad7cf, 20261222-141105-6740ec, 20261222-141555-69a555
+- jobs 20261222-172626-baa7df, 172941-eed62b, 175338-971aa4, 182858-92b003, 183555-2918a3, 184137-bc6dda
