@@ -10,8 +10,8 @@ use std::{
     cell::RefCell,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    marker::PhantomData,
     path::{Path, PathBuf},
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -562,23 +562,14 @@ pub fn check_redaction(payload: &Value) -> Result<(), ForgeError> {
 
 thread_local! {
     /// The lock files this thread holds through [`LedgerStream::hold`].
-    static HELD_STREAMS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    static HELD_STREAMS: RefCell<Vec<(PathBuf, Weak<File>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A stream's append lock, kept by the thread that took it until dropped.
+/// A stream's append lock, kept by the thread that took it. Holds of one stream share the lock
+/// file: closing it, when the last of them drops, releases the lock.
 #[must_use]
 pub struct StreamHold {
-    held: Option<(File, PathBuf)>,
-    _thread_bound: PhantomData<*const ()>,
-}
-
-impl Drop for StreamHold {
-    fn drop(&mut self) {
-        // Closing the file releases the lock.
-        if let Some((_file, path)) = &self.held {
-            HELD_STREAMS.with(|held| held.borrow_mut().retain(|other| other != path));
-        }
-    }
+    _lock: Rc<File>,
 }
 
 pub struct LedgerStream {
@@ -1618,11 +1609,8 @@ impl LedgerStream {
     /// another. Every append goes through this lock, so none can fall between the
     /// read and the write.
     pub fn hold(&self) -> Result<StreamHold, ForgeError> {
-        if self.held_here() {
-            return Ok(StreamHold {
-                held: None,
-                _thread_bound: PhantomData,
-            });
+        if let Some(lock) = self.held_lock() {
+            return Ok(StreamHold { _lock: lock });
         }
         let file = OpenOptions::new()
             .create(true)
@@ -1635,20 +1623,31 @@ impl LedgerStream {
             .map_err(|error| ForgeError::io("lock ledger stream", error))?;
         let path = fs::canonicalize(self.lock_path())
             .map_err(|error| ForgeError::io("resolve ledger stream lock", error))?;
-        HELD_STREAMS.with(|held| held.borrow_mut().push(path.clone()));
-        Ok(StreamHold {
-            held: Some((file, path)),
-            _thread_bound: PhantomData,
-        })
+        let lock = Rc::new(file);
+        HELD_STREAMS.with(|held| {
+            let mut held = held.borrow_mut();
+            held.retain(|(_, other)| other.strong_count() > 0);
+            held.push((path, Rc::downgrade(&lock)));
+        });
+        Ok(StreamHold { _lock: lock })
     }
 
     /// Whether this thread holds the stream through [`Self::hold`]: locking it
     /// again would block on ourselves.
     fn held_here(&self) -> bool {
+        self.held_lock().is_some()
+    }
+
+    fn held_lock(&self) -> Option<Rc<File>> {
         HELD_STREAMS.with(|held| {
             let held = held.borrow();
-            !held.is_empty()
-                && fs::canonicalize(self.lock_path()).is_ok_and(|path| held.contains(&path))
+            if held.iter().all(|(_, lock)| lock.strong_count() == 0) {
+                return None;
+            }
+            let path = fs::canonicalize(self.lock_path()).ok()?;
+            held.iter()
+                .find(|(other, _)| *other == path)
+                .and_then(|(_, lock)| lock.upgrade())
         })
     }
 
@@ -2987,6 +2986,30 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let stream = LedgerStream::open(temp.path(), "case_reader", "reader-test").unwrap();
         (temp, stream)
+    }
+
+    #[test]
+    fn the_append_lock_is_kept_until_the_last_hold_drops() {
+        let (_temp, stream) = reader_stream();
+        let other = || {
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(stream.lock_path())
+                .unwrap();
+            file.try_lock().is_ok()
+        };
+        let first = stream.hold().unwrap();
+        let second = stream.hold().unwrap();
+        assert!(!other());
+        drop(first);
+        assert!(stream.held_here());
+        assert!(!other(), "the second hold still protects the stream");
+        drop(second);
+        assert!(!stream.held_here());
+        assert!(other());
     }
 
     fn replace_rows(stream: &LedgerStream, rows: &[LedgerEntry]) {
