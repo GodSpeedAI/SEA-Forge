@@ -4975,6 +4975,52 @@ pub async fn handle_request_as(
                     expected_digest: digest,
                 });
             }
+            // Stale first, like every other verb that takes preconditions
+            // (`add_item`, `decide`, `case.commit`): a caller whose view is
+            // already outdated is answered `rejected_as_stale` before the
+            // episode gate admits anything, instead of the gate's lifecycle
+            // refusal plus an admission record for a request that was stale.
+            // This read is outside the cross-process case lock, so it can only
+            // ever answer "stale" (a differing digest is stale whatever the
+            // lock would say); any error falls through to the locked evaluation
+            // in `human_task_complete`, which stays authoritative.
+            if let Some(precondition) = merged_preconditions.as_ref() {
+                // A policy path the request got wrong is not staleness: the
+                // verb answers it with its own error, as it did before this
+                // check existed.
+                let checked = match crate::agent_probe::resolve_policy_path(&state.root, &policy) {
+                    Ok(policy_path) => tokio::task::spawn_blocking({
+                        let root = state.root.clone();
+                        let case_id = case_id.clone();
+                        let precondition = precondition.clone();
+                        move || {
+                            crate::evaluate_case_preconditions(
+                                &root,
+                                &case_id,
+                                &precondition,
+                                Some(&policy_path),
+                            )
+                        }
+                    })
+                    .await
+                    .ok()
+                    .and_then(|result| result.ok())
+                    .flatten(),
+                    Err(_) => None,
+                };
+                if let Some(rejected) = checked {
+                    let response = serde_json::to_value(rejected).unwrap_or_else(
+                        |_| serde_json::json!({"error": "rejected_as_stale serialization failed"}),
+                    );
+                    record_outcome(
+                        state,
+                        request_id.as_deref(),
+                        "human_task.complete",
+                        &response,
+                    );
+                    return response;
+                }
+            }
             let actor = actor_id.unwrap_or("operator_local").to_string();
             let gate = admit_episode(
                 state,
@@ -5194,6 +5240,81 @@ pub struct AdmissionPause {
 
 static ADMISSION_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
     std::sync::Mutex::new(Vec::new());
+
+/// Parks registered for the `case.add_item` check pause (see
+/// [`pause_after_add_item_check`]).
+pub(crate) static ADD_ITEM_CHECK_PAUSES: std::sync::Mutex<
+    Vec<(std::path::PathBuf, Arc<AdmissionPause>)>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// Pop the registered pause for `root`, if any (registration is consumed).
+pub(crate) fn take_pause(
+    pauses: &std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>>,
+    root: &std::path::Path,
+) -> Option<Arc<AdmissionPause>> {
+    let mut all = pauses.lock().unwrap();
+    all.iter()
+        .position(|(r, _)| r == root)
+        .map(|i| all.remove(i).1)
+}
+
+/// Blocking twin of [`admission_pause`]: fire the registered pause and wait
+/// on the calling thread. The case-mutation closures run inside
+/// `spawn_blocking`, where blocking the thread is legal and a
+/// `Handle::block_on` wait drives the same tokio `Notify` the test awaits.
+pub(crate) fn fire_pause_sync(
+    pauses: &std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>>,
+    root: &std::path::Path,
+) {
+    let Some(pause) = take_pause(pauses, root) else {
+        return;
+    };
+    pause.reached.notify_one();
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.block_on(pause.resume.notified());
+    }
+}
+
+/// Test hook (#268 review, item 3): a cell whose root is registered here parks
+/// inside the `case.add_item` mutation — after the plan read and the
+/// precondition evaluation, before the commit — so a test can prove that a
+/// competing writer cannot land between the check and the commit.
+/// Unregistered cells (every production cell) never wait.
+#[doc(hidden)]
+pub fn pause_after_add_item_check(root: &std::path::Path) -> Arc<AdmissionPause> {
+    let pause = Arc::new(AdmissionPause {
+        reached: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    });
+    ADD_ITEM_CHECK_PAUSES
+        .lock()
+        .unwrap()
+        .push((root.to_path_buf(), pause.clone()));
+    pause
+}
+
+/// Parks registered for the `human_task.complete` check pause (see
+/// [`pause_after_human_task_check`]).
+pub(crate) static HUMAN_TASK_CHECK_PAUSES: std::sync::Mutex<
+    Vec<(std::path::PathBuf, Arc<AdmissionPause>)>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// Test hook (#268 review): a cell whose root is registered here parks inside
+/// the `human_task.complete` mutation — after the precondition evaluation,
+/// before the completion — so a test can prove that a competing writer cannot
+/// land in between. Unregistered cells (every production cell) never wait.
+#[doc(hidden)]
+pub fn pause_after_human_task_check(root: &std::path::Path) -> Arc<AdmissionPause> {
+    let pause = Arc::new(AdmissionPause {
+        reached: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    });
+    HUMAN_TASK_CHECK_PAUSES
+        .lock()
+        .unwrap()
+        .push((root.to_path_buf(), pause.clone()));
+    pause
+}
 
 #[doc(hidden)]
 pub fn pause_after_admission(root: &std::path::Path) -> Arc<AdmissionPause> {
@@ -5640,9 +5761,31 @@ struct LedgerRecordResolver<'a> {
     /// F-24: the case ledger is opened and read once per resolver — one scan
     /// covers a whole precondition bundle instead of one scan per record.
     entries: std::cell::RefCell<Option<std::sync::Arc<sea_forge_ledger::Entries>>>,
+    /// The request's policy, when the verb knows it. It is the only way a
+    /// `policy_bundle_digest` pin can be verified; `None` fails such a pin
+    /// closed as stale.
+    policy_path: Option<&'a Path>,
+}
+
+/// The digest of the policy bundle at `policy_path`, in the form
+/// `sea-forge-authority` records it on a decision: `sha256:<hex>` of the
+/// loaded bundle's canonical content. It is computed here, never read from the
+/// file's own `policy_bundle_hash` field, which nothing verifies on a v0.1
+/// policy.
+pub(crate) fn policy_bundle_digest_of(policy_path: &Path) -> Result<Option<String>, ForgeError> {
+    let mut bundle = AuthorityPolicyBundle::load(policy_path)?;
+    bundle.refresh_policy_bundle_hash()?;
+    Ok(bundle.policy_bundle_hash)
 }
 
 impl sfwp::precondition::RecordResolver for LedgerRecordResolver<'_> {
+    fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
+        match self.policy_path {
+            Some(path) => policy_bundle_digest_of(path),
+            None => Ok(None),
+        }
+    }
+
     fn resolve(&self, r#ref: &str) -> Result<Option<serde_json::Value>, ForgeError> {
         let (kind, id) = match r#ref.split_once(':') {
             Some(parts) => parts,
@@ -5725,6 +5868,7 @@ fn current_record_digest(
         root,
         case_id,
         entries: std::cell::RefCell::new(None),
+        policy_path: None,
     };
     let ref_ = format!("{kind}:{id}");
     let value = sfwp::precondition::RecordResolver::resolve(&resolver, &ref_).ok()??;
@@ -5735,15 +5879,20 @@ fn current_record_digest(
     })
 }
 
+/// Evaluate a precondition against the case's ledger. `policy_path` is the
+/// request's policy when the verb knows it; it is how a
+/// `policy_bundle_digest` pin is verified (`None` fails such a pin closed).
 pub(crate) fn evaluate_case_preconditions(
     root: &Path,
     case_id: &str,
     precondition: &sfwp::precondition::Precondition,
+    policy_path: Option<&Path>,
 ) -> Result<Option<sfwp::precondition::RejectedAsStale>, ForgeError> {
     let resolver = LedgerRecordResolver {
         root,
         case_id,
         entries: std::cell::RefCell::new(None),
+        policy_path,
     };
     sfwp::precondition::evaluate(precondition, &resolver)
 }
@@ -5770,10 +5919,13 @@ async fn decide(
 
     // Evaluate preconditions first — before any side effect.
     if let Some(precondition) = preconditions {
+        // A decision names no policy, so a `policy_bundle_digest` pin on it
+        // cannot be verified and fails closed.
         let resolver = LedgerRecordResolver {
             root: &state.root,
             case_id,
             entries: std::cell::RefCell::new(None),
+            policy_path: None,
         };
         match sfwp::precondition::evaluate(precondition, &resolver) {
             Ok(Some(rejected)) => {

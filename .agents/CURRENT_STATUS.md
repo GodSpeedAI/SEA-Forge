@@ -1,25 +1,23 @@
 # Current status
 
-**Status revision:** 583
+**Status revision:** 584
 
-**Stage:** PR #280 review fixes: cross-process CaseLock + FDE schema (#268)
+**Stage:** PR #280 review fixes: stale-first answer, enforced policy digest, one case lock over check and write (#268)
 
-**Summary:** Fixed both codex review findings on PR #280: (1) human_task_complete now holds the cross-process CaseLock continuously across precondition evaluation, episode-gate recheck, and complete_human_task_with on the same blocking thread; (2) added optional expected_digest and bounded preconditions (maxItems: 16) to HumanTaskCompleteRequest in contracts/fde/execution-episode-ref.v1.json and updated contracts/fde/DIGESTS.
+**Summary:** human_task_complete answers rejected_as_stale before episode admission; a policy_bundle_digest pin is evaluated against the active bundle's content hash (verbs that name no policy fail it closed); case_add_item holds the cross-process CaseLock from precondition check to commit, and a test now proves the same for human_task_complete.
 
 **Verified:**
 
-- Remote build worker 20261221-130656-ae8f0b: all 14 sfwp_case_mutations tests pass with cross-process CaseLock
-- Remote build worker 20261221-131438-489eb3: all 34 fde_contracts tests pass and cargo clippy -p sea-forge-server --tests --no-deps -- -D warnings exits 0
+- Remote build worker 20261222-022512-cffc7b: sea-forge-server --lib and 7 case/sfwp test targets, 377 passed, 0 failed
+- Remote build worker 20261222-021819-3a56cc: the four new behaviour tests pass as written and fail with their behaviour mutated out
+- Remote build worker 20261222-023147-890398: cargo clippy -p sea-forge-server --all-targets --all-features exits 0 with no sea-forge-server warnings
 
 **Limits:**
 
-- Contracts frozen before this change have no repeats field and are refused
-- No billed run has been made under the new design
+- The worker is ARM: clippy -D warnings stops on dead code in sea-forge-sandbox there, so the denied-warnings gate is left to CI
 
-**Next:** Wait for PR #280 CI green, merge #280, then update Horizon to send preconditions on human_task_complete.
+**Next:** Wait for PR #280 CI and review, then merge.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/sfwp/case_mutations.rs
-- contracts/fde/execution-episode-ref.v1.json
-- contracts/fde/DIGESTS
+- crates/sea-forge-server/tests/sfwp_case_mutations.rs

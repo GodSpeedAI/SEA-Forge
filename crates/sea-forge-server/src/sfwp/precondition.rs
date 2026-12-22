@@ -111,6 +111,17 @@ fn canonicalize(value: &serde_json::Value) -> serde_json::Value {
 /// if it does not exist), so its digest can be recomputed.
 pub trait RecordResolver {
     fn resolve(&self, r#ref: &str) -> Result<Option<serde_json::Value>, ForgeError>;
+
+    /// The digest of the policy bundle the request's authorization path will
+    /// evaluate, as `sea-forge-authority` records it on a decision
+    /// (`sha256:<hex>` of the bundle's canonical content). `None` — the
+    /// default — means the resolver does not know which bundle applies, so a
+    /// caller-supplied `policy_bundle_digest` fails closed as stale. Only
+    /// called when the request actually pinned a digest, so implementations may
+    /// load the bundle lazily.
+    fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
+        Ok(None)
+    }
 }
 
 /// Evaluate a precondition against current state. Returns `Ok(None)` when all
@@ -141,9 +152,115 @@ pub fn evaluate<R: RecordResolver>(
             });
         }
     }
+    // The caller's policy pin is enforced, never silently accepted. A resolver
+    // that does not know the active bundle answers `None`, which matches no
+    // pin, so the request is stale and nothing is written.
+    if let Some(expected) = &precondition.policy_bundle_digest {
+        let current = resolver.active_policy_bundle_digest()?;
+        if current.as_deref() != Some(expected.as_str()) {
+            changed.push(ChangedRecord {
+                r#ref: "policy_bundle".into(),
+                expected_digest: expected.clone(),
+                current_digest: current,
+            });
+        }
+    }
     if changed.is_empty() {
         Ok(None)
     } else {
         Ok(Some(RejectedAsStale::new(changed)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const PIN: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    const ACTIVE: &str = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+
+    /// A resolver that cannot know the active policy bundle (the default).
+    struct Unverifiable;
+    impl RecordResolver for Unverifiable {
+        fn resolve(&self, _: &str) -> Result<Option<serde_json::Value>, ForgeError> {
+            Ok(None)
+        }
+    }
+
+    /// A resolver that knows the active policy bundle's digest.
+    struct KnowsBundle;
+    impl RecordResolver for KnowsBundle {
+        fn resolve(&self, _: &str) -> Result<Option<serde_json::Value>, ForgeError> {
+            Ok(None)
+        }
+        fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
+            Ok(Some(ACTIVE.to_string()))
+        }
+    }
+
+    fn pinned(digest: &str) -> Precondition {
+        Precondition {
+            policy_bundle_digest: Some(digest.to_string()),
+            records: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_matching_policy_bundle_digest_passes() {
+        let rejected = evaluate(&pinned(ACTIVE), &KnowsBundle).unwrap();
+        assert!(rejected.is_none(), "{rejected:?}");
+    }
+
+    #[test]
+    fn a_differing_policy_bundle_digest_is_stale_with_the_policy_bundle_record() {
+        let rejected = evaluate(&pinned(PIN), &KnowsBundle).unwrap().unwrap();
+        assert_eq!(rejected.changed_records.len(), 1);
+        assert_eq!(rejected.changed_records[0].r#ref, "policy_bundle");
+        assert_eq!(rejected.changed_records[0].expected_digest, PIN);
+        assert_eq!(
+            rejected.changed_records[0].current_digest.as_deref(),
+            Some(ACTIVE)
+        );
+    }
+
+    #[test]
+    fn an_unverifiable_policy_bundle_digest_fails_closed() {
+        // The default resolver cannot verify any bundle, so the pin can never
+        // match: stale, with no current digest to report.
+        let rejected = evaluate(&pinned(PIN), &Unverifiable).unwrap().unwrap();
+        assert_eq!(rejected.changed_records.len(), 1);
+        assert_eq!(rejected.changed_records[0].r#ref, "policy_bundle");
+        assert_eq!(rejected.changed_records[0].expected_digest, PIN);
+        assert!(rejected.changed_records[0].current_digest.is_none());
+    }
+
+    #[test]
+    fn a_request_without_a_pin_is_not_made_stale_by_an_unverifiable_bundle() {
+        // Failing closed applies to a supplied pin only: a request that pins
+        // nothing is judged by its records alone, whatever the resolver knows.
+        let precondition = Precondition::default();
+        assert!(evaluate(&precondition, &Unverifiable).unwrap().is_none());
+    }
+
+    #[test]
+    fn record_and_policy_staleness_are_reported_together() {
+        let precondition = Precondition {
+            policy_bundle_digest: Some(PIN.to_string()),
+            records: vec![RecordDigest {
+                r#ref: "case:case-1".into(),
+                expected_digest: PIN.to_string(),
+            }],
+        };
+        struct KnownCase;
+        impl RecordResolver for KnownCase {
+            fn resolve(&self, _: &str) -> Result<Option<serde_json::Value>, ForgeError> {
+                Ok(Some(json!({"case_id": "case-1"})))
+            }
+        }
+        let rejected = evaluate(&precondition, &KnownCase).unwrap().unwrap();
+        assert_eq!(rejected.changed_records.len(), 2);
+        assert_eq!(rejected.changed_records[0].r#ref, "case:case-1");
+        assert_eq!(rejected.changed_records[1].r#ref, "policy_bundle");
     }
 }
