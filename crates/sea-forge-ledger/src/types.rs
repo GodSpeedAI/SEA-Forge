@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -556,6 +558,27 @@ pub fn check_redaction(payload: &Value) -> Result<(), ForgeError> {
         }
     }
     Ok(())
+}
+
+thread_local! {
+    /// The lock files this thread holds through [`LedgerStream::hold`].
+    static HELD_STREAMS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A stream's append lock, kept by the thread that took it until dropped.
+#[must_use]
+pub struct StreamHold {
+    held: Option<(File, PathBuf)>,
+    _thread_bound: PhantomData<*const ()>,
+}
+
+impl Drop for StreamHold {
+    fn drop(&mut self) {
+        // Closing the file releases the lock.
+        if let Some((_file, path)) = &self.held {
+            HELD_STREAMS.with(|held| held.borrow_mut().retain(|other| other != path));
+        }
+    }
 }
 
 pub struct LedgerStream {
@@ -1148,6 +1171,9 @@ impl LedgerStream {
             .write(true)
             .open(self.lock_path())
             .map_err(|error| ForgeError::io("open bounded ledger lock", error))?;
+        if self.held_here() {
+            return Ok(lock_file);
+        }
         let deadline = Instant::now() + BOUNDED_READER_LOCK_WAIT;
         loop {
             if Instant::now() >= deadline {
@@ -1586,6 +1612,46 @@ impl LedgerStream {
             .join("mmr.json")
     }
 
+    /// Take the stream's append lock and keep it, for a decision that reads the
+    /// stream and then writes: until the guard drops, this thread still reads and
+    /// appends to the stream, and every other writer waits, in this process or
+    /// another. Every append goes through this lock, so none can fall between the
+    /// read and the write.
+    pub fn hold(&self) -> Result<StreamHold, ForgeError> {
+        if self.held_here() {
+            return Ok(StreamHold {
+                held: None,
+                _thread_bound: PhantomData,
+            });
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.lock_path())
+            .map_err(|error| ForgeError::io("open ledger stream lock", error))?;
+        file.lock()
+            .map_err(|error| ForgeError::io("lock ledger stream", error))?;
+        let path = fs::canonicalize(self.lock_path())
+            .map_err(|error| ForgeError::io("resolve ledger stream lock", error))?;
+        HELD_STREAMS.with(|held| held.borrow_mut().push(path.clone()));
+        Ok(StreamHold {
+            held: Some((file, path)),
+            _thread_bound: PhantomData,
+        })
+    }
+
+    /// Whether this thread holds the stream through [`Self::hold`]: locking it
+    /// again would block on ourselves.
+    fn held_here(&self) -> bool {
+        HELD_STREAMS.with(|held| {
+            let held = held.borrow();
+            !held.is_empty()
+                && fs::canonicalize(self.lock_path()).is_ok_and(|path| held.contains(&path))
+        })
+    }
+
     fn lock_path(&self) -> PathBuf {
         self.root
             .join("ledgers")
@@ -1602,6 +1668,9 @@ impl LedgerStream {
         &self,
         operation: impl FnOnce() -> Result<T, ForgeError>,
     ) -> Result<T, ForgeError> {
+        if self.held_here() {
+            return operation();
+        }
         // Open read-only: flock works on a read-only descriptor, and readers must keep working
         // on a ledger they cannot write (a read-only mount, a restricted reader identity). When
         // there is no lock file no appender has ever run here, so there is nothing to wait for.
@@ -1634,6 +1703,9 @@ impl LedgerStream {
         &self,
         operation: impl FnOnce() -> Result<T, ForgeError>,
     ) -> Result<T, ForgeError> {
+        if self.held_here() {
+            return operation();
+        }
         let lock_file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -2044,6 +2116,9 @@ impl LedgerStream {
                 Ok(_) => {}
                 Err(error) => return Err(ForgeError::io("inspect ledger stream path", error)),
             }
+        }
+        if self.held_here() {
+            return self.verified_entries_unlocked();
         }
         let lock_file = OpenOptions::new()
             .read(true)

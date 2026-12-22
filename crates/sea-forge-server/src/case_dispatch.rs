@@ -543,6 +543,14 @@ fn record_completion(
     case: &mut Case,
     completion: Completion,
 ) -> Result<(), ForgeError> {
+    // One case write, from the settlement commit to the last event: a decision
+    // on the case sees all of it or none of it.
+    let _case_lock = match case_events.parent() {
+        Some(case_dir) => Some(
+            case_guard::CaseLock::acquire(case_dir).map_err(field_guard::Refusal::into_error)?,
+        ),
+        None => None,
+    };
     // F-03: a required item that escalated parks the case as awaiting approval
     // instead of being folded into `ItemFailed` → `TerminateCase`. The approval
     // stays resolvable and the CLI `resume` flow re-drives the case.

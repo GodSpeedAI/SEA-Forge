@@ -2293,7 +2293,9 @@ fn expected_decision(row: DecideRow) -> Expected {
     }
 }
 
-async fn run_decision(row: DecideRow) {
+/// A case parked on one pending approval, requested by `operator_b` and
+/// resolvable by `operator_a`.
+async fn escalated_approval() -> (tempfile::TempDir, authenticated::Cell, String, String) {
     let root = tempfile::tempdir().unwrap();
     let mut cell = authenticated::Cell::start(boot_config(root.path(), two_actors())).await;
     let resolver =
@@ -2341,9 +2343,16 @@ async fn run_decision(row: DecideRow) {
         .await;
     let approval_id = listed["approvals"][0]["approval_id"]
         .as_str()
-        .unwrap_or_else(|| panic!("{row:?}: no pending approval: {listed}"))
+        .unwrap_or_else(|| panic!("no pending approval: {listed}"))
         .to_owned();
 
+    (root, cell, case_id, approval_id)
+}
+
+async fn run_decision(row: DecideRow) {
+    let (root, mut cell, case_id, approval_id) = escalated_approval().await;
+    let resolver =
+        authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
     let (loaded, rewritten) = resolve_texts(row.rewrite);
     let loaded_digest = digest_of_policy(root.path(), &loaded);
     let rewritten_digest = digest_of_policy(root.path(), &rewritten);
@@ -2478,5 +2487,85 @@ async fn a_write_verb_on_a_case_that_does_not_exist_creates_no_lock_file() {
             })
             .unwrap_or_default();
         assert_eq!(locks, Vec::<String>::new(), "{request}: {response}");
+    }
+}
+
+/// A dispatcher commits settlements to the case ledger without the case lock.
+/// Such a commit cannot land between the comparison of a decision's digest and
+/// the decision it authorizes: it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_appended_to_a_case_between_its_check_and_its_decision() {
+    for approve in [true, false] {
+        let (root, mut cell, case_id, approval_id) = escalated_approval().await;
+        let resolver =
+            authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+        write_policy(
+            root.path(),
+            ACTIVE_POLICY,
+            &format!("{ESCALATE_RULES}{RESOLVE_RULE}"),
+        );
+        let request = |digest: &str| {
+            json!({
+                "verb": "approval_decide", "case_id": case_id, "approval_id": approval_id,
+                "decision": if approve { "approve" } else { "reject" }, "note": "race",
+                "request_id": format!("req-race-{}", line_nonce()),
+                "preconditions": {"records": [
+                    {"ref": format!("case:{case_id}"), "expected_digest": digest}
+                ]},
+                "actor": actor_block("operator_a"),
+            })
+        };
+        let probe = cell.call_for(&resolver, request(GARBAGE)).await;
+        let current = probe["changed_records"][0]["current_digest"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no case digest: {probe}"))
+            .to_string();
+
+        let wire = request(&current);
+        let pause = sea_forge_server::pause_after_check(root.path());
+        let mut connection = cell.connect_for(&resolver, &wire).await;
+        let call = tokio::spawn(async move { connection.call(wire).await });
+        tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+            .await
+            .expect("the decision passed its check");
+
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+        let (writer_root, stream_id) = (root.path().to_path_buf(), format!("case-{case_id}"));
+        std::thread::spawn(move || {
+            sea_forge_ledger::LedgerStream::open(&writer_root, stream_id, "dispatcher")
+                .unwrap()
+                .commit_typed("competing_settlement", vec![], &json!({}), vec![])
+                .unwrap();
+            let _ = done_tx.send(());
+        });
+        // Resume before asserting, so a regression fails here instead of hanging.
+        let during_check = tokio::time::timeout(Duration::from_millis(500), &mut done_rx).await;
+        pause.resume.notify_one();
+        during_check.expect_err("a commit landed between the check and the decision");
+
+        let response = tokio::time::timeout(Duration::from_secs(30), call)
+            .await
+            .expect("the decision finished")
+            .unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        tokio::time::timeout(Duration::from_secs(30), done_rx)
+            .await
+            .expect("the writer finished after the decision")
+            .unwrap();
+        let kinds: Vec<String> = read_jsonl(
+            &root
+                .path()
+                .join("ledgers")
+                .join(format!("case-{case_id}"))
+                .join("entries.jsonl"),
+        )
+        .iter()
+        .map(|entry| entry["record_kind"].as_str().unwrap().to_owned())
+        .collect();
+        let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap();
+        assert!(
+            at("approval_resolution") < at("competing_settlement"),
+            "{kinds:?}"
+        );
     }
 }

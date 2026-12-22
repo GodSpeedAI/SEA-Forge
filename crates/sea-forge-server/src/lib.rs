@@ -5239,6 +5239,18 @@ pub fn pause_after_commit_policy_load(root: &std::path::Path) -> Arc<AdmissionPa
     register_pause(&COMMIT_PAUSES, root)
 }
 
+/// Parks registered for the pause between the guarded path's check and its
+/// write (see [`pause_after_check`]).
+pub(crate) static CHECKED_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Test hook (#268): park the next guarded write on `root` after its
+/// preconditions were compared and before anything is written.
+#[doc(hidden)]
+pub fn pause_after_check(root: &std::path::Path) -> Arc<AdmissionPause> {
+    register_pause(&CHECKED_PAUSES, root)
+}
+
 /// Pop the registered pause for `root`, if any (registration is consumed).
 pub(crate) fn take_pause(
     pauses: &std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>>,

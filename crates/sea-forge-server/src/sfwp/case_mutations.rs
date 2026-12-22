@@ -32,6 +32,7 @@ use sea_forge_core::{
     errors::ForgeError,
     types::{ActorRole, PlanItem, TraceEvent},
 };
+use sea_forge_ledger::LedgerStream;
 use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -394,7 +395,8 @@ impl Guarded<serde_json::Value> {
 /// `approval.reject`. Call it on a blocking thread. In order:
 ///
 /// 1. the case id is valid and names a case, then the cross-process case lock
-///    (`lock_case`);
+///    (`lock_case`), then the append lock of the case ledger, which every writer
+///    of the case takes, those that hold no case lock included;
 /// 2. the policy is loaded, once;
 /// 3. `check` compares the preconditions with the locked case and that value; a
 ///    stale request is answered here and nothing else happens;
@@ -416,6 +418,13 @@ pub(crate) fn guarded_case_write<C, T>(
     write: impl FnOnce(C, Result<AuthorityPolicyBundle, ForgeError>) -> Result<T, ForgeError>,
 ) -> Result<Guarded<T>, ForgeError> {
     let _case_lock = sea_forge_case_runner::case_ops::lock_case(root, case_id)?;
+    // A case without a ledger is left without one: a stale request creates nothing.
+    let ledger_id = format!("case-{case_id}");
+    let _ledger = if root.join("ledgers").join(&ledger_id).is_dir() {
+        Some(LedgerStream::open(root, ledger_id, "sea-forge-server")?.hold()?)
+    } else {
+        None
+    };
     let loaded = AuthorityPolicyBundle::load(policy_path);
     // Test hook (#268 review). Unregistered cells never wait.
     crate::fire_pause_sync(pauses, root);
@@ -425,7 +434,11 @@ pub(crate) fn guarded_case_write<C, T>(
     };
     match check(loaded.as_ref().ok())? {
         ControlFlow::Break(rejected) => Ok(Guarded::Stale(rejected)),
-        ControlFlow::Continue(checked) => write(checked, loaded).map(Guarded::Done),
+        ControlFlow::Continue(checked) => {
+            // Test hook. Unregistered cells never wait.
+            crate::fire_pause_sync(&crate::CHECKED_PAUSES, root);
+            write(checked, loaded).map(Guarded::Done)
+        }
     }
 }
 
