@@ -46,7 +46,11 @@ pub fn install(root: &Path, bundle: &AuthorityPolicyBundle) -> Result<PathBuf, F
     let _lock = lock(root)?;
     let target = root.join(ACTIVE_POLICY);
     let staged = stage(root, bundle)?;
-    fs::rename(&staged, &target).map_err(|error| ForgeError::io("install active policy", error))?;
+    if let Err(error) = fs::rename(&staged, &target) {
+        // The policy it has stays; the copy goes.
+        let _ = fs::remove_file(&staged);
+        return Err(ForgeError::io("install active policy", error));
+    }
     Ok(target)
 }
 
@@ -67,13 +71,56 @@ fn lock(root: &Path) -> Result<File, ForgeError> {
 }
 
 fn stage(root: &Path, bundle: &AuthorityPolicyBundle) -> Result<PathBuf, ForgeError> {
+    let mut bundle = bundle.clone();
+    // It is read from any directory later, so its sources cannot be named from this one.
+    if bundle.version == "0.2" {
+        if let Some(base) = &mut bundle.source_base {
+            *base = std::path::absolute(&*base)
+                .map_err(|error| ForgeError::io("resolve policy sources", error))?;
+        }
+    }
     let staged = root
         .join("authority")
         .join(format!(".{}.tmp", ids::random_id("policy")?));
     let mut file =
         File::create_new(&staged).map_err(|error| ForgeError::io("stage active policy", error))?;
-    file.write_all(&serde_json::to_vec_pretty(bundle)?)
+    file.write_all(&serde_json::to_vec_pretty(&bundle)?)
         .and_then(|()| file.sync_all())
         .map_err(|error| ForgeError::io("stage active policy", error))?;
     Ok(staged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle() -> AuthorityPolicyBundle {
+        serde_json::from_value(serde_json::json!({ "version": "0.1", "rules": [] })).unwrap()
+    }
+
+    #[test]
+    fn the_sources_of_an_installed_policy_are_found_from_any_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut bundle = bundle();
+        bundle.version = "0.2".into();
+        bundle.source_base = Some("policies".into());
+        let installed = install(root.path(), &bundle).unwrap();
+        let read: serde_json::Value =
+            serde_json::from_slice(&fs::read(installed).unwrap()).unwrap();
+        let expected = std::env::current_dir().unwrap().join("policies");
+        assert_eq!(read["source_base"], expected.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_failed_install_leaves_no_copy() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(ACTIVE_POLICY).join("in-the-way")).unwrap();
+        assert!(install(root.path(), &bundle()).is_err());
+        let left = fs::read_dir(root.path().join("authority")).unwrap();
+        let copies = left.filter(|entry| {
+            let path = entry.as_ref().unwrap().path();
+            path.extension().is_some_and(|extension| extension == "tmp")
+        });
+        assert_eq!(copies.count(), 0);
+    }
 }
