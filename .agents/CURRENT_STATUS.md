@@ -1,23 +1,24 @@
 # Current status
 
-**Status revision:** 591
+**Status revision:** 592
 
-**Stage:** PR #280: decisions on two cases at once no longer wait for each other forever
+**Stage:** Issue #283: a CLI run no longer replaces the cell's active policy
 
-**Summary:** Keeping a stream's append lock now also takes the root's one turn (ledger-hold.lock), always first. Two guarded decisions that each kept their own ledger and read the other's could block forever (CodeRabbit on 7a9e833b).
+**Summary:** sea-forge run wrote its --policy bundle over authority/active-policy.json, so later approvals and unattended passes in the cell were decided by it. The CLI and the server now share one rule (sea-forge-authority active_policy): a run fills the file in only while the cell has none, and `sea-forge policy install` replaces it.
 
 **Verified:**
 
-- Remote build worker 20261222-193545-a8b4eb: sea-forge-ledger all targets, sfwp_case_mutations, conformance_approvals, case_templates_live, conformance_case_episode: 148 passed, 0 failed; ledger clippy 0 warnings
-- 20261222-194210-4978dc: the two-holder test passes, and times out with one turn per stream instead of per root
+- Remote build worker 20261223-190353-3a0131: sea-forge-cli and sea-forge-authority all targets, 660 passed; the 2 failures were in the new test file and are fixed
+- crates/sea-forge-cli/tests/active_policy_cli.rs on the worker: 2 passed after the fix
 
 **Limits:**
 
-- Guarded decisions of one cell run one after another
-- macOS and Windows not run; CI not run for this revision
+- The server's own tests of the shared rule run in CI, not yet locally
+- A cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
 
-**Next:** CI on the pushed head, then merge (#268, #282).
+**Next:** CI and review of the pull request, then merge.
 
 **Evidence:**
 
-- jobs 20261222-193545-a8b4eb, 20261222-194210-4978dc
+- crates/sea-forge-cli/tests/active_policy_cli.rs
+- crates/sea-forge-authority/src/active_policy.rs

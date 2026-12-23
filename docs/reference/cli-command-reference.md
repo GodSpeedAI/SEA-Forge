@@ -212,6 +212,14 @@ Completes a parked human task through the same authorized mutation path used by 
 sea-forge task complete <CASE_ID> <ITEM_ID> [--note <STRING>] [OPTIONS]
 ```
 
+### `sea-forge policy install`
+
+Check a policy bundle and make it the cell's active policy, which approvals and unattended passes are decided by. Replaces the one the cell has; a run never does.
+
+```sh
+sea-forge policy install <BUNDLE> [--root <DIR>]
+```
+
 ### `sea-forge approve` and `reject`
 
 Resolve a pending approval request.

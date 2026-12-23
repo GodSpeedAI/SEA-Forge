@@ -15,6 +15,7 @@ pub mod manager;
 pub mod mediated;
 pub mod memory;
 pub mod migrate;
+pub mod policy;
 pub mod project;
 pub mod recall;
 pub mod receipt_relay;
