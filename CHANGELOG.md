@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.3...v0.9.0) (2026-12-22)
+
+
+### Features
+
+* **experiment:** give agent finished tests and restore before grading ([#271](https://github.com/GodSpeedAI/SEA-Forge/issues/271)) ([#279](https://github.com/GodSpeedAI/SEA-Forge/issues/279)) ([fd758d0](https://github.com/GodSpeedAI/SEA-Forge/commit/fd758d058a2c0777a46d3b43e3af3a121f201812))
+* **experiment:** randomised pairs scored by share of passes ([#166](https://github.com/GodSpeedAI/SEA-Forge/issues/166)) ([#269](https://github.com/GodSpeedAI/SEA-Forge/issues/269)) ([9238bb5](https://github.com/GodSpeedAI/SEA-Forge/commit/9238bb5e811cc7d0c0bd1e4ccf63a085e129e07c))
+* **server:** accept optional preconditions and expected_digest on human_task_complete ([#268](https://github.com/GodSpeedAI/SEA-Forge/issues/268)) ([#280](https://github.com/GodSpeedAI/SEA-Forge/issues/280)) ([1d9f0bd](https://github.com/GodSpeedAI/SEA-Forge/commit/1d9f0bd21c4eb50d1f2b13e604afd026ff555123))
+
 ## [0.8.3](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.2...v0.8.3) (2026-12-20)
 
 
