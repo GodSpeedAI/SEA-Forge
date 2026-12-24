@@ -3478,18 +3478,14 @@ sod_rules:
     let binding = bundle.resolve_identity(&actor.actor_id, actor.role.clone());
     let engine = sea_forge_authority::PolicyAuthorityEngine::new(bundle)
         .expect("demote authority policy must validate");
-    let reg = register_verified(RegistrationInput {
-        artifact_id: "art_demote_parent".into(),
-        artifact_type: ArtifactType::KnowledgeNote,
-        content_identity: sha256_bytes(b"demote-parent-content"),
-        origin_type: OriginType::Human,
-        actor_id: "operator".into(),
+    let reg = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_demote_parent", "demote_parent_seed"),
+        name: "demote_parent.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_1".into()],
         source_run_ids: vec!["run_1".into()],
-        source_evidence_refs: vec!["ev_1".into()],
-        rights_profile: Some(default_rights_profile()),
-        license: "internal".into(),
-        semantic_refs: vec![],
-        semantic_model_ref: None,
+        case_id: "case_1".into(),
         derived_from: vec![],
         created_at: "now".into(),
     })
@@ -3527,11 +3523,13 @@ sod_rules:
     demote_in.to_stage = ArtifactStage::Intellectual;
     let mut demote_profile = profile(TransitionKind::Demote);
     demote_profile.profile_ref = "demote@1".into();
-    demote_profile.from_stage = ArtifactStage::Product;
-    demote_profile.to_stage = ArtifactStage::Intellectual;
     demote_in.gate_profile_ref = demote_profile.profile_ref.clone();
     demote_in.gate_profile_hash = sea_forge_ledger::types::hash_canonical(&demote_profile).unwrap();
-    let action = canonical_transition_action(&demote_in, &[reg.license.clone()], &demote_profile);
+    let action = canonical_transition_action(
+        &demote_in,
+        std::slice::from_ref(&reg.license),
+        &demote_profile,
+    );
     let decision = engine
         .evaluate(sea_forge_authority::AuthorityEvaluation {
             actor: &actor,
@@ -3654,7 +3652,7 @@ sod_rules:
         vec![d0.transition_token_id.clone()],
     );
     let s2 = transition(valid_resynth).unwrap();
-    let states = rebuild(&[reg.clone()], &[s1, p1, d1, d0, s2]).unwrap();
+    let states = rebuild(std::slice::from_ref(&reg), &[s1, p1, d1, d0, s2]).unwrap();
     assert_eq!(
         states[&reg.artifact_id].recognized_stage,
         ArtifactStage::Intellectual
@@ -3663,34 +3661,26 @@ sod_rules:
 
 #[test]
 fn rebuild_fork_key_preserves_artifact_and_parent_boundaries() {
-    let reg_ab = register_verified(RegistrationInput {
-        artifact_id: "a:b".into(),
-        artifact_type: ArtifactType::KnowledgeNote,
-        content_identity: sha256_bytes(b"ab-content"),
-        origin_type: OriginType::Human,
-        actor_id: "operator".into(),
+    let reg_ab = register(ArtifactRegistrationInput {
+        descriptor: descriptor("a:b", "ab_seed"),
+        name: "ab.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_ab".into()],
         source_run_ids: vec!["run_ab".into()],
-        source_evidence_refs: vec!["ev_ab".into()],
-        rights_profile: Some(default_rights_profile()),
-        license: "internal".into(),
-        semantic_refs: vec![],
-        semantic_model_ref: None,
+        case_id: "case_ab".into(),
         derived_from: vec![],
         created_at: "now".into(),
     })
     .unwrap();
-    let reg_a = register_verified(RegistrationInput {
-        artifact_id: "a".into(),
-        artifact_type: ArtifactType::KnowledgeNote,
-        content_identity: sha256_bytes(b"a-content"),
-        origin_type: OriginType::Human,
-        actor_id: "operator".into(),
+    let reg_a = register(ArtifactRegistrationInput {
+        descriptor: descriptor("a", "a_seed"),
+        name: "a.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_a".into()],
         source_run_ids: vec!["run_a".into()],
-        source_evidence_refs: vec!["ev_a".into()],
-        rights_profile: Some(default_rights_profile()),
-        license: "internal".into(),
-        semantic_refs: vec![],
-        semantic_model_ref: None,
+        case_id: "case_a".into(),
         derived_from: vec![],
         created_at: "now".into(),
     })

@@ -3747,6 +3747,8 @@ pub struct ArtifactState {
     pub identity_status: IdentityStatus,
     pub lifecycle_status: LifecycleStatus,
 }
+type RebuiltArtifacts = (BTreeMap<String, ArtifactState>, BTreeMap<String, String>);
+
 pub fn rebuild(
     registrations: &[ArtifactRegistrationRecord],
     tokens: &[TransitionToken],
@@ -3757,7 +3759,7 @@ pub fn rebuild(
 fn rebuild_with_heads(
     registrations: &[ArtifactRegistrationRecord],
     tokens: &[TransitionToken],
-) -> Result<(BTreeMap<String, ArtifactState>, BTreeMap<String, String>), ForgeError> {
+) -> Result<RebuiltArtifacts, ForgeError> {
     let registrations_by_id: BTreeMap<&str, &ArtifactRegistrationRecord> = registrations
         .iter()
         .map(|registration| (registration.artifact_id.as_str(), registration))
