@@ -602,7 +602,10 @@ fn conformance_m8_cli_rejects_caller_governance_refs_before_side_effects() {
 #[test]
 fn conformance_m8_cli_capitalize_commits_one_pending_and_approval_then_exits_5() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("state");
+    // The cell is reached through a symlink, as every temp path is on macOS.
+    fs::create_dir(temp.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(temp.path().join("real"), temp.path().join("link")).unwrap();
+    let root = temp.path().join("link").join("state");
     let policy_path = temp.path().join("policy.yaml");
     fs::write(
         &policy_path,

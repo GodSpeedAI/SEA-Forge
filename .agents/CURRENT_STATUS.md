@@ -1,23 +1,20 @@
 # Current status
 
-**Status revision:** 603
+**Status revision:** 604
 
-**Stage:** Issue #289 (Artifact-IP 3/3, IP-1, X11, IP-8): align CAS pin conflict error_class test and sync #291
+**Stage:** Artifact-IP (#176, #287-#289) and the installer manifest (#149) combined in PR #292
 
-**Summary:** Updated conformance_m8_sfwp_cas_pin_and_ip1_refuses_plain_receipt_registration to assert the typed artifact_pin_conflict error_class on stale expected_digest CAS pin refusal, and synced feat/289-artifact-ip-cas-and-wp22-removal with origin/feat/288-artifact-ip-sfwp (6a3e136a).
+**Summary:** Combined PRs #290, #291, #292 and #286 so they need one CI round. Fixed on the way: a transition holds the artifact-ip ledger from its uniqueness check to its append, an activation pin holds it from compare to swap, the server mints transition workspaces under the canonical cell root as the CLI does (resume refused a cell reached through a symlink, which is every macOS temp path), and the package workflow retries a busy hdiutil attach, which had failed the v0.9.1 macOS package.
 
 **Verified:**
 
-- cargo fmt --all -- --check and scripts/check-agent-context.sh passed locally; full workspace lint and cross-platform tests run in PR #292 CI
+- cargo fmt --all --check: clean
 
 **Limits:**
 
-- Remote build worker oracle-build failed closed with source digest mismatch (exit 4) on git worktree sync; full clippy and test verification runs in PR CI
-- Carried forward: a cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
-- IP-7 (Horizon AN-0/AN-2 desk-door list ordering) superseded by Horizon Desk #76-#84 shipped in horizon-v0.4.0
+- The new race and symlink tests had not finished when this entry was written; CI of PR #292 is the evidence
+- OQ1 cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks remain NOT_RUN (require real tailnet and multi-OS browsers)
+- A cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
+- No separate sxr binary is published by RealityTrace (realitytrace CLI is installed; gap line notes the naming difference)
 
-**Next:** Verify PR #292 passes CI and CodeRabbit review, retarget onto main after #291 merges, squash-merge, and close #176.
-
-**Evidence:**
-
-- crates/sea-forge-server/tests/conformance_m8_artifact.rs
+**Next:** CI and review of PR #292, then merge and close #176, #287, #288, #289.

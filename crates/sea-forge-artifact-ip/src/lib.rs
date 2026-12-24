@@ -101,6 +101,8 @@ pub fn pin_artifact_cas(
         ));
     }
     let stream = LedgerStream::open(root, "artifact-ip", actor)?;
+    // Compare and swap are one step: no other pin can land between them.
+    let _hold = stream.hold()?;
     stream.verify()?;
     let entries = stream.read_entries()?;
     let registered = entries.iter().any(|entry| {

@@ -433,6 +433,12 @@ pub(crate) fn transition_artifact(
         ));
     }
 
+    // The approval decision binds the run workspace path, and the CLI resumes the
+    // case under the canonical root, so mint it under that same path.
+    let root = &root
+        .canonicalize()
+        .map_err(|e| ForgeError::io("canonicalize state root", e))?;
+
     // Preflight before profile ledgering, authority records, or case creation:
     // rejected transitions leave no case, run, or token side effects.
     let (registrations, tokens) = load_ledger_records(root, &caller.actor_id)?;

@@ -3984,3 +3984,42 @@ fn x11_per_artifact_cas_pin_enforces_expected_digest_and_uniqueness() {
         "got: {err_dup_op}"
     );
 }
+
+#[test]
+fn x11_concurrent_pins_from_one_digest_swap_once() {
+    const WRITERS: usize = 6;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (registration, _) = ledgered_chain_through_product(root, "art_pin_race");
+    let start = std::sync::Barrier::new(WRITERS);
+    let swapped = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let (start, artifact_id) = (&start, registration.artifact_id.clone());
+                scope.spawn(move || {
+                    start.wait();
+                    pin_artifact_cas(
+                        root,
+                        "operator",
+                        ArtifactPinInput {
+                            artifact_id,
+                            expected_digest: None,
+                            new_digest: format!("digest_{writer}"),
+                            case_id: "case_pin".into(),
+                            run_id: format!("run_pin_{writer}"),
+                            operation_id: format!("op_pin_{writer}"),
+                            pinned_at: None,
+                        },
+                    )
+                    .is_ok()
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap())
+            .filter(|swapped| *swapped)
+            .count()
+    });
+    assert_eq!(swapped, 1, "one pin wins from the same expected digest");
+}

@@ -428,7 +428,12 @@ jobs:
           dmg="dist/sea-forge-${VERSION}-macos-${LABEL}.dmg"
           built=$(shasum -a 256 "$pkg" | cut -d' ' -f1)
           mnt=$(mktemp -d /tmp/sfdmg.XXXXXX)
-          hdiutil attach -nobrowse -readonly -noverify -noautoopen -mountpoint "$mnt" "$dmg"
+          # A busy runner refuses the attach with "Resource temporarily unavailable".
+          for attempt in 1 2 3 4 5; do
+            hdiutil attach -nobrowse -readonly -noverify -noautoopen -mountpoint "$mnt" "$dmg" && break
+            [ "$attempt" -lt 5 ] || { echo "::error::hdiutil attach failed 5 times"; exit 1; }
+            sleep $((attempt * 5))
+          done
           inside=$(shasum -a 256 "$mnt/sea-forge-${VERSION}-macos-${LABEL}.pkg" | cut -d' ' -f1)
           ls "$mnt"
           hdiutil detach "$mnt"

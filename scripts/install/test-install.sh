@@ -111,7 +111,7 @@ bad=$(grep -v '^#' "$m" | awk -F'\t' '$1=="asset" && ($8 !~ /^[0-9a-f]{64}$/ || 
 [ -z "$bad" ] && ok "manifest rows have 9 fields and 64-hex sha256" || nok "manifest malformed rows: $bad"
 for a in x86_64 aarch64; do
     n=$(grep -c "^asset${TAB}[a-z-]*${TAB}[a-z]*${TAB}[^${TAB}]*${TAB}[^${TAB}]*${TAB}${a}${TAB}" "$m")
-    [ "$n" -eq 4 ] && ok "manifest has 4 assets for $a" || nok "manifest has 4 assets for $a (got $n)"
+    [ "$n" -eq 6 ] && ok "manifest has 6 assets for $a" || nok "manifest has 6 assets for $a (got $n)"
 done
 H=$T/h9; mkdir -p "$H"
 GODSPEED_MANIFEST=$m HOME=$H GODSPEED_PREFIX=$H/p GODSPEED_BIN_DIR=$H/b GODSPEED_UNAME_S=Linux GODSPEED_UNAME_M=aarch64 sh "$installer" --list 2>&1 | grep -q "GAP: sxr" \
