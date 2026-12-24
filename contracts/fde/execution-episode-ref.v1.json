@@ -264,6 +264,38 @@
         "timeout": {
           "type": "integer",
           "minimum": 1
+        },
+        "expected_digest": {
+          "$ref": "#/$defs/text"
+        },
+        "preconditions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy_bundle_digest": {
+              "$ref": "#/$defs/text"
+            },
+            "records": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ref",
+                  "expected_digest"
+                ],
+                "properties": {
+                  "ref": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "expected_digest": {
+                    "$ref": "#/$defs/text"
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "description": "Existing verb; listed because completing the last item is a path to a terminal state and is gated by CLOSE_DISPOSITION_REQUIRED like every other path (R11)."

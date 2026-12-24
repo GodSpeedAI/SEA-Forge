@@ -235,6 +235,30 @@ pub async fn execute_with_permission_broker(
     cancel: impl Fn() -> bool + Send + Sync + 'static,
     permission_broker: Option<AcpApprovalBroker>,
 ) -> Result<DelegationResult, ForgeError> {
+    execute_under(
+        None,
+        config,
+        request,
+        resolver,
+        episode,
+        cancel,
+        permission_broker,
+    )
+    .await
+}
+
+/// [`execute_with_permission_broker`] under an already loaded policy, when the
+/// caller pinned one: `request.policy_path` is then not read again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_under(
+    pinned: Option<&AuthorityPolicyBundle>,
+    config: &ServerConfig,
+    request: DelegationRequest<'_>,
+    resolver: &dyn CredentialResolver,
+    episode: DelegationEpisodeContext<'_>,
+    cancel: impl Fn() -> bool + Send + Sync + 'static,
+    permission_broker: Option<AcpApprovalBroker>,
+) -> Result<DelegationResult, ForgeError> {
     let endpoint_id = request.endpoint_id;
     let instruction = request.instruction;
 
@@ -358,8 +382,7 @@ pub async fn execute_with_permission_broker(
         request.max_turns,
         request.token_budget,
     );
-    let policy = resolve_policy_path(&config.root, request.policy_path)?;
-    let bundle = AuthorityPolicyBundle::load(&policy)?;
+    let bundle = policy_in_force(pinned, &config.root, request.policy_path)?;
     let engine = PolicyAuthorityEngine::new(bundle.clone())?;
     let actor = Actor {
         actor_id: request.entity.into(),
@@ -847,6 +870,7 @@ pub async fn execute_with_permission_broker(
     // `verify_swe_seed_completion` at read time.
     if !evidence.harvested_refs.is_empty() {
         if let Err(error) = submit_swe_seed_declaration(
+            pinned,
             &config.root,
             request.policy_path,
             request.entity,
@@ -896,8 +920,21 @@ pub async fn execute_with_permission_broker(
 /// call). No local fallback: an unavailable authority surfaces as
 /// `settlement_authority_unavailable` and this function returns without
 /// declaring anything.
+/// The pinned policy, else the one `policy_path` holds now.
+fn policy_in_force(
+    pinned: Option<&AuthorityPolicyBundle>,
+    root: &Path,
+    policy_path: &str,
+) -> Result<AuthorityPolicyBundle, ForgeError> {
+    match pinned {
+        Some(bundle) => Ok(bundle.clone()),
+        None => AuthorityPolicyBundle::load(&resolve_policy_path(root, policy_path)?),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn submit_swe_seed_declaration(
+    pinned: Option<&AuthorityPolicyBundle>,
     root: &Path,
     policy_path: &str,
     entity: &str,
@@ -911,8 +948,7 @@ async fn submit_swe_seed_declaration(
     execution_started_at: &str,
     caller: &Actor,
 ) -> Result<(), ForgeError> {
-    let policy = resolve_policy_path(root, policy_path)?;
-    let bundle = AuthorityPolicyBundle::load(&policy)?;
+    let bundle = policy_in_force(pinned, root, policy_path)?;
     let descriptor = bundle.strong_settlement_authority()?.clone();
     let declarer_role = descriptor
         .permitted_declarer_roles
@@ -920,7 +956,7 @@ async fn submit_swe_seed_declaration(
         .cloned()
         .ok_or_else(|| ForgeError::Config {
             class: "settlement_authority_config_error",
-            path: policy.clone(),
+            path: root.join(policy_path),
             message: "strong settlement authority declares no permitted role".into(),
         })?;
     // The SWE_SEED transport is an external declarer, so this declaration must pass the settlement gate
@@ -2642,6 +2678,7 @@ mod started_command_failure_tests {
 
     async fn submit(root: &Path, caller: &Actor) -> Result<(), ForgeError> {
         submit_swe_seed_declaration(
+            None,
             root,
             "policy.yaml",
             "agent-x",

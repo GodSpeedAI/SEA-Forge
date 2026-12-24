@@ -59,14 +59,10 @@ use std::time::Duration;
 use sea_forge_core::types::ActorRole;
 use tokio::sync::Semaphore;
 
+use crate::active_policy::ACTIVE_POLICY;
 use crate::config::SupervisorConfig;
 use crate::sfwp::case_mutations::{advance, AdvanceCaller};
 use crate::ServerState;
-
-/// The cell's active authority policy — the same spelling the approval
-/// resolution path authorizes against (`<root>/authority/active-policy.json`,
-/// see `lib.rs::decide`); F-16 resolution keeps it cell-relative.
-const ACTIVE_POLICY: &str = "authority/active-policy.json";
 
 /// Episode timeout for an unattended pass: bounded and modest so a poll wave
 /// can never pin a shared run-pool permit for the protocol maximum.

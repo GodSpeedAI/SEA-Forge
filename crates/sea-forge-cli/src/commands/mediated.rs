@@ -20,7 +20,7 @@ pub use sea_forge_case_runner::case_ops::mediation::{
 pub fn policy_path(root: &Path, explicit: Option<&Path>) -> std::path::PathBuf {
     explicit
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| root.join("authority/active-policy.json"))
+        .unwrap_or_else(|| root.join(sea_forge_authority::active_policy::ACTIVE_POLICY))
 }
 
 fn verified_assurance(

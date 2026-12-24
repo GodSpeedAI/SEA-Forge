@@ -88,10 +88,16 @@ fn seed_cell(root: &Path) {
 async fn boot() -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     seed_cell(root.path());
-    let socket = root.path().join("sfwp.sock");
-    let mut config = ServerConfig::load(&root.path().join("server.yaml"))
+    let socket = serve(root.path()).await;
+    (root, socket)
+}
+
+/// Run a server on the seeded cell at `root`.
+async fn serve(root: &Path) -> PathBuf {
+    let socket = root.join("sfwp.sock");
+    let mut config = ServerConfig::load(&root.join("server.yaml"))
         .expect("seeded server.yaml must load as a real ServerConfig");
-    config.root = root.path().to_path_buf();
+    config.root = root.to_path_buf();
     config.socket_path = socket.clone();
 
     tokio::spawn(async move {
@@ -104,7 +110,7 @@ async fn boot() -> (tempfile::TempDir, PathBuf) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(socket.exists(), "server socket must appear");
-    (root, socket)
+    socket
 }
 
 /// A minimal line-delimited JSON client over the Unix socket (the shared
@@ -533,4 +539,146 @@ async fn commit_without_the_operator_identity_is_refused_with_no_case() {
         .map(|d| d.count())
         .unwrap_or(0);
     assert_eq!(cases_before, cases_after, "refusal must create no case");
+}
+
+/// A template whose commit itself dispatches one episode on each execution
+/// branch: a sandboxed write and an agent delegation, neither manual.
+const DISPATCHING_REF: &str = "pinned-dispatch@0.1.0";
+const DISPATCHING_TEMPLATE: &str = r#"name: pinned-dispatch
+version: 0.1.0
+description: one episode on each execution branch, dispatched by the commit
+parameters: {}
+plan:
+  items:
+    - plan_item_id: write
+      name: write
+      item_kind: sandboxed_task
+      sandbox_class: local
+      markers:
+        required: true
+      operations:
+        - kind: write_file
+          path: work/pinned.md
+          content_hint: pinned
+      settlement_criteria:
+        required_artifacts: ["work/pinned.md"]
+    - plan_item_id: delegate
+      name: delegate
+      item_kind: agent_task
+      markers:
+        required: true
+      operations:
+        - kind: agent_task
+          endpoint_ref: unreachable
+          instruction: say hello
+          max_turns: 2
+      settlement_criteria:
+        require_exit_zero: true
+"#;
+
+/// A cell that can dispatch [`DISPATCHING_REF`]: its policy allows both
+/// episodes, and the agent endpoint is a closed loopback port, so the episode is
+/// authorized and then fails to connect.
+async fn boot_dispatching() -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    seed_cell(root.path());
+    std::fs::write(
+        root.path()
+            .join("templates")
+            .join("pinned-dispatch@0.1.0.yaml"),
+        DISPATCHING_TEMPLATE,
+    )
+    .unwrap();
+    let append = |name: &str, text: &str| {
+        let path = root.path().join(name);
+        let mut content = std::fs::read_to_string(&path).unwrap();
+        content.push_str(text);
+        std::fs::write(path, content).unwrap();
+    };
+    append(
+        "server.yaml",
+        "agent:\n  endpoints:\n    - id: unreachable\n      kind: open_ai_compatible\n      base_url: http://127.0.0.1:1\n      default_model: fixture\n      allow_loopback_test: true\n      timeout_secs: 3\n",
+    );
+    append(
+        "authority/active-policy.json",
+        "\n  - name: allow-agent-task\n    verdict: allow\n    actor_role: operator\n    operation_kind: agent_task\npolicy_surfaces:\n  external_api:\n    mode: deny-by-default\n    allow_hosts: [\"127.0.0.1\"]\n",
+    );
+    let socket = serve(root.path()).await;
+    (root, socket)
+}
+
+/// The policy `case.commit` is pinned to is the policy it commits under: a
+/// matching pin succeeds, another one is stale, and replacing the file after
+/// the check changes nothing about what the commit's episodes are allowed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_runs_under_the_one_policy_its_pin_was_compared_with() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Matching,
+        Other,
+        ReplacedAfterCheck,
+    }
+    for case in [Case::Matching, Case::Other, Case::ReplacedAfterCheck] {
+        let (root, socket) = boot_dispatching().await;
+        let mut client = Client::connect(&socket).await;
+        let active = root.path().join("authority/active-policy.json");
+        let mut bundle = sea_forge_authority::AuthorityPolicyBundle::load(&active).unwrap();
+        bundle.refresh_policy_bundle_hash().unwrap();
+        let digest = if case == Case::Other {
+            format!("sha256:{}", "2".repeat(64))
+        } else {
+            bundle.policy_bundle_hash.unwrap()
+        };
+        let commit = json!({
+            "verb": "case_commit", "actor": actor_block(),
+            "template_ref": DISPATCHING_REF, "params": {},
+            "policy": "authority/active-policy.json",
+            "entity": OPERATOR_ACTOR, "process": "case_templates_live",
+            "request_id": format!("req-commit-pin-{case:?}"),
+            "preconditions": {"policy_bundle_digest": digest},
+        });
+        let response = if case == Case::ReplacedAfterCheck {
+            let pause = sea_forge_server::pause_after_commit_policy_load(root.path());
+            let call = tokio::spawn(async move { client.call(commit).await });
+            tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
+                .await
+                .expect("the commit reached its pause");
+            std::fs::write(&active, "version: \"0.1\"\nrules: []\n").unwrap();
+            pause.resume.notify_one();
+            call.await.unwrap()
+        } else {
+            client.call(commit).await
+        };
+        if case == Case::Other {
+            assert_eq!(response["outcome"], "rejected_as_stale", "{response}");
+            assert_eq!(response["changed_records"][0]["ref"], "policy_bundle");
+            continue;
+        }
+        let case_id = response["case_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{case:?}: {response}"));
+        let decisions: Vec<(String, String)> = std::fs::read_to_string(
+            root.path()
+                .join("ledgers")
+                .join(format!("case-{case_id}"))
+                .join("entries.jsonl"),
+        )
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["record_kind"] == "authority_decision")
+        .map(|entry| {
+            (
+                entry["payload"]["operation"].to_string(),
+                entry["payload"]["verdict"].to_string(),
+            )
+        })
+        .collect();
+        assert_eq!(decisions.len(), 2, "{case:?}: {decisions:?} {response}");
+        assert_ne!(decisions[0].0, decisions[1].0, "{case:?}: {decisions:?}");
+        assert!(
+            decisions.iter().all(|(_, verdict)| verdict == "\"allow\""),
+            "{case:?}: {decisions:?}"
+        );
+    }
 }

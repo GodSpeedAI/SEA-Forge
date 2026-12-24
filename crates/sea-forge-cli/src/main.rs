@@ -226,6 +226,11 @@ enum Command {
         #[arg(long, default_value = ".sea-forge")]
         root: PathBuf,
     },
+    /// The cell's active policy: what approvals and unattended passes are decided by.
+    Policy {
+        #[command(subcommand)]
+        action: PolicyCommand,
+    },
     /// Export selected runs (and optionally templates) to a federation bundle.
     Export {
         #[arg(long, default_value = ".sea-forge")]
@@ -634,6 +639,16 @@ enum SelfModelCommand {
     Show {
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyCommand {
+    /// Check a policy bundle and make it the active policy, replacing the one the cell has.
+    Install {
+        bundle: PathBuf,
+        #[arg(long, default_value = ".sea-forge")]
+        root: PathBuf,
     },
 }
 
@@ -1065,6 +1080,9 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                 commands::env::show(&root, &reference).map_err(|e| (1, e))
             }
         },
+        Command::Policy {
+            action: PolicyCommand::Install { bundle, root },
+        } => commands::policy::install(&root, &bundle).map_err(|e| (1, e)),
         Command::Export {
             root,
             policy,

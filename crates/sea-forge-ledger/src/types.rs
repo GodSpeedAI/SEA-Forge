@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -556,6 +558,58 @@ pub fn check_redaction(payload: &Value) -> Result<(), ForgeError> {
         }
     }
     Ok(())
+}
+
+thread_local! {
+    /// The lock files this thread keeps through [`LedgerStream::hold`].
+    static HELD_LOCKS: RefCell<Vec<(PathBuf, Weak<File>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A stream's append lock, kept by the thread that took it. Holds of one stream share the lock
+/// file: closing it, when the last of them drops, releases the lock.
+#[must_use]
+pub struct StreamHold {
+    // Dropped in this order: the stream first, then the turn.
+    _lock: Rc<File>,
+    _turn: Rc<File>,
+}
+
+/// Lock `path` exclusively for this thread, or share the lock it already keeps on it.
+fn keep_lock(path: &Path) -> Result<Rc<File>, ForgeError> {
+    if let Some(lock) = kept_lock(path) {
+        return Ok(lock);
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| ForgeError::io("open ledger lock", error))?;
+    file.lock()
+        .map_err(|error| ForgeError::io("lock ledger", error))?;
+    let path =
+        fs::canonicalize(path).map_err(|error| ForgeError::io("resolve ledger lock", error))?;
+    let lock = Rc::new(file);
+    HELD_LOCKS.with(|held| {
+        let mut held = held.borrow_mut();
+        held.retain(|(_, other)| other.strong_count() > 0);
+        held.push((path, Rc::downgrade(&lock)));
+    });
+    Ok(lock)
+}
+
+fn kept_lock(path: &Path) -> Option<Rc<File>> {
+    HELD_LOCKS.with(|held| {
+        let held = held.borrow();
+        if held.iter().all(|(_, lock)| lock.strong_count() == 0) {
+            return None;
+        }
+        let path = fs::canonicalize(path).ok()?;
+        held.iter()
+            .find(|(other, _)| *other == path)
+            .and_then(|(_, lock)| lock.upgrade())
+    })
 }
 
 pub struct LedgerStream {
@@ -1148,6 +1202,9 @@ impl LedgerStream {
             .write(true)
             .open(self.lock_path())
             .map_err(|error| ForgeError::io("open bounded ledger lock", error))?;
+        if self.held_here() {
+            return Ok(lock_file);
+        }
         let deadline = Instant::now() + BOUNDED_READER_LOCK_WAIT;
         loop {
             if Instant::now() >= deadline {
@@ -1586,6 +1643,31 @@ impl LedgerStream {
             .join("mmr.json")
     }
 
+    /// Take the stream's append lock and keep it, for a decision that reads the
+    /// stream and then writes: until the guard drops, this thread still reads and
+    /// appends to the stream, and every other writer waits, in this process or
+    /// another. Every append goes through this lock, so none can fall between the
+    /// read and the write.
+    ///
+    /// Such a decision also reads other streams of the root. Two of them, each
+    /// keeping its own stream, would wait for each other, so a root has one turn:
+    /// whoever keeps a stream has it, and it is always taken first. Everyone else
+    /// locks one stream at a time and lets it go before the next.
+    pub fn hold(&self) -> Result<StreamHold, ForgeError> {
+        let turn = keep_lock(&self.root.join("ledger-hold.lock"))?;
+        let lock = keep_lock(&self.lock_path())?;
+        Ok(StreamHold {
+            _lock: lock,
+            _turn: turn,
+        })
+    }
+
+    /// Whether this thread holds the stream through [`Self::hold`]: locking it
+    /// again would block on ourselves.
+    fn held_here(&self) -> bool {
+        kept_lock(&self.lock_path()).is_some()
+    }
+
     fn lock_path(&self) -> PathBuf {
         self.root
             .join("ledgers")
@@ -1602,6 +1684,9 @@ impl LedgerStream {
         &self,
         operation: impl FnOnce() -> Result<T, ForgeError>,
     ) -> Result<T, ForgeError> {
+        if self.held_here() {
+            return operation();
+        }
         // Open read-only: flock works on a read-only descriptor, and readers must keep working
         // on a ledger they cannot write (a read-only mount, a restricted reader identity). When
         // there is no lock file no appender has ever run here, so there is nothing to wait for.
@@ -1634,6 +1719,9 @@ impl LedgerStream {
         &self,
         operation: impl FnOnce() -> Result<T, ForgeError>,
     ) -> Result<T, ForgeError> {
+        if self.held_here() {
+            return operation();
+        }
         let lock_file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -2044,6 +2132,9 @@ impl LedgerStream {
                 Ok(_) => {}
                 Err(error) => return Err(ForgeError::io("inspect ledger stream path", error)),
             }
+        }
+        if self.held_here() {
+            return self.verified_entries_unlocked();
         }
         let lock_file = OpenOptions::new()
             .read(true)
@@ -2912,6 +3003,64 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let stream = LedgerStream::open(temp.path(), "case_reader", "reader-test").unwrap();
         (temp, stream)
+    }
+
+    #[test]
+    fn the_append_lock_is_kept_until_the_last_hold_drops() {
+        let (_temp, stream) = reader_stream();
+        let other = || {
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(stream.lock_path())
+                .unwrap();
+            file.try_lock().is_ok()
+        };
+        let first = stream.hold().unwrap();
+        let second = stream.hold().unwrap();
+        assert!(!other());
+        drop(first);
+        assert!(stream.held_here());
+        assert!(!other(), "the second hold still protects the stream");
+        drop(second);
+        assert!(!stream.held_here());
+        assert!(other());
+    }
+
+    #[test]
+    fn two_holders_that_read_each_others_stream_both_finish() {
+        let temp = tempfile::tempdir().unwrap();
+        let (done, finished) = mpsc::channel();
+        // An empty stream is read without its lock.
+        for stream in ["case_a", "case_b"] {
+            LedgerStream::open(temp.path(), stream, "test")
+                .unwrap()
+                .commit_typed("note", vec![], &serde_json::json!({"n": 1}), vec![])
+                .unwrap();
+        }
+        for (own, other) in [("case_a", "case_b"), ("case_b", "case_a")] {
+            let (root, done) = (temp.path().to_path_buf(), done.clone());
+            thread::spawn(move || {
+                let _hold = LedgerStream::open(&root, own, "test")
+                    .unwrap()
+                    .hold()
+                    .unwrap();
+                // Long enough for the other thread to take its own stream, if it could.
+                thread::sleep(Duration::from_millis(300));
+                LedgerStream::open(&root, other, "test")
+                    .unwrap()
+                    .verify()
+                    .unwrap();
+                done.send(own).unwrap();
+            });
+        }
+        for _ in 0..2 {
+            finished
+                .recv_timeout(Duration::from_secs(20))
+                .expect("both holders finish");
+        }
     }
 
     fn replace_rows(stream: &LedgerStream, rows: &[LedgerEntry]) {

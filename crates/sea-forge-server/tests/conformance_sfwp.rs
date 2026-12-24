@@ -370,12 +370,21 @@ async fn system_describe_lists_classes() {
     assert_eq!(hello["class"], "inspect");
 }
 
+/// The least a case needs to be one: its plan. A write verb refuses a case that
+/// does not exist before it looks at any precondition.
+fn seed_case(root: &std::path::Path, case_id: &str) {
+    let dir = root.join("cases").join(case_id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plan.json"), "{}").unwrap();
+}
+
 /// Compute the sha256 digest the same way `sfwp::precondition::digest_of`
 /// does, over the current `case:<id>` record view, so we can pin a *stale*
 /// expectation deliberately.
 #[tokio::test]
 async fn stale_precondition_on_approve_is_rejected_with_no_side_effect() {
     let (root, socket) = boot().await;
+    seed_case(root.path(), "case_without_ledger");
     let mut client = Client::connect(&socket).await;
 
     // A precondition against a case ref that will never match (the case ledger
@@ -383,12 +392,12 @@ async fn stale_precondition_on_approve_is_rejected_with_no_side_effect() {
     let response = client
         .call(json!({
             "verb": "approve", "actor": {"actor_id": "operator_local", "role": "operator"},
-            "case_id": "case_does_not_exist",
+            "case_id": "case_without_ledger",
             "approval_id": "appr_1",
             "request_id": "test-stale-approve",
             "preconditions": {
                 "records": [
-                    {"ref": "case:case_does_not_exist", "expected_digest": "sha256:deadbeef"}
+                    {"ref": "case:case_without_ledger", "expected_digest": "sha256:deadbeef"}
                 ]
             }
         }))
@@ -400,7 +409,7 @@ async fn stale_precondition_on_approve_is_rejected_with_no_side_effect() {
 
     // No side effect: no case ledger was created for this case as a result of
     // the rejected approval (the approval CLI was never invoked).
-    let ledger_dir = root.path().join("ledgers").join("case-case_does_not_exist");
+    let ledger_dir = root.path().join("ledgers").join("case-case_without_ledger");
     assert!(
         !ledger_dir.exists(),
         "stale-rejected approval must not create/mutate the case ledger"
@@ -430,6 +439,8 @@ async fn precondition_case_ref_mismatch_does_not_leak_other_case_fingerprint() {
             vec![],
         )
         .expect("append case entry");
+
+    seed_case(root.path(), "real_case");
 
     let mut client = Client::connect(&socket).await;
     let response = client
@@ -1361,6 +1372,7 @@ async fn a_terminal_outcome_and_its_dedupe_key_survive_a_restart() {
 #[tokio::test]
 async fn oversized_precondition_records_fail_with_typed_error_before_any_side_effect() {
     let (root, socket) = boot().await;
+    seed_case(root.path(), "case_cap");
     let mut client = Client::connect(&socket).await;
 
     let records: Vec<serde_json::Value> = (0..17)

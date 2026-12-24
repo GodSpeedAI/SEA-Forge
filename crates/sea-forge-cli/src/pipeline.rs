@@ -244,11 +244,10 @@ pub fn run_intent(options: RunOptions) -> Result<RunOutcome, ForgeError> {
             &policy_snapshot,
             vec![],
         )?;
-        authority_stream.materialize_view(
-            &committed_policy,
-            &root.join("authority/active-policy.json"),
-            &serde_json::to_vec_pretty(&policy_snapshot)?,
-        )?;
+        // The bundle of this run is in its ledger. The cell's own policy is the operator's: a run never replaces it.
+        sea_forge_authority::active_policy::publish_if_missing(&root, || {
+            Some(policy_snapshot.clone())
+        })?;
         let policy_hash = policy_snapshot
             .policy_bundle_hash
             .as_deref()

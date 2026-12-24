@@ -11,6 +11,6 @@ pub use parsed::Entries;
 pub use types::{
     canonical_json, global_root, AssuranceLevel, CommittedRecordRef, CompatibilityViewState,
     GlobalCheckpoint, LedgerCheckpoint, LedgerEntry, LedgerManager, LedgerRow, LedgerStream,
-    MerkleProof, MmrState, PreActionAssurance, ViewStatus, WitnessReceipt,
+    MerkleProof, MmrState, PreActionAssurance, StreamHold, ViewStatus, WitnessReceipt,
     REQUEST_ADMISSION_STREAM_PREFIX, SECRET_SENTINELS,
 };

@@ -26,12 +26,15 @@
 
 use crate::ServerState;
 use schemars::JsonSchema;
+use sea_forge_authority::AuthorityPolicyBundle;
 use sea_forge_case_runner::case_ops::advance::{advance_case, AdvanceOutcome, AdvanceScope};
 use sea_forge_core::{
     errors::ForgeError,
     types::{ActorRole, PlanItem, TraceEvent},
 };
+use sea_forge_ledger::LedgerStream;
 use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,11 +71,18 @@ pub struct CaseAddItemResult {
 struct ResultingPlan<'a> {
     case_id: &'a str,
     plan: &'a serde_json::Value,
+    /// The policy the write is authorized under; `None` only when it could not
+    /// be loaded and the request pins no digest of it.
+    policy: Option<&'a AuthorityPolicyBundle>,
 }
 
 impl crate::sfwp::precondition::RecordResolver for ResultingPlan<'_> {
     fn resolve(&self, r#ref: &str) -> Result<Option<serde_json::Value>, ForgeError> {
         Ok((r#ref.strip_prefix("plan:") == Some(self.case_id)).then(|| self.plan.clone()))
+    }
+
+    fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
+        self.policy.map_or(Ok(None), crate::policy_bundle_digest_of)
     }
 }
 
@@ -217,26 +227,18 @@ where
     result
 }
 
-/// What the check phase of `case.add_item` decided.
-enum AddItemCheck {
-    /// A precondition no longer matches: the stale body, nothing written.
-    Stale(serde_json::Value),
-    /// `dry_run`: the reply, nothing written.
-    Preview(serde_json::Value),
-    /// Go ahead and write exactly this validated plan.
-    Ready(sea_forge_core::types::CasePlan),
-}
-
 /// `case.add_item`: wrap `case_ops` plan staging and commit. The verified actor
 /// is the proposer of record — a client cannot attribute discretionary work to
 /// someone else.
 ///
-/// The whole request runs under the case's keyed lock (the one `advance`
-/// uses). Under it the plan is read once, the `plan:<case_id>` precondition is
-/// evaluated against `plan + item` first (so a changed plan is `rejected_as_stale`
-/// even if it would also fail validation, and nothing durable has been written),
-/// then that same in-memory plan is validated and written: nothing is reloaded
-/// between the check and the write.
+/// The whole request is one critical section on one blocking thread, under the
+/// case's keyed lock and the cross-process `CaseLock`: the plan is read once,
+/// the `plan:<case_id>` precondition is evaluated against `plan + item` first
+/// (so a changed plan is `rejected_as_stale` even if it would also fail
+/// validation, and nothing durable has been written), then that same in-memory
+/// plan is validated and committed without the lock being released. Neither
+/// another request nor a concurrent CLI process can write between the check
+/// and the commit (#268 review).
 ///
 /// With `dry_run` the same checks run, the authority check is evaluated without
 /// recording it, and the normalized item that would be stored is returned
@@ -279,94 +281,184 @@ async fn add_item_locked(
 ) -> Result<serde_json::Value, ForgeError> {
     use sea_forge_case_runner::case_ops;
     let plan_item_id = item.plan_item_id.clone();
-    let check = {
-        let (root, actor, case_id, item, policy_path) = (
-            state.root.clone(),
-            actor.to_string(),
-            case_id.to_string(),
-            item.clone(),
-            policy_path.clone(),
-        );
-        tokio::task::spawn_blocking(move || -> Result<AddItemCheck, ForgeError> {
-            let current = case_ops::read_case_plan(&root, &case_id)?;
-            let candidate = case_ops::plan_with_item(&current, &item);
-            let candidate_value = serde_json::to_value(&candidate)?;
-            if let Some(precondition) = &preconditions {
-                let resolver = ResultingPlan {
-                    case_id: &case_id,
-                    plan: &candidate_value,
-                };
-                if let Some(rejected) =
-                    crate::sfwp::precondition::evaluate(precondition, &resolver)?
-                {
-                    return Ok(AddItemCheck::Stale(serde_json::to_value(rejected)?));
-                }
-            }
-            let validated = case_ops::validate_staged_plan(&candidate)?;
-            if !dry_run {
-                return Ok(AddItemCheck::Ready(validated));
-            }
-            case_ops::preview_add_item_authority(
-                &root,
-                &policy_path,
-                &actor,
-                &case_id,
-                &item.plan_item_id,
-            )?;
-            let stored = validated
-                .items
-                .iter()
-                .rev()
-                .find(|stored| stored.plan_item_id == item.plan_item_id)
-                .unwrap_or(&item);
-            let result = CaseAddItemResult {
-                ok: true,
-                case_id: case_id.clone(),
-                plan_item_id: item.plan_item_id.clone(),
-                proposed_by: actor.clone(),
-                dry_run: true,
-                outcome: Some("would_add".into()),
-                item: Some(serde_json::to_value(stored)?),
-                plan_precondition: Some(crate::sfwp::precondition::RecordDigest {
-                    r#ref: format!("plan:{case_id}"),
-                    expected_digest: crate::sfwp::precondition::digest_of(&candidate_value)?,
-                }),
-            };
-            Ok(AddItemCheck::Preview(serde_json::to_value(result)?))
-        })
-        .await
-        .map_err(|error| ForgeError::Internal(format!("add_item check task panic: {error}")))??
-    };
-    let plan = match check {
-        AddItemCheck::Stale(body) | AddItemCheck::Preview(body) => return Ok(body),
-        AddItemCheck::Ready(plan) => plan,
-    };
     let root = state.root.clone();
     let actor_owned = actor.to_string();
     let case_id_owned = case_id.to_string();
-    let id_for_commit = plan_item_id.clone();
+    let id_for_commit = plan_item_id;
+    // The cross-process `CaseLock` of the guarded path is held through the
+    // commit (the guard inside the commit nests under it on this thread), so the
+    // plan that was checked is the plan that is written.
     run_case_mutation(state, case_id, move |notify| {
-        case_ops::commit_staged_plan(
+        let pinned = preconditions
+            .as_ref()
+            .is_some_and(|p| p.policy_bundle_digest.is_some());
+        guarded_case_write(
             &root,
-            &policy_path,
-            &actor_owned,
             &case_id_owned,
-            &plan,
-            &id_for_commit,
-            notify,
-        )
+            &policy_path,
+            sea_forge_case_runner::case_ops::lock_case,
+            &crate::ADD_ITEM_PAUSES,
+            pinned,
+            |policy| {
+                let current = case_ops::read_case_plan(&root, &case_id_owned)?;
+                let candidate = case_ops::plan_with_item(&current, &item);
+                let candidate_value = serde_json::to_value(&candidate)?;
+                let rejected = match &preconditions {
+                    Some(precondition) => crate::sfwp::precondition::evaluate(
+                        precondition,
+                        &ResultingPlan {
+                            case_id: &case_id_owned,
+                            plan: &candidate_value,
+                            policy,
+                        },
+                    )?,
+                    None => None,
+                };
+                Ok(unless_stale(rejected, (candidate, candidate_value)))
+            },
+            |(candidate, candidate_value), loaded| {
+                let validated = case_ops::validate_staged_plan(&candidate)?;
+                let policy = loaded?;
+                if dry_run {
+                    case_ops::preview_add_item_authority(
+                        &root,
+                        &policy,
+                        &actor_owned,
+                        &case_id_owned,
+                        &item.plan_item_id,
+                    )?;
+                    let stored = validated
+                        .items
+                        .iter()
+                        .rev()
+                        .find(|stored| stored.plan_item_id == item.plan_item_id)
+                        .unwrap_or(&item);
+                    let result = CaseAddItemResult {
+                        ok: true,
+                        case_id: case_id_owned.clone(),
+                        plan_item_id: item.plan_item_id.clone(),
+                        proposed_by: actor_owned,
+                        dry_run: true,
+                        outcome: Some("would_add".into()),
+                        item: Some(serde_json::to_value(stored)?),
+                        plan_precondition: Some(crate::sfwp::precondition::RecordDigest {
+                            r#ref: format!("plan:{case_id_owned}"),
+                            expected_digest: crate::sfwp::precondition::digest_of(
+                                &candidate_value,
+                            )?,
+                        }),
+                    };
+                    return Ok(serde_json::to_value(result)?);
+                }
+                case_ops::commit_staged_plan(
+                    &root,
+                    &policy,
+                    &actor_owned,
+                    &case_id_owned,
+                    &validated,
+                    &id_for_commit,
+                    notify,
+                )?;
+                Ok(serde_json::to_value(CaseAddItemResult {
+                    ok: true,
+                    case_id: case_id_owned.clone(),
+                    plan_item_id: id_for_commit,
+                    proposed_by: actor_owned,
+                    dry_run: false,
+                    outcome: None,
+                    item: None,
+                    plan_precondition: None,
+                })?)
+            },
+        )?
+        .into_value()
     })
-    .await?;
-    Ok(serde_json::to_value(CaseAddItemResult {
-        ok: true,
-        case_id: case_id.to_string(),
-        plan_item_id,
-        proposed_by: actor.to_string(),
-        dry_run: false,
-        outcome: None,
-        item: None,
-        plan_precondition: None,
-    })?)
+    .await
+}
+
+/// How the guarded path answered.
+pub(crate) enum Guarded<T> {
+    Stale(crate::sfwp::precondition::RejectedAsStale),
+    Done(T),
+}
+
+impl Guarded<serde_json::Value> {
+    fn into_value(self) -> Result<serde_json::Value, ForgeError> {
+        match self {
+            Guarded::Stale(rejected) => Ok(serde_json::to_value(rejected)?),
+            Guarded::Done(value) => Ok(value),
+        }
+    }
+}
+
+/// How the guarded path locks a case: `case_ops::lock_case`, or
+/// `lock_case_for_resolution` for a verb that does not write the case's plan.
+pub(crate) type CaseLocker =
+    fn(&Path, &str) -> Result<sea_forge_case_runner::case_ops::case_guard::CaseLock, ForgeError>;
+
+/// The one path of a write verb that carries preconditions:
+/// `human_task.complete`, `case.add_item`, `approval.approve` and
+/// `approval.reject`. Call it on a blocking thread. In order:
+///
+/// 1. the case id is valid and names a case, then the cross-process case lock
+///    (`lock_case`), then the append lock of the case ledger, which every writer
+///    of the case takes, those that hold no case lock included;
+/// 2. the policy is loaded, once;
+/// 3. `check` compares the preconditions with the locked case and that value; a
+///    stale request is answered here and nothing else happens;
+/// 4. `write` admits, authorizes by that same value and writes.
+///
+/// A policy that failed to load is an error before `check` when the request pins
+/// its digest (`pinned`); otherwise `write` gets the failure and reports it where
+/// it needs the policy.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn guarded_case_write<C, T>(
+    root: &std::path::Path,
+    case_id: &str,
+    policy_path: &std::path::Path,
+    lock: CaseLocker,
+    pauses: &std::sync::Mutex<Vec<(PathBuf, Arc<crate::AdmissionPause>)>>,
+    pinned: bool,
+    check: impl FnOnce(
+        Option<&AuthorityPolicyBundle>,
+    )
+        -> Result<ControlFlow<crate::sfwp::precondition::RejectedAsStale, C>, ForgeError>,
+    write: impl FnOnce(C, Result<AuthorityPolicyBundle, ForgeError>) -> Result<T, ForgeError>,
+) -> Result<Guarded<T>, ForgeError> {
+    let _case_lock = lock(root, case_id)?;
+    // A case without a ledger is left without one: a stale request creates nothing.
+    let ledger_id = format!("case-{case_id}");
+    let _ledger = if root.join("ledgers").join(&ledger_id).is_dir() {
+        Some(LedgerStream::open(root, ledger_id, "sea-forge-server")?.hold()?)
+    } else {
+        None
+    };
+    let loaded = AuthorityPolicyBundle::load(policy_path);
+    // Test hook (#268 review). Unregistered cells never wait.
+    crate::fire_pause_sync(pauses, root);
+    let loaded = match loaded {
+        Err(error) if pinned => return Err(error),
+        loaded => loaded,
+    };
+    match check(loaded.as_ref().ok())? {
+        ControlFlow::Break(rejected) => Ok(Guarded::Stale(rejected)),
+        ControlFlow::Continue(checked) => {
+            // Test hook. Unregistered cells never wait.
+            crate::fire_pause_sync(&crate::CHECKED_PAUSES, root);
+            write(checked, loaded).map(Guarded::Done)
+        }
+    }
+}
+
+/// The answer of a `check` that is a precondition evaluation.
+pub(crate) fn unless_stale<C>(
+    rejected: Option<crate::sfwp::precondition::RejectedAsStale>,
+    checked: C,
+) -> ControlFlow<crate::sfwp::precondition::RejectedAsStale, C> {
+    match rejected {
+        Some(rejected) => ControlFlow::Break(rejected),
+        None => ControlFlow::Continue(checked),
+    }
 }
 
 /// `case.reopen`: wrap `case_ops::reopen_with`.
@@ -452,6 +544,11 @@ pub(crate) async fn terminate(
 /// `human_task.complete`: wrap `case_ops::complete_human_task_with`. The
 /// justification is mandatory at this boundary — a judgment with no recorded
 /// reason is not a governed completion.
+///
+/// The order is that of [`guarded_case_write`]: stale (`preconditions`,
+/// `expected_digest`, the policy pin), then admission (the execution gate), then
+/// authorization, then write. There is no earlier check of any of these.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn human_task_complete(
     state: &Arc<ServerState>,
     actor: &str,
@@ -459,7 +556,9 @@ pub(crate) async fn human_task_complete(
     item_id: &str,
     justification: &str,
     policy: &str,
-) -> Result<HumanTaskCompleteResult, ForgeError> {
+    preconditions: Option<&crate::sfwp::precondition::Precondition>,
+    expected_digest: Option<&str>,
+) -> Result<serde_json::Value, ForgeError> {
     if justification.trim().is_empty() {
         return Err(ForgeError::Input(
             "human_task.complete requires a non-empty justification".into(),
@@ -473,42 +572,65 @@ pub(crate) async fn human_task_complete(
     let note = justification.to_string();
     let item_id_for_result = item_id.clone();
     let case_id_for_task = case_id.clone();
-    // The whole completion runs under this case's keyed lock, and the case is
-    // read again under it (WP-21b review round 2, item 2): the admission
-    // released its lock before this point, so a suspension, a close or a failing
-    // gate may have landed since. Nothing is written on a refusal.
+    let preconditions = preconditions.cloned().unwrap_or_default();
+    let expected_digest = expected_digest.map(str::to_string);
+    // A test may park the request here: whatever changes the case before the
+    // lock is taken is what the checks and the write see.
+    crate::admission_pause(&state.root).await;
     let case_lock = state.acquire_case_lock(&case_id).await;
-    if let Err(refusal) =
-        crate::sfwp::episode_gate::recheck_human_completion(&root, &case_id, &item_id)
-    {
-        drop(case_lock);
-        state.prune_case_lock(&case_id).await;
-        return Err(ForgeError::Plan {
-            class: "episode_gate_refused",
-            message: refusal.to_string(),
-        });
-    }
-    let exit_code = run_case_mutation(state, &case_id, move |notify| {
-        sea_forge_case_runner::case_ops::complete_human_task_with(
+    let outcome = run_case_mutation(state, &case_id, move |notify| {
+        guarded_case_write(
             &root,
-            &policy_path,
-            &actor,
             &case_id_for_task,
-            &item_id,
-            Some(note.as_str()),
-            notify,
-        )
+            &policy_path,
+            sea_forge_case_runner::case_ops::lock_case,
+            &crate::HUMAN_TASK_PAUSES,
+            preconditions.policy_bundle_digest.is_some(),
+            |policy| {
+                let rejected = crate::evaluate_case_preconditions(
+                    &root,
+                    &case_id_for_task,
+                    &preconditions,
+                    expected_digest.as_deref(),
+                    policy,
+                )?;
+                Ok(unless_stale(rejected, ()))
+            },
+            |(), loaded| {
+                if let Err(refusal) = crate::sfwp::episode_gate::recheck_human_completion(
+                    &root,
+                    &case_id_for_task,
+                    &item_id,
+                ) {
+                    return Err(ForgeError::Plan {
+                        class: "episode_gate_refused",
+                        message: refusal.to_string(),
+                    });
+                }
+                let policy = loaded?;
+                let exit_code = sea_forge_case_runner::case_ops::complete_human_task_with(
+                    &root,
+                    &policy,
+                    &actor,
+                    &case_id_for_task,
+                    &item_id,
+                    Some(note.as_str()),
+                    notify,
+                )?;
+                Ok(serde_json::to_value(HumanTaskCompleteResult {
+                    ok: true,
+                    case_id: case_id_for_task.clone(),
+                    item_id: item_id_for_result,
+                    exit_code,
+                })?)
+            },
+        )?
+        .into_value()
     })
     .await;
     drop(case_lock);
     state.prune_case_lock(&case_id).await;
-    let exit_code = exit_code?;
-    Ok(HumanTaskCompleteResult {
-        ok: true,
-        case_id,
-        item_id: item_id_for_result,
-        exit_code,
-    })
+    outcome
 }
 
 /// Render an [`AdvanceOutcome`] for the wire.
@@ -622,6 +744,7 @@ pub(crate) async fn advance(
                 root.clone(),
                 timeout,
                 actor_role.clone(),
+                None,
             )
         };
         advance_case(

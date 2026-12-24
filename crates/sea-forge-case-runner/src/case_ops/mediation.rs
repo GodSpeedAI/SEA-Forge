@@ -39,13 +39,12 @@ pub fn authorize_action(
 /// the call that acts.
 pub fn authorize_preview(
     root: &Path,
-    policy_path: &Path,
+    bundle: &AuthorityPolicyBundle,
     actor_id: &str,
     action: &AuthorityAction,
 ) -> Result<(), ForgeError> {
-    let bundle = AuthorityPolicyBundle::load(policy_path)?;
     let binding = bundle.resolve_identity(actor_id, ActorRole::Operator);
-    let engine = PolicyAuthorityEngine::new(bundle)?;
+    let engine = PolicyAuthorityEngine::new(bundle.clone())?;
     engine.load_opaque_constraints(load_opaque_constraints(root)?)?;
     let actor = Actor {
         actor_id: actor_id.into(),
@@ -151,6 +150,31 @@ pub fn with_authorized_action_binding<T>(
         },
         true,
         callback,
+    )
+}
+
+/// [`authorize_read`] under a policy the caller has already loaded, so what it
+/// checked and what authorizes are the same value.
+pub fn authorize_read_loaded(
+    root: &Path,
+    bundle: &AuthorityPolicyBundle,
+    actor_id: &str,
+    action: &AuthorityAction,
+) -> Result<(), ForgeError> {
+    let context = action_context(action);
+    authorize_with_bundle_callback(
+        root,
+        actor_id,
+        action,
+        bundle.clone(),
+        AuthorityContext {
+            run_id: context,
+            case_id: context,
+            plan_item_id: context,
+            sequence: 1,
+        },
+        false,
+        |grant, _, _| grant.authorize(action, context, context, root),
     )
 }
 

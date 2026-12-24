@@ -112,6 +112,7 @@ fn run_plan_inner(
         .root
         .canonicalize()
         .map_err(|error| ForgeError::io("canonicalize state root", error))?;
+    sea_forge_authority::active_policy::publish_if_missing(&root, || Some(bundle.clone()))?;
     let case_id = ids::case_id()?;
     plan.case_id.clone_from(&case_id);
     let case_dir = root.join("cases").join(&case_id);

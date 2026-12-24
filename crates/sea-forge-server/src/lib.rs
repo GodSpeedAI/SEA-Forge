@@ -151,6 +151,7 @@ use sfwp::events::EventFrame;
 /// below the 64-connection transport cap without serializing read-only views.
 const REQUEST_ADMISSION_WAIT_QUEUE_CAPACITY: usize = 8;
 
+mod active_policy;
 pub mod agent_probe;
 pub mod case_dispatch;
 mod cep_authority;
@@ -1453,6 +1454,17 @@ pub enum Request {
         policy: String,
         #[serde(default)]
         request_id: Option<String>,
+        /// Optional optimistic-concurrency precondition bundle (same shape as
+        /// `approve`, `reject`, `case_commit`, `case_add_item`). Evaluated
+        /// under the case lock before any write; returns `rejected_as_stale`
+        /// with no side effect when any digest differs.
+        #[serde(default)]
+        preconditions: Option<sfwp::precondition::Precondition>,
+        /// Optional shorthand for pinning `case:<case_id>`'s digest directly.
+        /// Equivalent to including `{ref: "case:<case_id>", expected_digest}`
+        /// in `preconditions.records`.
+        #[serde(default)]
+        expected_digest: Option<String>,
     },
     /// Content-addressed artifact fetch by SHA-256 digest, bounded in size.
     /// Read-only projection over evidence records the kernel already
@@ -1464,6 +1476,10 @@ pub enum Request {
 
 #[derive(Deserialize)]
 pub struct SubmitPayload {
+    /// The loaded policy a `case.commit` pinned by digest (never deserialized).
+    /// Every episode of that dispatch is authorized by it, not by `policy`.
+    #[serde(skip)]
+    pinned_policy: Option<Arc<AuthorityPolicyBundle>>,
     /// Server-owned dispatch (case_dispatch::submit) requires `plan` and
     /// ignores `intent`; intent-only submit is no longer supported via this
     /// endpoint. The field is retained for deserialization compatibility with
@@ -4545,13 +4561,31 @@ pub async fn handle_request_as(
                 .and_then(|result| result)
             };
 
-            // Evaluate the precondition first — before any side effect. Mirrors
-            // `decide`'s "no side effect on stale" discipline for approve/reject.
+            // A pinned commit is made under one loaded policy: the value the
+            // pin is compared with authorizes everything the commit runs.
+            let pinned_policy = match &preconditions {
+                Some(precondition) if precondition.policy_bundle_digest.is_some() => {
+                    match agent_probe::resolve_policy_path(&state.root, &policy)
+                        .and_then(|path| AuthorityPolicyBundle::load(&path))
+                    {
+                        Ok(bundle) => Some(Arc::new(bundle)),
+                        Err(error) => {
+                            let response = forge_error_response(&error);
+                            record_outcome(state, request_id.as_deref(), "case.commit", &response);
+                            return response;
+                        }
+                    }
+                }
+                _ => None,
+            };
+
+            // Evaluate the precondition first — before any side effect.
             if let Some(precondition) = &preconditions {
                 let resolver = PlanRecordResolver {
                     loaded: loaded.as_ref().ok(),
                     template_ref: &template_ref,
                     params: &params,
+                    policy: pinned_policy.as_deref(),
                 };
                 match sfwp::precondition::evaluate(precondition, &resolver) {
                     Ok(Some(rejected)) => {
@@ -4573,6 +4607,11 @@ pub async fn handle_request_as(
                 }
             }
 
+            if let Some(pause) = take_pause(&COMMIT_PAUSES, &state.root) {
+                pause.reached.notify_one();
+                pause.resume.notified().await;
+            }
+
             let response = match loaded {
                 Ok(loaded) => match instantiate_plan_file(state, &loaded, &params).await {
                     Ok(plan_path) => {
@@ -4584,6 +4623,7 @@ pub async fn handle_request_as(
                             process,
                             timeout,
                             correlation_request_id: request_id.clone(),
+                            pinned_policy,
                         };
                         commit_plan(state, payload, verified_role).await
                     }
@@ -4952,45 +4992,25 @@ pub async fn handle_request_as(
             justification,
             policy,
             request_id,
+            preconditions,
+            expected_digest,
         } => {
             record_pending(state, request_id.as_deref(), "human_task.complete");
             let actor = actor_id.unwrap_or("operator_local").to_string();
-            let gate = admit_episode(
-                state,
-                sfwp::episode_gate::Verb::HumanTaskComplete,
-                &case_id,
-                Some(&item_id),
-                &serde_json::Value::Null,
-                &serde_json::Value::Null,
-                None,
-                GateActor {
-                    actor: actor_id,
-                    gateway: verified
-                        .and_then(|a| a.delegation())
-                        .map(|d| d.gateway_actor_id()),
-                    endpoint: None,
-                    timeout_s: 0,
-                    ..GateActor::default()
-                },
-            )
-            .await;
-            let response = match gate {
-                Err(refusal) => refusal,
-                Ok(_) => match sfwp::case_mutations::human_task_complete(
+            let response = match sfwp::case_mutations::human_task_complete(
                 state,
                 &actor,
                 &case_id,
                 &item_id,
                 &justification,
                 &policy,
+                preconditions.as_ref(),
+                expected_digest.as_deref(),
             )
             .await
             {
-                Ok(result) => serde_json::to_value(result).unwrap_or_else(
-                    |_| serde_json::json!({"error": "human_task_complete serialization failed"}),
-                ),
+                Ok(result) => result,
                 Err(error) => forge_error_response(&error),
-                },
             };
             record_outcome(
                 state,
@@ -5174,6 +5194,129 @@ pub struct AdmissionPause {
 
 static ADMISSION_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
     std::sync::Mutex::new(Vec::new());
+
+/// Parks registered for the `case.add_item` pause (see
+/// [`pause_after_add_item_policy_load`]).
+pub(crate) static ADD_ITEM_PAUSES: std::sync::Mutex<
+    Vec<(std::path::PathBuf, Arc<AdmissionPause>)>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// Parks registered for the `approval.decide` pause (see
+/// [`pause_after_decide_policy_load`]).
+pub(crate) static DECIDE_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Parks registered for the `case.commit` pause (see
+/// [`pause_after_commit_policy_load`]).
+static COMMIT_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn register_pause(
+    pauses: &std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>>,
+    root: &std::path::Path,
+) -> Arc<AdmissionPause> {
+    let pause = Arc::new(AdmissionPause {
+        reached: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    });
+    pauses
+        .lock()
+        .unwrap()
+        .push((root.to_path_buf(), pause.clone()));
+    pause
+}
+
+/// Test hook (#282): as [`pause_after_add_item_policy_load`], for approve and
+/// reject.
+#[doc(hidden)]
+pub fn pause_after_decide_policy_load(root: &std::path::Path) -> Arc<AdmissionPause> {
+    register_pause(&DECIDE_PAUSES, root)
+}
+
+/// Test hook (#268): park `case.commit` on `root` once its preconditions are
+/// answered, before the case is minted.
+#[doc(hidden)]
+pub fn pause_after_commit_policy_load(root: &std::path::Path) -> Arc<AdmissionPause> {
+    register_pause(&COMMIT_PAUSES, root)
+}
+
+/// Parks registered for the pause between the guarded path's check and its
+/// write (see [`pause_after_check`]).
+pub(crate) static CHECKED_PAUSES: std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Test hook (#268): park the next guarded write on `root` after its
+/// preconditions were compared and before anything is written.
+#[doc(hidden)]
+pub fn pause_after_check(root: &std::path::Path) -> Arc<AdmissionPause> {
+    register_pause(&CHECKED_PAUSES, root)
+}
+
+/// Pop the registered pause for `root`, if any (registration is consumed).
+pub(crate) fn take_pause(
+    pauses: &std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>>,
+    root: &std::path::Path,
+) -> Option<Arc<AdmissionPause>> {
+    let mut all = pauses.lock().unwrap();
+    all.iter()
+        .position(|(r, _)| r == root)
+        .map(|i| all.remove(i).1)
+}
+
+/// Blocking twin of [`admission_pause`]: fire the registered pause and wait
+/// on the calling thread. The case-mutation closures run inside
+/// `spawn_blocking`, where blocking the thread is legal and a
+/// `Handle::block_on` wait drives the same tokio `Notify` the test awaits.
+pub(crate) fn fire_pause_sync(
+    pauses: &std::sync::Mutex<Vec<(std::path::PathBuf, Arc<AdmissionPause>)>>,
+    root: &std::path::Path,
+) {
+    let Some(pause) = take_pause(pauses, root) else {
+        return;
+    };
+    pause.reached.notify_one();
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.block_on(pause.resume.notified());
+    }
+}
+
+/// Test hook (#268 review): a cell whose root is registered here parks inside
+/// the `case.add_item` mutation, holding the case lock, after the policy is
+/// loaded and before the preconditions are checked. Unregistered cells (every
+/// production cell) never wait.
+#[doc(hidden)]
+pub fn pause_after_add_item_policy_load(root: &std::path::Path) -> Arc<AdmissionPause> {
+    let pause = Arc::new(AdmissionPause {
+        reached: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    });
+    ADD_ITEM_PAUSES
+        .lock()
+        .unwrap()
+        .push((root.to_path_buf(), pause.clone()));
+    pause
+}
+
+/// Parks registered for the `human_task.complete` pause (see
+/// [`pause_after_human_task_policy_load`]).
+pub(crate) static HUMAN_TASK_PAUSES: std::sync::Mutex<
+    Vec<(std::path::PathBuf, Arc<AdmissionPause>)>,
+> = std::sync::Mutex::new(Vec::new());
+
+/// Test hook (#268 review): as [`pause_after_add_item_policy_load`], for
+/// `human_task.complete`.
+#[doc(hidden)]
+pub fn pause_after_human_task_policy_load(root: &std::path::Path) -> Arc<AdmissionPause> {
+    let pause = Arc::new(AdmissionPause {
+        reached: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+    });
+    HUMAN_TASK_PAUSES
+        .lock()
+        .unwrap()
+        .push((root.to_path_buf(), pause.clone()));
+    pause
+}
 
 #[doc(hidden)]
 pub fn pause_after_admission(root: &std::path::Path) -> Arc<AdmissionPause> {
@@ -5493,9 +5636,18 @@ struct PlanRecordResolver<'a> {
     loaded: Option<&'a sfwp::case::LoadedTemplate>,
     template_ref: &'a str,
     params: &'a std::collections::BTreeMap<String, String>,
+    /// The policy a pinned commit is made under.
+    policy: Option<&'a AuthorityPolicyBundle>,
 }
 
 impl sfwp::precondition::RecordResolver for PlanRecordResolver<'_> {
+    fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
+        match self.policy {
+            Some(bundle) => policy_bundle_digest_of(bundle),
+            None => Ok(None),
+        }
+    }
+
     fn resolve(&self, r#ref: &str) -> Result<Option<serde_json::Value>, ForgeError> {
         let Some(loaded) = self.loaded else {
             return Ok(None);
@@ -5620,9 +5772,32 @@ struct LedgerRecordResolver<'a> {
     /// F-24: the case ledger is opened and read once per resolver — one scan
     /// covers a whole precondition bundle instead of one scan per record.
     entries: std::cell::RefCell<Option<std::sync::Arc<sea_forge_ledger::Entries>>>,
+    /// The policy the request is authorized under, when the verb has one. It is
+    /// the only way a `policy_bundle_digest` pin can be verified; `None` fails
+    /// such a pin closed as stale.
+    policy: Option<&'a AuthorityPolicyBundle>,
+}
+
+/// The digest of a loaded policy bundle, in the form `sea-forge-authority`
+/// records it on a decision: `sha256:<hex>` of its canonical content. It is
+/// computed here, never read from the file's own `policy_bundle_hash` field,
+/// which nothing verifies on a v0.1 policy.
+pub(crate) fn policy_bundle_digest_of(
+    bundle: &AuthorityPolicyBundle,
+) -> Result<Option<String>, ForgeError> {
+    let mut bundle = bundle.clone();
+    bundle.refresh_policy_bundle_hash()?;
+    Ok(bundle.policy_bundle_hash)
 }
 
 impl sfwp::precondition::RecordResolver for LedgerRecordResolver<'_> {
+    fn active_policy_bundle_digest(&self) -> Result<Option<String>, ForgeError> {
+        match self.policy {
+            Some(bundle) => policy_bundle_digest_of(bundle),
+            None => Ok(None),
+        }
+    }
+
     fn resolve(&self, r#ref: &str) -> Result<Option<serde_json::Value>, ForgeError> {
         let (kind, id) = match r#ref.split_once(':') {
             Some(parts) => parts,
@@ -5705,6 +5880,7 @@ fn current_record_digest(
         root,
         case_id,
         entries: std::cell::RefCell::new(None),
+        policy: None,
     };
     let ref_ = format!("{kind}:{id}");
     let value = sfwp::precondition::RecordResolver::resolve(&resolver, &ref_).ok()??;
@@ -5713,6 +5889,28 @@ fn current_record_digest(
         r#ref: ref_,
         expected_digest,
     })
+}
+
+/// Evaluate a request's preconditions against the case's ledger and the policy
+/// it is authorized under.
+pub(crate) fn evaluate_case_preconditions(
+    root: &Path,
+    case_id: &str,
+    precondition: &sfwp::precondition::Precondition,
+    expected_digest: Option<&str>,
+    policy: Option<&AuthorityPolicyBundle>,
+) -> Result<Option<sfwp::precondition::RejectedAsStale>, ForgeError> {
+    let resolver = LedgerRecordResolver {
+        root,
+        case_id,
+        entries: std::cell::RefCell::new(None),
+        policy,
+    };
+    let shorthand = expected_digest.map(|digest| sfwp::precondition::RecordDigest {
+        r#ref: format!("case:{case_id}"),
+        expected_digest: digest.to_string(),
+    });
+    sfwp::precondition::evaluate_with_shorthand(precondition, shorthand.as_ref(), &resolver)
 }
 
 /// Handle an `approve`/`reject` decision with optional precondition + request
@@ -5735,32 +5933,6 @@ async fn decide(
 ) -> serde_json::Value {
     record_pending(state, request_id, method);
 
-    // Evaluate preconditions first — before any side effect.
-    if let Some(precondition) = preconditions {
-        let resolver = LedgerRecordResolver {
-            root: &state.root,
-            case_id,
-            entries: std::cell::RefCell::new(None),
-        };
-        match sfwp::precondition::evaluate(precondition, &resolver) {
-            Ok(Some(rejected)) => {
-                let response = serde_json::to_value(&rejected).unwrap_or_else(
-                    |_| serde_json::json!({"error": "rejected_as_stale serialization failed"}),
-                );
-                // No side effect performed; still record the terminal outcome.
-                record_outcome(state, request_id, method, &response);
-                return response;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let response =
-                    serde_json::json!({"error": error.to_string(), "error_class": error.class()});
-                record_outcome(state, request_id, method, &response);
-                return response;
-            }
-        }
-    }
-
     // Attribute the resolution to the actor the gate verified. Without this
     // the resolution would be recorded against a generic actor, so every
     // approval resolved over SFWP would name the wrong resolver in the audit
@@ -5772,7 +5944,7 @@ async fn decide(
     // so it resolved against the cell's active policy at
     // `<root>/authority/active-policy.json`; the same spelling keeps one
     // authorization path over both entrances.
-    let policy = state.root.join("authority/active-policy.json");
+    let policy = state.root.join(active_policy::ACTIVE_POLICY);
     // F-24: the resolution verifies and replays the case ledger and commits
     // authority decisions — blocking work belongs on a blocking thread.
     let root = state.root.clone();
@@ -5780,17 +5952,39 @@ async fn decide(
     let approval = approval_id.to_string();
     let note_owned = note.map(str::to_owned);
     let actor_for_task = actor.clone();
-    // The resolution is a case write: one critical section under the case lock.
+    let preconditions = preconditions.cloned().unwrap_or_default();
+    // A test may park the request here: whatever changes the case or the policy
+    // before the lock is taken is what the checks and the write see.
+    admission_pause(&state.root).await;
+    // The resolution is a case write: the guarded path, under the case lock. The
+    // one policy it loads is what a pin is compared with and what authorizes.
     let case_lock = state.acquire_case_lock(case_id).await;
     let result = tokio::task::spawn_blocking(move || {
-        sea_forge_case_runner::case_ops::resolve_approval(
+        sfwp::case_mutations::guarded_case_write(
             &root,
-            &policy,
             &case,
-            &approval,
-            &actor_for_task,
-            note_owned.as_deref(),
-            approved,
+            &policy,
+            // A decision writes approval records, not the case's plan, so a
+            // published (versioned) case can still be decided.
+            sea_forge_case_runner::case_ops::lock_case_for_resolution,
+            &DECIDE_PAUSES,
+            preconditions.policy_bundle_digest.is_some(),
+            |policy| {
+                let rejected =
+                    evaluate_case_preconditions(&root, &case, &preconditions, None, policy)?;
+                Ok(sfwp::case_mutations::unless_stale(rejected, ()))
+            },
+            |(), policy| {
+                sea_forge_case_runner::case_ops::resolve_approval_with(
+                    &root,
+                    policy,
+                    &case,
+                    &approval,
+                    &actor_for_task,
+                    note_owned.as_deref(),
+                    approved,
+                )
+            },
         )
     })
     .await
@@ -5798,7 +5992,12 @@ async fn decide(
     drop(case_lock);
     state.prune_case_lock(case_id).await;
     let response = match result {
-        Ok(Ok(resolved)) => {
+        // No side effect performed; the terminal outcome is still recorded.
+        Ok(Ok(sfwp::case_mutations::Guarded::Stale(rejected))) => serde_json::to_value(rejected)
+            .unwrap_or_else(
+                |_| serde_json::json!({"error": "rejected_as_stale serialization failed"}),
+            ),
+        Ok(Ok(sfwp::case_mutations::Guarded::Done(resolved))) => {
             let _ = state.permission_broker.resolve(approval_id).await;
             let _ = state
                 .publish_event(
@@ -6681,6 +6880,8 @@ mod field_recover_tests {
                             "task-a",
                             "why",
                             "policy.yaml",
+                            None,
+                            None,
                         )
                         .await
                         .map(|_| ()),
