@@ -9,12 +9,12 @@
 use crate::config::ServerConfig;
 use sea_forge_artifact_ip::{
     append_registration, append_transition, attest, authorize_attestation, authorize_transition,
-    canonical_transition_action, commit_pending_transition, load_ledger_records, read_gate_profile,
-    rebuild_with_lifecycle, resolve_gate_profile, seal_pending_transition,
-    validate_proposal_before_transform, ArtifactGateProfile, ArtifactLifecycleRecord,
-    AttestationPolicy, DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput,
-    TransitionKind, TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput,
-    M8_RECORD_VERSION,
+    canonical_transition_action, commit_pending_transition, current_artifact_pin,
+    load_ledger_records, pin_artifact_cas, read_gate_profile, rebuild_with_lifecycle,
+    resolve_gate_profile, seal_pending_transition, validate_proposal_before_transform,
+    ArtifactGateProfile, ArtifactLifecycleRecord, ArtifactPinInput, AttestationPolicy,
+    DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput, TransitionKind,
+    TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput, M8_RECORD_VERSION,
 };
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_case_runner::{
@@ -262,6 +262,28 @@ pub(crate) fn register(
     Ok(json!({
         "ok": true,
         "registration": record,
+    }))
+}
+
+/// SFWP `artifact_pin`: per-artifact compare-and-swap activation pin (X11).
+pub(crate) fn pin_cas(root: &Path, caller: &Actor, pin: &Value) -> Result<Value, ForgeError> {
+    let input: ArtifactPinInput = serde_json::from_value(pin.clone())
+        .map_err(|error| ForgeError::Input(format!("invalid artifact_pin input: {error}")))?;
+    let record = pin_artifact_cas(root, &caller.actor_id, input)?;
+    Ok(json!({
+        "ok": true,
+        "pin": record,
+    }))
+}
+
+/// SFWP `artifact_pin_get`: read-only lookup of a registered artifact's current
+/// activation pin (X11).
+pub(crate) fn pin_get(root: &Path, artifact_id: &str) -> Result<Value, ForgeError> {
+    let pin = current_artifact_pin(root, artifact_id)?;
+    Ok(json!({
+        "ok": true,
+        "artifact_id": artifact_id,
+        "pin": pin,
     }))
 }
 

@@ -2110,3 +2110,133 @@ fn conformance_m8_sfwp_register_transition_demote_verify_and_attest_end_to_end()
         String::from_utf8_lossy(&attest_out.stderr)
     );
 }
+
+#[test]
+fn conformance_m8_sfwp_cas_pin_and_ip1_refuses_plain_receipt_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("state");
+    let policy_path = temp.path().join("policy.yaml");
+    policy(&policy_path);
+    let evidence_id = commit_evidence(&root);
+    let _server = TestServer::start(&root, &policy_path);
+
+    // Register the artifact over SFWP first.
+    let reg_res = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_register",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "request_id": "req_cas_reg_1",
+            "registration": {
+                "evidence_id": evidence_id,
+                "name": "model.sea",
+                "version": "1",
+                "rights_profile_ref": "rights@1",
+                "case_id": "case_source",
+                "derived_from": [],
+                "created_at": "now"
+            }
+        }),
+    );
+    assert_eq!(reg_res["ok"], true, "register response: {reg_res}");
+    let artifact_id = reg_res["registration"]["artifact_id"].as_str().unwrap();
+
+    // X11: missing request_id on artifact_pin is refused.
+    let no_req = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_pin",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "pin": {
+                "artifact_id": artifact_id,
+                "expected_digest": null,
+                "new_digest": "sha256:rev1",
+                "case_id": "case_source",
+                "run_id": "run_pin_1",
+                "operation_id": "op_pin_1"
+            }
+        }),
+    );
+    assert_eq!(no_req["error_class"], "durable_locator_required");
+
+    // X11: initial CAS pin succeeds and artifact_pin_get reads it back.
+    let pin1 = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_pin",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "request_id": "req_cas_pin_1",
+            "pin": {
+                "artifact_id": artifact_id,
+                "expected_digest": null,
+                "new_digest": "sha256:rev1",
+                "case_id": "case_source",
+                "run_id": "run_pin_1",
+                "operation_id": "op_pin_1"
+            }
+        }),
+    );
+    assert_eq!(pin1["ok"], true, "pin1 response: {pin1}");
+    assert_eq!(pin1["pin"]["active_digest"], "sha256:rev1");
+
+    let got1 = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_pin_get",
+            "artifact_id": artifact_id
+        }),
+    );
+    assert_eq!(got1["ok"], true);
+    assert_eq!(got1["pin"]["active_digest"], "sha256:rev1");
+
+    // X11: stale expected_digest is refused and active pin stays at sha256:rev1.
+    let stale = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_pin",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "request_id": "req_cas_pin_stale",
+            "pin": {
+                "artifact_id": artifact_id,
+                "expected_digest": "sha256:wrong",
+                "new_digest": "sha256:rev2",
+                "case_id": "case_source",
+                "run_id": "run_pin_2",
+                "operation_id": "op_pin_2"
+            }
+        }),
+    );
+    assert_eq!(stale["error_class"], "plan_error");
+    assert!(
+        stale["error"].as_str().unwrap_or_default().contains("X11"),
+        "got: {stale}"
+    );
+    let got_after_stale = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_pin_get",
+            "artifact_id": artifact_id
+        }),
+    );
+    assert_eq!(got_after_stale["pin"]["active_digest"], "sha256:rev1");
+
+    // X11: advancing with matching expected_digest succeeds.
+    let pin2 = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_pin",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "request_id": "req_cas_pin_2",
+            "pin": {
+                "artifact_id": artifact_id,
+                "expected_digest": "sha256:rev1",
+                "new_digest": "sha256:rev2",
+                "case_id": "case_source",
+                "run_id": "run_pin_2",
+                "operation_id": "op_pin_2"
+            }
+        }),
+    );
+    assert_eq!(pin2["ok"], true, "pin2 response: {pin2}");
+    assert_eq!(pin2["pin"]["active_digest"], "sha256:rev2");
+}

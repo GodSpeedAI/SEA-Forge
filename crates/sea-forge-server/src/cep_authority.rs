@@ -885,6 +885,7 @@ pub fn settle(
     caller: &Actor,
     criterion_evidence: Option<&Value>,
     comparison_evidence: Option<&Value>,
+    artifact_registration: Option<&Value>,
 ) -> Value {
     with_service(config, root, |service| {
         let required = config
@@ -926,6 +927,7 @@ pub fn settle(
                     "envelope": done.envelope,
                     "ledger_entry": done.committed.entry_ulid(),
                 });
+                let mut disposition_accepted = false;
                 // The criterion decision is a SEPARATE record in the settlement ledger (#212): the
                 // minimal settlement receipt above is unchanged. When the caller supplies the qualified
                 // observation's evidence chain, SEA-Forge evaluates it against the criterion admitted at
@@ -938,6 +940,9 @@ pub fn settle(
                         config.cep_authority.realitytrace.as_ref(),
                     ) {
                         Ok(decision) => {
+                            if decision.get("outcome").and_then(Value::as_str) == Some("accepted") {
+                                disposition_accepted = true;
+                            }
                             response["criterion_decision"] = decision;
                         }
                         Err(refusal) => {
@@ -951,10 +956,36 @@ pub fn settle(
                 if let Some(evidence) = comparison_evidence {
                     match record_comparison_settlement(root, operation_id, evidence) {
                         Ok(settlement) => {
+                            if settlement.get("outcome").and_then(Value::as_str)
+                                == Some("supported")
+                            {
+                                disposition_accepted = true;
+                            }
                             response["comparison_settlement"] = settlement;
                         }
                         Err(refusal) => {
                             response["comparison_settlement_refused"] = refusal;
+                        }
+                    }
+                }
+                // IP-1 / AN-C1: automatic artifact-IP registration occurs ONLY on an accepted
+                // criterion or supported comparison disposition — never on a plain receipt.
+                if let Some(registration) = artifact_registration {
+                    if !disposition_accepted {
+                        response["artifact_registration_refused"] = refusal(
+                            "artifact_registration_requires_accepted_disposition",
+                            "artifact registration requires an accepted criterion decision or supported comparison settlement (IP-1)",
+                        );
+                    } else {
+                        match crate::artifact_ip::register(root, caller, registration) {
+                            Ok(registered) => {
+                                response["artifact_registration"] =
+                                    registered["registration"].clone();
+                            }
+                            Err(error) => {
+                                response["artifact_registration_refused"] =
+                                    refusal(error.class(), error);
+                            }
                         }
                     }
                 }

@@ -18,6 +18,160 @@ use std::{
     path::Path,
 };
 
+/// Per-artifact compare-and-swap activation pin input (X11).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactPinInput {
+    pub artifact_id: String,
+    #[serde(default)]
+    pub expected_digest: Option<String>,
+    pub new_digest: String,
+    pub case_id: String,
+    pub run_id: String,
+    pub operation_id: String,
+    #[serde(default)]
+    pub pinned_at: Option<String>,
+}
+
+/// Persisted per-artifact compare-and-swap activation pin record (X11).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactActivationPin {
+    pub version: String,
+    pub artifact_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_digest: Option<String>,
+    pub active_digest: String,
+    pub actor_id: String,
+    pub case_id: String,
+    pub run_id: String,
+    pub operation_id: String,
+    pub pinned_at: String,
+    pub pin_hash: String,
+}
+
+fn pin_record_hash(pin: &ArtifactActivationPin) -> Result<String, ForgeError> {
+    let mut value = serde_json::to_value(pin)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("pin_hash");
+    }
+    hash_canonical(&value)
+}
+
+/// Read the latest verified compare-and-swap activation pin for `artifact_id` (X11).
+pub fn current_artifact_pin(
+    root: &Path,
+    artifact_id: &str,
+) -> Result<Option<ArtifactActivationPin>, ForgeError> {
+    let stream = LedgerStream::open(root, "artifact-ip", "artifact-pin-reader")?;
+    stream.verify()?;
+    let mut latest = None;
+    for entry in stream.read_entries()?.iter() {
+        if entry.record_kind != "artifact_activation_pin" {
+            continue;
+        }
+        let pin: ArtifactActivationPin = serde_json::from_value(entry.payload.clone())?;
+        if pin.pin_hash != pin_record_hash(&pin)? {
+            return Err(m8_error(
+                "artifact_pin_error",
+                "tampered artifact activation pin record",
+            ));
+        }
+        if pin.artifact_id == artifact_id {
+            latest = Some(pin);
+        }
+    }
+    Ok(latest)
+}
+
+/// Atomically advance a registered artifact's activation pin using compare-and-swap
+/// over `expected_digest -> new_digest`, refusing any mismatch before persistence (X11).
+pub fn pin_artifact_cas(
+    root: &Path,
+    actor: &str,
+    input: ArtifactPinInput,
+) -> Result<ArtifactActivationPin, ForgeError> {
+    if input.artifact_id.trim().is_empty()
+        || input.new_digest.trim().is_empty()
+        || input.case_id.trim().is_empty()
+        || input.run_id.trim().is_empty()
+        || input.operation_id.trim().is_empty()
+    {
+        return Err(m8_error(
+            "artifact_pin_error",
+            "artifact_id, new_digest, case_id, run_id, and operation_id are required (X11)",
+        ));
+    }
+    let stream = LedgerStream::open(root, "artifact-ip", actor)?;
+    stream.verify()?;
+    let entries = stream.read_entries()?;
+    let registered = entries.iter().any(|entry| {
+        entry.record_kind == "artifact_registration"
+            && entry.payload.get("artifact_id").and_then(Value::as_str)
+                == Some(input.artifact_id.as_str())
+    });
+    if !registered {
+        return Err(m8_error(
+            "artifact_reference_error",
+            format!("artifact {} is not registered", input.artifact_id),
+        ));
+    }
+    let mut current_digest: Option<String> = None;
+    for entry in entries.iter() {
+        if entry.record_kind != "artifact_activation_pin" {
+            continue;
+        }
+        let pin: ArtifactActivationPin = serde_json::from_value(entry.payload.clone())?;
+        if pin.pin_hash != pin_record_hash(&pin)? {
+            return Err(m8_error(
+                "artifact_pin_error",
+                "tampered artifact activation pin record",
+            ));
+        }
+        if pin.operation_id == input.operation_id {
+            return Err(m8_error(
+                "artifact_pin_conflict",
+                format!(
+                    "pin operation_id {} was already used (X11/IP-3)",
+                    input.operation_id
+                ),
+            ));
+        }
+        if pin.artifact_id == input.artifact_id {
+            current_digest = Some(pin.active_digest);
+        }
+    }
+    if current_digest != input.expected_digest {
+        return Err(m8_error(
+            "artifact_pin_conflict",
+            format!(
+                "compare-and-swap pin mismatch for {}: expected {:?}, current {:?} (X11)",
+                input.artifact_id, input.expected_digest, current_digest
+            ),
+        ));
+    }
+    let mut record = ArtifactActivationPin {
+        version: M8_RECORD_VERSION.into(),
+        artifact_id: input.artifact_id,
+        expected_digest: input.expected_digest,
+        active_digest: input.new_digest,
+        actor_id: actor.into(),
+        case_id: input.case_id,
+        run_id: input.run_id,
+        operation_id: input.operation_id,
+        pinned_at: input
+            .pinned_at
+            .unwrap_or_else(sea_forge_core::timefmt::now_rfc3339),
+        pin_hash: String::new(),
+    };
+    record.pin_hash = pin_record_hash(&record)?;
+    stream.commit_typed(
+        "artifact_activation_pin",
+        vec![record.artifact_id.clone(), record.operation_id.clone()],
+        &record,
+        vec![],
+    )?;
+    Ok(record)
+}
+
 pub const M8_RECORD_VERSION: &str = "0.2";
 
 /// External evaluation/learning gate ledger prefixes that may enter SEA-Forge

@@ -1018,6 +1018,8 @@ pub enum Request {
         #[serde(default)]
         comparison_evidence: Option<serde_json::Value>,
         #[serde(default)]
+        artifact_registration: Option<serde_json::Value>,
+        #[serde(default)]
         request_id: Option<String>,
         #[serde(default)]
         require_hardened: bool,
@@ -1514,6 +1516,18 @@ pub enum Request {
         request_id: Option<String>,
         #[serde(default)]
         require_hardened: bool,
+    },
+    /// Advance a registered artifact's compare-and-swap activation pin (X11).
+    ArtifactPin {
+        pin: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Read-only lookup of an artifact's current compare-and-swap activation pin (X11).
+    ArtifactPinGet {
+        artifact_id: String,
     },
 }
 
@@ -2414,7 +2428,8 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::HumanTaskComplete { request_id, .. }
         | Request::ArtifactRegister { request_id, .. }
         | Request::ArtifactTransition { request_id, .. }
-        | Request::ArtifactAttest { request_id, .. } => {
+        | Request::ArtifactAttest { request_id, .. }
+        | Request::ArtifactPin { request_id, .. } => {
             request_id.as_deref().filter(|id| !id.is_empty())
         }
         _ => None,
@@ -2452,7 +2467,8 @@ fn scope_request_id(request: &mut Request, actor_id: &str) {
         | Request::HumanTaskComplete { request_id, .. }
         | Request::ArtifactRegister { request_id, .. }
         | Request::ArtifactTransition { request_id, .. }
-        | Request::ArtifactAttest { request_id, .. } => {
+        | Request::ArtifactAttest { request_id, .. }
+        | Request::ArtifactPin { request_id, .. } => {
             if let Some(id) = request_id.as_mut().filter(|id| !id.is_empty()) {
                 *id = sfwp::correlation::request_scope_key(actor_id, id);
             }
@@ -2503,6 +2519,7 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::ArtifactRegister { .. }
             | Request::ArtifactTransition { .. }
             | Request::ArtifactAttest { .. }
+            | Request::ArtifactPin { .. }
     )
 }
 
@@ -3892,6 +3909,7 @@ pub async fn handle_request_as(
             operation_id,
             criterion_evidence,
             comparison_evidence,
+            artifact_registration,
             request_id,
             require_hardened,
         } => {
@@ -3918,6 +3936,7 @@ pub async fn handle_request_as(
                                 &caller,
                                 criterion_evidence.as_ref(),
                                 comparison_evidence.as_ref(),
+                                artifact_registration.as_ref(),
                             )
                         })
                         .await
@@ -5266,6 +5285,61 @@ pub async fn handle_request_as(
             };
             record_outcome(state, request_id.as_deref(), "artifact.attest", &response);
             response
+        }
+        Request::ArtifactPin {
+            pin,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "artifact.pin");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            artifact_ip::pin_cas(&root, &caller, &pin)
+                        })
+                        .await
+                        {
+                            Ok(Ok(value)) => value,
+                            Ok(Err(error)) => forge_error_response(&error),
+                            Err(error) => serde_json::json!({
+                                "error": format!("artifact pin task panic: {error}"),
+                                "error_class": "internal_error",
+                            }),
+                        }
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "artifact_pin requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(state, request_id.as_deref(), "artifact.pin", &response);
+            response
+        }
+        Request::ArtifactPinGet { artifact_id } => {
+            let root = state.root.clone();
+            match tokio::task::spawn_blocking(move || artifact_ip::pin_get(&root, &artifact_id))
+                .await
+            {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => forge_error_response(&error),
+                Err(error) => serde_json::json!({
+                    "error": format!("artifact pin_get task panic: {error}"),
+                    "error_class": "internal_error",
+                }),
+            }
         }
     }
 }

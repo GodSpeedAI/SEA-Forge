@@ -311,6 +311,14 @@ pub const IMPLEMENTED_METHODS: &[MethodDescriptor] = &[
         method: "artifact.attest",
         class: InteractionClass::Command,
     },
+    MethodDescriptor {
+        method: "artifact.pin",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "artifact.pin_get",
+        class: InteractionClass::Inspect,
+    },
 ];
 
 /// True if `requested` names a supported protocol major version.

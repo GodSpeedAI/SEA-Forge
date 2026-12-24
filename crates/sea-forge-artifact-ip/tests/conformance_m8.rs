@@ -3822,3 +3822,157 @@ fn ip9_external_gate_outputs_enter_as_evidence_only_never_as_authority() {
     let err = transition(bad_approval).unwrap_err();
     assert!(err.to_string().contains("IP-9"), "got: {err}");
 }
+
+#[test]
+fn x11_per_artifact_cas_pin_enforces_expected_digest_and_uniqueness() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+
+    // Unregistered artifact is refused before writing any pin.
+    let err_unreg = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: "art_missing".into(),
+            expected_digest: None,
+            new_digest: "sha256:v1".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_0".into(),
+            operation_id: "op_pin_0".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_unreg.to_string().contains("not registered"),
+        "got: {err_unreg}"
+    );
+
+    let desc = descriptor("art_cas_pin", "seed_v1");
+    let ev = commit_artifact_evidence(root, "operator", desc);
+    let reg = append_registration(
+        root,
+        "operator",
+        &ev.evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: "cas.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
+            case_id: "case_pin".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        },
+    )
+    .unwrap();
+    assert!(current_artifact_pin(root, &reg.artifact_id)
+        .unwrap()
+        .is_none());
+
+    // Initial CAS pin with mismatched expected_digest is refused.
+    let err_init_mismatch = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:stale".into()),
+            new_digest: "sha256:v1".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_1".into(),
+            operation_id: "op_pin_1".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_init_mismatch.to_string().contains("X11"),
+        "got: {err_init_mismatch}"
+    );
+    assert!(current_artifact_pin(root, &reg.artifact_id)
+        .unwrap()
+        .is_none());
+
+    // Initial CAS pin with expected_digest: None succeeds.
+    let pin1 = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: None,
+            new_digest: "sha256:v1".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_1".into(),
+            operation_id: "op_pin_1".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(pin1.active_digest, "sha256:v1");
+    assert_eq!(
+        current_artifact_pin(root, &reg.artifact_id)
+            .unwrap()
+            .unwrap()
+            .active_digest,
+        "sha256:v1"
+    );
+
+    // Advancing with matching expected_digest succeeds.
+    let pin2 = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:v1".into()),
+            new_digest: "sha256:v2".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_2".into(),
+            operation_id: "op_pin_2".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(pin2.active_digest, "sha256:v2");
+
+    // Stale expected_digest ("sha256:v1" when current is "sha256:v2") refuses with zero write.
+    let err_stale = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:v1".into()),
+            new_digest: "sha256:v3".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_3".into(),
+            operation_id: "op_pin_3".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(err_stale.to_string().contains("X11"), "got: {err_stale}");
+    assert_eq!(
+        current_artifact_pin(root, &reg.artifact_id)
+            .unwrap()
+            .unwrap()
+            .active_digest,
+        "sha256:v2"
+    );
+
+    // Reusing an earlier operation_id is refused.
+    let err_dup_op = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:v2".into()),
+            new_digest: "sha256:v3".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_4".into(),
+            operation_id: "op_pin_2".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_dup_op.to_string().contains("operation_id"),
+        "got: {err_dup_op}"
+    );
+}
