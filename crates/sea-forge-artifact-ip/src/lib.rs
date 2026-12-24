@@ -1794,7 +1794,7 @@ where
             }
         }
     }
-    let states = rebuild(registrations, tokens)?;
+    let (states, stage_heads) = rebuild_with_heads(registrations, tokens)?;
     for (index, source_id) in input.source_artifact_ids.iter().enumerate() {
         let registration = registrations
             .iter()
@@ -1835,22 +1835,23 @@ where
             "capitalization value evidence is not qualifying",
         ));
     }
-    if input.from_stage != ArtifactStage::Cognitive {
-        for source in &input.source_artifact_ids {
-            let has_parent = input.parent_transition_token_ids.iter().any(|parent_id| {
-                tokens
-                    .iter()
-                    .find(|token| token.transition_token_id == *parent_id)
-                    .is_some_and(|parent| {
-                        parent.to_stage == input.from_stage && parent.result_artifact_id == *source
-                    })
-            });
-            if !has_parent {
+    for source in &input.source_artifact_ids {
+        if let Some(current_head) = stage_heads.get(source) {
+            if !input
+                .parent_transition_token_ids
+                .iter()
+                .any(|parent_id| parent_id == current_head)
+            {
                 return Err(m8_error(
                     "artifact_lineage_error",
-                    "non-cognitive source lacks an accepted parent token",
+                    "transition must cite the current stage parent token",
                 ));
             }
+        } else if input.from_stage != ArtifactStage::Cognitive {
+            return Err(m8_error(
+                "artifact_lineage_error",
+                "non-cognitive source lacks an accepted parent token",
+            ));
         }
     }
     transform()
@@ -2154,6 +2155,16 @@ fn append_transition_inner(
         &token,
         profile,
     )?;
+    // Verify the candidate together with existing history before persisting so a
+    // conflicting fork or stale parent can never poison ledger rebuilds.
+    let mut candidate_tokens = tokens.to_vec();
+    if !candidate_tokens
+        .iter()
+        .any(|existing| existing.transition_token_id == token.transition_token_id)
+    {
+        candidate_tokens.push(token.clone());
+    }
+    rebuild_with_heads(registrations, &candidate_tokens)?;
     let stream = LedgerStream::open(&authorization.root, "artifact-ip", &authorization.actor)?;
     if let Some(idempotency_key) = idempotency_key {
         stream.commit_typed_once(
@@ -2852,6 +2863,55 @@ fn validate_ledger_references(
     }
     for source in &token.source_artifact_ids {
         require_record(&facts, "artifact_registration", "artifact_id", source)?;
+    }
+    if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
+        let mut candidate_parents = token.parent_transition_token_ids.clone();
+        candidate_parents.sort();
+        for existing in ledger_transitions {
+            let existing_id = existing.get("transition_token_id").and_then(Value::as_str);
+            if existing_id == Some(token.transition_token_id.as_str()) {
+                continue;
+            }
+            if existing.get("run_id").and_then(Value::as_str) == Some(token.run_id.as_str()) {
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition run_id must be unique per transition (IP-3)",
+                ));
+            }
+            if let (Some(op), Some(existing_op)) = (
+                token.operation_id.as_deref(),
+                existing.get("operation_id").and_then(Value::as_str),
+            ) {
+                if !op.trim().is_empty() && op == existing_op {
+                    return Err(m8_error(
+                        "artifact_transition_error",
+                        "transition operation_id must be unique per transition (IP-3)",
+                    ));
+                }
+            }
+            if existing.get("result_artifact_id").and_then(Value::as_str)
+                == Some(token.result_artifact_id.as_str())
+            {
+                let mut existing_parents: Vec<String> = existing
+                    .get("parent_transition_token_ids")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                existing_parents.sort();
+                if existing_parents == candidate_parents {
+                    return Err(m8_error(
+                        "artifact_lineage_error",
+                        "conflicting transition fork",
+                    ));
+                }
+            }
+        }
     }
     for parent in &token.parent_transition_token_ids {
         let ledgered =
@@ -3691,6 +3751,13 @@ pub fn rebuild(
     registrations: &[ArtifactRegistrationRecord],
     tokens: &[TransitionToken],
 ) -> Result<BTreeMap<String, ArtifactState>, ForgeError> {
+    rebuild_with_heads(registrations, tokens).map(|(states, _)| states)
+}
+
+fn rebuild_with_heads(
+    registrations: &[ArtifactRegistrationRecord],
+    tokens: &[TransitionToken],
+) -> Result<(BTreeMap<String, ArtifactState>, BTreeMap<String, String>), ForgeError> {
     let registrations_by_id: BTreeMap<&str, &ArtifactRegistrationRecord> = registrations
         .iter()
         .map(|registration| (registration.artifact_id.as_str(), registration))
@@ -3840,7 +3907,8 @@ pub fn rebuild(
             )
         })
         .collect();
-    let mut seen_results = BTreeSet::new();
+    let mut seen_results: BTreeSet<(String, Vec<String>)> = BTreeSet::new();
+    let mut stage_heads: BTreeMap<String, String> = BTreeMap::new();
     let mut remaining: BTreeMap<&str, &TransitionToken> = token_by_id;
     while !remaining.is_empty() {
         let ready: Vec<&str> = remaining
@@ -3878,11 +3946,7 @@ pub fn rebuild(
             }
             let mut sorted_parents = token.parent_transition_token_ids.clone();
             sorted_parents.sort();
-            if !seen_results.insert(format!(
-                "{}:{}",
-                token.result_artifact_id,
-                sorted_parents.join(",")
-            )) {
+            if !seen_results.insert((token.result_artifact_id.clone(), sorted_parents)) {
                 return Err(m8_error(
                     "artifact_lineage_error",
                     "conflicting transition fork",
@@ -3906,6 +3970,18 @@ pub fn rebuild(
                         "artifact_lineage_error",
                         "incomplete or stale transition chain",
                     ));
+                }
+                if let Some(current_head) = stage_heads.get(source) {
+                    if !token
+                        .parent_transition_token_ids
+                        .iter()
+                        .any(|parent| parent == current_head)
+                    {
+                        return Err(m8_error(
+                            "artifact_lineage_error",
+                            "transition must cite the current stage parent token",
+                        ));
+                    }
                 }
             }
             let result_registration = registrations_by_id
@@ -3938,9 +4014,13 @@ pub fn rebuild(
                 .ok_or_else(|| m8_error("artifact_reference_error", "missing result state"))?;
             result.recognized_stage = token.to_stage.clone();
             result.identity_status = token.identity_status_after.clone();
+            stage_heads.insert(
+                token.result_artifact_id.clone(),
+                token.transition_token_id.clone(),
+            );
         }
     }
-    Ok(states)
+    Ok((states, stage_heads))
 }
 
 pub fn rebuild_with_lifecycle(

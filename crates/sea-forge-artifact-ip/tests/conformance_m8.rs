@@ -3387,7 +3387,8 @@ fn ip3_per_transition_operation_id_and_run_id_enforced() {
     ))
     .unwrap();
 
-    // Reusing run_id on a second transition is refused by validate_before_transform.
+    // Reusing run_id on a second transition is refused by validate_before_transform
+    // without invoking the transform closure.
     let mut dup_run = input(
         "tok_ip3_2",
         TransitionKind::Productize,
@@ -3399,17 +3400,26 @@ fn ip3_per_transition_operation_id_and_run_id_enforced() {
     );
     dup_run.run_id = t1.run_id.clone();
     let prod_profile = profile(TransitionKind::Productize);
+    let mut run_transform_called = false;
     let err_run = validate_before_transform(
         &dup_run,
         std::slice::from_ref(&reg),
         std::slice::from_ref(&t1),
         &prod_profile,
-        || Ok(()),
+        || {
+            run_transform_called = true;
+            Ok(())
+        },
     )
     .unwrap_err();
+    assert!(
+        !run_transform_called,
+        "transform must not run on run_id reuse"
+    );
     assert!(err_run.to_string().contains("IP-3"), "got: {err_run}");
 
-    // Reusing operation_id on a second transition is refused by validate_before_transform.
+    // Reusing operation_id on a second transition is refused by validate_before_transform
+    // without invoking the transform closure.
     let mut dup_op = input(
         "tok_ip3_3",
         TransitionKind::Productize,
@@ -3420,7 +3430,312 @@ fn ip3_per_transition_operation_id_and_run_id_enforced() {
         vec![t1.transition_token_id.clone()],
     );
     dup_op.operation_id = t1.operation_id.clone();
-    let err_op =
-        validate_before_transform(&dup_op, &[reg], &[t1], &prod_profile, || Ok(())).unwrap_err();
+    let mut op_transform_called = false;
+    let err_op = validate_before_transform(&dup_op, &[reg], &[t1], &prod_profile, || {
+        op_transform_called = true;
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(
+        !op_transform_called,
+        "transform must not run on operation_id reuse"
+    );
     assert!(err_op.to_string().contains("IP-3"), "got: {err_op}");
+}
+
+#[test]
+fn ip4_demote_enforces_current_parent_and_allows_authority_policy() {
+    // Authority policy accepts governed Demote rules and SOD rules.
+    let policy_yaml = r#"version: "0.1"
+rules:
+  - name: demote_product_to_intellectual
+    verdict: allow
+    actor_role: operator
+    operation_kind: transition_artifact_stage
+    transition_kind: demote
+    from_stage: product
+    to_stage: intellectual
+    modes: [promote]
+    gate_profile_ref: demote@1
+    required_settlement_strength: local
+    qualifying_value_evidence_kinds: []
+    requires_approval: false
+    license_allowlist: [internal]
+sod_rules:
+  - name: demote_sod
+    requester_role: operator
+    approver_role: R-SO
+    operation_kind: transition_artifact_stage
+    transition_kind: demote
+    allow_same_principal: false
+"#;
+    let bundle: sea_forge_authority::AuthorityPolicyBundle =
+        sea_forge_core::yaml::from_str(policy_yaml).expect("demote authority policy must parse");
+    let actor = sea_forge_core::types::Actor {
+        actor_id: "operator".into(),
+        role: sea_forge_core::types::ActorRole::Operator,
+    };
+    let binding = bundle.resolve_identity(&actor.actor_id, actor.role.clone());
+    let engine = sea_forge_authority::PolicyAuthorityEngine::new(bundle)
+        .expect("demote authority policy must validate");
+    let reg = register_verified(RegistrationInput {
+        artifact_id: "art_demote_parent".into(),
+        artifact_type: ArtifactType::KnowledgeNote,
+        content_identity: sha256_bytes(b"demote-parent-content"),
+        origin_type: OriginType::Human,
+        actor_id: "operator".into(),
+        source_run_ids: vec!["run_1".into()],
+        source_evidence_refs: vec!["ev_1".into()],
+        rights_profile: Some(default_rights_profile()),
+        license: "internal".into(),
+        semantic_refs: vec![],
+        semantic_model_ref: None,
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let s1 = transition(input(
+        "tok_s1",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let p1 = transition(input(
+        "tok_p1",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![s1.transition_token_id.clone()],
+    ))
+    .unwrap();
+    let mut demote_in = input(
+        "tok_d1",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![p1.transition_token_id.clone()],
+    );
+    demote_in.from_stage = ArtifactStage::Product;
+    demote_in.to_stage = ArtifactStage::Intellectual;
+    let mut demote_profile = profile(TransitionKind::Demote);
+    demote_profile.profile_ref = "demote@1".into();
+    demote_profile.from_stage = ArtifactStage::Product;
+    demote_profile.to_stage = ArtifactStage::Intellectual;
+    demote_in.gate_profile_ref = demote_profile.profile_ref.clone();
+    demote_in.gate_profile_hash = sea_forge_ledger::types::hash_canonical(&demote_profile).unwrap();
+    let action = canonical_transition_action(&demote_in, &[reg.license.clone()], &demote_profile);
+    let decision = engine
+        .evaluate(sea_forge_authority::AuthorityEvaluation {
+            actor: &actor,
+            binding,
+            run_id: "run_20261224T200000Z_demote",
+            case_id: "case_demote",
+            plan_item_id: "transition",
+            sequence: 1,
+            action: &action,
+            workspace_root: std::path::Path::new("/tmp/workspace"),
+            evidence_refs: vec![],
+            artifacts_root: None,
+            timeout_secs: None,
+            env_keys: std::collections::BTreeSet::new(),
+            opa_candidate: None,
+            environment: None,
+        })
+        .expect("governed demote evaluation must succeed");
+    assert_eq!(decision.verdict, sea_forge_core::types::Verdict::Escalate);
+    let d1 = transition(demote_in).unwrap();
+
+    // Stale parent (s1 instead of d1) is refused BEFORE transform runs.
+    let stale_prod = input(
+        "tok_p_stale",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![s1.transition_token_id.clone()],
+    );
+    let prod_profile = profile(TransitionKind::Productize);
+    let history = vec![s1.clone(), p1.clone(), d1.clone()];
+    let mut stale_ran = false;
+    let err = validate_before_transform(
+        &stale_prod,
+        std::slice::from_ref(&reg),
+        &history,
+        &prod_profile,
+        || {
+            stale_ran = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(!stale_ran, "transform must not run for stale parent");
+    assert!(
+        err.to_string().contains("current stage parent"),
+        "got: {err}"
+    );
+
+    // Valid re-promotion citing d1 succeeds and rebuilds cleanly.
+    let valid_prod = input(
+        "tok_p2",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![d1.transition_token_id.clone()],
+    );
+    validate_before_transform(
+        &valid_prod,
+        std::slice::from_ref(&reg),
+        &history,
+        &prod_profile,
+        || Ok(()),
+    )
+    .unwrap();
+    let p2 = transition(valid_prod).unwrap();
+    let states = rebuild(
+        std::slice::from_ref(&reg),
+        &[s1.clone(), p1.clone(), d1.clone(), p2],
+    )
+    .unwrap();
+    assert_eq!(
+        states[&reg.artifact_id].recognized_stage,
+        ArtifactStage::Product
+    );
+
+    // Demoting to Cognitive requires re-Synthesize to cite the demotion parent, not empty parents.
+    let mut d0_in = input(
+        "tok_d0",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![d1.transition_token_id.clone()],
+    );
+    d0_in.from_stage = ArtifactStage::Intellectual;
+    d0_in.to_stage = ArtifactStage::Cognitive;
+    let d0 = transition(d0_in).unwrap();
+    let synth_profile = profile(TransitionKind::Synthesize);
+    let empty_resynth = input(
+        "tok_s_empty",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    let history_cog = vec![s1.clone(), p1.clone(), d1.clone(), d0.clone()];
+    assert!(validate_before_transform(
+        &empty_resynth,
+        std::slice::from_ref(&reg),
+        &history_cog,
+        &synth_profile,
+        || Ok(()),
+    )
+    .is_err());
+    let valid_resynth = input(
+        "tok_s2",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![d0.transition_token_id.clone()],
+    );
+    let s2 = transition(valid_resynth).unwrap();
+    let states = rebuild(&[reg.clone()], &[s1, p1, d1, d0, s2]).unwrap();
+    assert_eq!(
+        states[&reg.artifact_id].recognized_stage,
+        ArtifactStage::Intellectual
+    );
+}
+
+#[test]
+fn rebuild_fork_key_preserves_artifact_and_parent_boundaries() {
+    let reg_ab = register_verified(RegistrationInput {
+        artifact_id: "a:b".into(),
+        artifact_type: ArtifactType::KnowledgeNote,
+        content_identity: sha256_bytes(b"ab-content"),
+        origin_type: OriginType::Human,
+        actor_id: "operator".into(),
+        source_run_ids: vec!["run_ab".into()],
+        source_evidence_refs: vec!["ev_ab".into()],
+        rights_profile: Some(default_rights_profile()),
+        license: "internal".into(),
+        semantic_refs: vec![],
+        semantic_model_ref: None,
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let reg_a = register_verified(RegistrationInput {
+        artifact_id: "a".into(),
+        artifact_type: ArtifactType::KnowledgeNote,
+        content_identity: sha256_bytes(b"a-content"),
+        origin_type: OriginType::Human,
+        actor_id: "operator".into(),
+        source_run_ids: vec!["run_a".into()],
+        source_evidence_refs: vec!["ev_a".into()],
+        rights_profile: Some(default_rights_profile()),
+        license: "internal".into(),
+        semantic_refs: vec![],
+        semantic_model_ref: None,
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let s_ab = transition(input(
+        "c",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg_ab,
+        &reg_ab.artifact_id,
+        reg_ab.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let p_ab = transition(input(
+        "tok_p_ab",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg_ab,
+        &reg_ab.artifact_id,
+        reg_ab.content_identity.clone(),
+        vec!["c".into()],
+    ))
+    .unwrap();
+    let s_a = transition(input(
+        "b:c",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg_a,
+        &reg_a.artifact_id,
+        reg_a.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let p_a = transition(input(
+        "tok_p_a",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg_a,
+        &reg_a.artifact_id,
+        reg_a.content_identity.clone(),
+        vec!["b:c".into()],
+    ))
+    .unwrap();
+    let states = rebuild(&[reg_ab, reg_a], &[s_ab, p_ab, s_a, p_a]).unwrap();
+    assert_eq!(states["a:b"].recognized_stage, ArtifactStage::Product);
+    assert_eq!(states["a"].recognized_stage, ArtifactStage::Product);
 }

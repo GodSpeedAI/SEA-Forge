@@ -42,6 +42,7 @@ pub fn transition_command(
     let (registrations, tokens) = load_ledger_records(root, actor)?;
     let profile = read_gate_profile(root, &input.gate_profile_ref, &input.gate_profile_hash)?;
     validate_proposal_before_transform(&input, &registrations, &tokens, &profile, || Ok(()))?;
+    let operation_id = unique_operation_id(&tokens)?;
     let source_licenses = input
         .source_artifact_ids
         .iter()
@@ -194,7 +195,7 @@ pub fn transition_command(
         .ok_or_else(|| ForgeError::Internal("transition plan is empty".into()))?;
     input.case_id = outcome.case_id;
     input.run_id = run_id;
-    input.operation_id = Some(random_id("op")?);
+    input.operation_id = Some(operation_id);
     input.criteria_ref = item
         .settlement_criteria_ref
         .clone()
@@ -234,6 +235,32 @@ pub fn transition_command(
     )?;
     println!("{}", serde_json::to_string_pretty(&token)?);
     Ok(0)
+}
+
+fn unique_operation_id(
+    tokens: &[sea_forge_artifact_ip::TransitionToken],
+) -> Result<String, ForgeError> {
+    for _ in 0..16 {
+        let a = random_id("op")?;
+        let b = random_id("x")?;
+        let c = random_id("x")?;
+        let d = random_id("x")?;
+        let candidate = format!(
+            "{a}{}{}{}",
+            b.trim_start_matches("x_"),
+            c.trim_start_matches("x_"),
+            d.trim_start_matches("x_"),
+        );
+        if !tokens
+            .iter()
+            .any(|token| token.operation_id.as_deref() == Some(candidate.as_str()))
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(ForgeError::Internal(
+        "could not allocate a unique transition operation_id".into(),
+    ))
 }
 
 pub struct AttestOptions<'a> {
