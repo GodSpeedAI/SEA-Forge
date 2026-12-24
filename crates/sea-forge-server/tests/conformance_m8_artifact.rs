@@ -4,8 +4,9 @@
 //! `artifact_attest`) via `sea-forge artifact` CLI and direct socket calls (IP-2).
 
 use sea_forge_server::identity::IdentityBindings;
-use sea_forge_server::{run as run_server, ServerConfig};
+use sea_forge_server::ServerConfig;
 use std::os::unix::net::UnixStream;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 fn cli_bin() -> PathBuf {
@@ -13,8 +14,7 @@ fn cli_bin() -> PathBuf {
 }
 
 struct TestServer {
-    _shutdown: std::sync::mpsc::Sender<()>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    child: Child,
 }
 
 impl TestServer {
@@ -33,38 +33,39 @@ impl TestServer {
             ..ServerConfig::default()
         };
         config.cep_authority.policy = "policy.yaml".into();
+        fs::write(
+            root.join("server.yaml"),
+            serde_json::to_string_pretty(&config).unwrap(),
+        )
+        .unwrap();
 
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let handle = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("build tokio runtime");
-            rt.block_on(async move {
-                let server = tokio::spawn(async move {
-                    let _ = run_server(config).await;
-                });
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = rx.recv();
-                })
-                .await;
-                server.abort();
-                let _ = server.await;
-            });
-        });
+        let log_path = root.join("server.log");
+        let log_file = fs::File::create(&log_path).unwrap();
+        let err_file = log_file.try_clone().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sea-forge-server"))
+            .env("SEA_FORGE_ROOT", root)
+            .env_remove("SEA_FORGE_SOCKET")
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(err_file))
+            .spawn()
+            .expect("spawn sea-forge-server");
 
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
+        while start.elapsed() < Duration::from_secs(10) {
             if socket_path.exists() && UnixStream::connect(&socket_path).is_ok() {
-                return Self {
-                    _shutdown: tx,
-                    handle: Some(handle),
-                };
+                return Self { child };
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                let log = fs::read_to_string(&log_path).unwrap_or_default();
+                panic!("sea-forge-server exited early ({status}):\n{log}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        let _ = child.kill();
+        let _ = child.wait();
+        let log = fs::read_to_string(&log_path).unwrap_or_default();
         panic!(
-            "sea-forge-server socket did not appear at {}",
+            "sea-forge-server socket did not appear at {}:\n{log}",
             socket_path.display()
         );
     }
@@ -72,12 +73,8 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        let (dummy, _) = std::sync::mpsc::channel();
-        let tx = std::mem::replace(&mut self._shutdown, dummy);
-        drop(tx);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -2213,7 +2210,7 @@ fn conformance_m8_sfwp_cas_pin_and_ip1_refuses_plain_receipt_registration() {
             }
         }),
     );
-    assert_eq!(stale["error_class"], "plan_error");
+    assert_eq!(stale["error_class"], "artifact_pin_conflict");
     assert!(
         stale["error"].as_str().unwrap_or_default().contains("X11"),
         "got: {stale}"

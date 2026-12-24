@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 602
+**Status revision:** 603
 
-**Stage:** Issue #289 (Artifact-IP 3/3, IP-1, X11, IP-8): deduplicate IP-1 test and sync with #291
+**Stage:** Issue #289 (Artifact-IP 3/3, IP-1, X11, IP-8): align CAS pin conflict error_class test and sync #291
 
-**Summary:** Deduplicated ip1_settle_registers_artifact_only_on_accepted_disposition in convergence_t10_criterion_settlement.rs to a single test function and synced feat/289-artifact-ip-cas-and-wp22-removal with origin/feat/288-artifact-ip-sfwp.
+**Summary:** Updated conformance_m8_sfwp_cas_pin_and_ip1_refuses_plain_receipt_registration to assert the typed artifact_pin_conflict error_class on stale expected_digest CAS pin refusal, and synced feat/289-artifact-ip-cas-and-wp22-removal with origin/feat/288-artifact-ip-sfwp (6a3e136a).
 
 **Verified:**
 
@@ -20,5 +20,4 @@
 
 **Evidence:**
 
-- crates/sea-forge-server/tests/convergence_t10_criterion_settlement.rs
 - crates/sea-forge-server/tests/conformance_m8_artifact.rs
