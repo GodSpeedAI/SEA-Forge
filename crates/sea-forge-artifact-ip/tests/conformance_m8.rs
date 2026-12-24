@@ -4089,3 +4089,80 @@ fn committed_transitions(root: &std::path::Path) -> usize {
         .filter(|entry| entry.record_kind == "artifact_transition")
         .count()
 }
+
+#[test]
+fn a_committed_token_id_cannot_name_a_second_transition() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (_, tokens) = ledgered_chain_through_product(root, "art_token_a");
+    let registration = append_registration(
+        root,
+        "operator",
+        &commit_artifact_evidence(root, "operator", descriptor("art_token_b", "art_token_b"))
+            .evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: "b.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
+            case_id: "case_source".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        },
+    )
+    .unwrap();
+    let mut reused = input(
+        &tokens[0].transition_token_id,
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &registration,
+        &registration.artifact_id,
+        registration.content_identity.clone(),
+        vec![],
+    );
+    reused.run_id = "run_reused_token".into();
+    reused.operation_id = Some("op_reused_token".into());
+    let gate = profile(TransitionKind::Synthesize);
+    ledger_governance(root, &mut reused, &gate);
+    let registrations = std::slice::from_ref(&registration);
+    let refused = append_transition(
+        authorized_transition(root, &reused, registrations, &gate),
+        reused,
+        registrations,
+        &[],
+        &gate,
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("already names"),
+        "got: {refused}"
+    );
+    rebuild_materialized_views(root, "operator").unwrap();
+}
+
+#[test]
+fn one_artifact_registers_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let evidence = commit_artifact_evidence(root, "operator", descriptor("art_once", "art_once"));
+    let register_as = |name: &str, created_at: &str| {
+        append_registration(
+            root,
+            "operator",
+            &evidence.evidence_id,
+            VerifiedArtifactRegistrationInput {
+                name: name.into(),
+                version: "1".into(),
+                rights_profile_ref: Some("rights@1".into()),
+                case_id: "case_source".into(),
+                derived_from: vec![],
+                created_at: created_at.into(),
+            },
+        )
+    };
+    let first = register_as("once.sea", "now").unwrap();
+    assert_eq!(register_as("once.sea", "later").unwrap(), first);
+    assert!(register_as("renamed.sea", "later").is_err());
+    let (registrations, _) = load_ledger_records(root, "operator").unwrap();
+    assert_eq!(registrations.len(), 1);
+    rebuild_materialized_views(root, "operator").unwrap();
+}

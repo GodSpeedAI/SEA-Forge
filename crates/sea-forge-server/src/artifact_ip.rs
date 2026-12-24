@@ -10,11 +10,12 @@ use crate::config::ServerConfig;
 use sea_forge_artifact_ip::{
     append_registration, append_transition, attest, authorize_attestation, authorize_transition,
     canonical_transition_action, commit_pending_transition, current_artifact_pin,
-    load_ledger_records, pin_artifact_cas, read_gate_profile, rebuild_with_lifecycle,
-    resolve_gate_profile, seal_pending_transition, validate_proposal_before_transform,
-    ArtifactGateProfile, ArtifactLifecycleRecord, ArtifactPinInput, AttestationPolicy,
-    DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput, TransitionKind,
-    TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput, M8_RECORD_VERSION,
+    evidence_content_sha256, load_ledger_records, pin_artifact_cas, read_gate_profile,
+    rebuild_with_lifecycle, resolve_gate_profile, seal_pending_transition,
+    validate_proposal_before_transform, ArtifactGateProfile, ArtifactLifecycleRecord,
+    ArtifactPinInput, AttestationPolicy, DefaultArtifactAttestor, PendingArtifactTransition,
+    TransitionInput, TransitionKind, TransitionProposal, TransitionToken,
+    VerifiedArtifactRegistrationInput, M8_RECORD_VERSION,
 };
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_case_runner::{
@@ -28,9 +29,9 @@ use sea_forge_core::{
     errors::ForgeError,
     ids,
     types::{
-        Actor, ApprovalRequest, ApprovalStatus, AuthorityAction, Case, CasePlan, CaseState,
-        ExecutionRequest, ExecutionResult, ExecutionStatus, Intent, ItemKind, ItemMarkers,
-        LifecycleContainment, Operation, OriginRefKind, PlanItem, SettlementClaim,
+        Actor, ActorRole, ApprovalRequest, ApprovalStatus, AuthorityAction, Case, CasePlan,
+        CaseState, ExecutionRequest, ExecutionResult, ExecutionStatus, Intent, ItemKind,
+        ItemMarkers, LifecycleContainment, Operation, OriginRefKind, PlanItem, SettlementClaim,
         SettlementCriteria, SettlementStatus, TraceKind, Verdict,
     },
     RECORD_VERSION,
@@ -235,9 +236,59 @@ fn transition_plan(
     })
 }
 
-/// SFWP `artifact_register`: verify evidence and register an artifact with a
-/// mandatory rights profile (IP-2, IP-5, IP-6).
+/// Artifact verbs that change state are an operator's decision. The authority
+/// mediation below them evaluates its caller as an operator, so any other
+/// verified identity, such as a service or an agent, is refused here.
+fn require_operator(caller: &Actor) -> Result<(), ForgeError> {
+    if caller.role == ActorRole::Operator {
+        return Ok(());
+    }
+    Err(ForgeError::Plan {
+        class: "artifact_operator_required",
+        message: format!(
+            "{} is not an operator; only an operator may change artifact state",
+            caller.actor_id
+        ),
+    })
+}
+
+/// SFWP `artifact_register`: an operator registers an artifact from ledgered
+/// evidence with a mandatory rights profile (IP-2, IP-5, IP-6).
 pub(crate) fn register(
+    root: &Path,
+    caller: &Actor,
+    registration: &Value,
+) -> Result<Value, ForgeError> {
+    require_operator(caller)?;
+    register_evidence(root, caller, registration)
+}
+
+/// Registration on an accepted criterion decision (IP-1). The settling service
+/// need not be an operator, so the evidence must be the very bytes the accepted
+/// observation measured: one acceptance cannot register another operation's work.
+pub(crate) fn register_accepted(
+    root: &Path,
+    caller: &Actor,
+    registration: &Value,
+    accepted_sha256: &str,
+) -> Result<Value, ForgeError> {
+    let evidence_id = registration.get("evidence_id").and_then(Value::as_str);
+    let evidence_sha256 = evidence_content_sha256(root, evidence_id.unwrap_or_default())?;
+    if bare_sha256(&evidence_sha256) != bare_sha256(accepted_sha256) {
+        return Err(ForgeError::Plan {
+            class: "artifact_not_the_accepted_material",
+            message: "the artifact evidence is not the material the accepted decision measured"
+                .into(),
+        });
+    }
+    register_evidence(root, caller, registration)
+}
+
+fn bare_sha256(digest: &str) -> &str {
+    digest.strip_prefix("sha256:").unwrap_or(digest)
+}
+
+fn register_evidence(
     root: &Path,
     caller: &Actor,
     registration: &Value,
@@ -267,6 +318,7 @@ pub(crate) fn register(
 
 /// SFWP `artifact_pin`: per-artifact compare-and-swap activation pin (X11).
 pub(crate) fn pin_cas(root: &Path, caller: &Actor, pin: &Value) -> Result<Value, ForgeError> {
+    require_operator(caller)?;
     let input: ArtifactPinInput = serde_json::from_value(pin.clone())
         .map_err(|error| ForgeError::Input(format!("invalid artifact_pin input: {error}")))?;
     let record = pin_artifact_cas(root, &caller.actor_id, input)?;
@@ -353,6 +405,7 @@ pub(crate) fn attest_artifact(
     caller: &Actor,
     params: AttestParams,
 ) -> Result<Value, ForgeError> {
+    require_operator(caller)?;
     let policy_path = resolve_cell_policy(config, root)?;
     let (registrations, _) = load_ledger_records(root, &caller.actor_id)?;
     let registration = registrations
@@ -420,6 +473,7 @@ pub(crate) fn transition_artifact(
     kind_str: &str,
     proposal_value: &Value,
 ) -> Result<Value, ForgeError> {
+    require_operator(caller)?;
     let kind = parse_transition_kind(kind_str)?;
     let proposal: TransitionProposal = serde_json::from_value(proposal_value.clone())
         .map_err(|error| ForgeError::Input(format!("invalid transition proposal: {error}")))?;

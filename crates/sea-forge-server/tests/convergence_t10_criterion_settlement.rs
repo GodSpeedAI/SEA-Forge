@@ -695,7 +695,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     let world = world_ref();
     let service = authenticated::principal("cognate-service", ActorRole::Service);
 
-    let commit_art_ev = |id: &str, ev_id: &str| {
+    let commit_art_ev = |id: &str, ev_id: &str, content: &str| {
         let desc = ArtifactDescriptor {
             artifact_id: id.into(),
             artifact_type: ArtifactType::SeaModel,
@@ -710,7 +710,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
             license: "internal".into(),
             review_status: ReviewStatus::Approved,
             source_refs: vec![],
-            content_sha256: "abc123".into(),
+            content_sha256: content.into(),
             pre_mint_identity: "ifl:hash:legacy".into(),
         };
         let ev = EvidenceRecord {
@@ -719,7 +719,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
             run_id: "run_src".into(),
             kind: EvidenceKind::Artifact,
             uri: "artifacts/model.sea".into(),
-            sha256: Some("abc123".into()),
+            sha256: Some(content.into()),
             source_event_id: "evt".into(),
             metadata: BTreeMap::from([("artifact".into(), serde_json::to_value(desc).unwrap())]),
             cell_id: None,
@@ -736,7 +736,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     };
 
     // 1) Plain receipt settlement (no criterion/comparison acceptance) refuses registration (AN-C1 / IP-1).
-    commit_art_ev("art_plain_refused", "evi_plain_refused");
+    commit_art_ev("art_plain_refused", "evi_plain_refused", MATERIAL_DIGEST);
     let apr_plain = approve_one(&mut cell, &world, "op-ip1-plain-apr").await;
     admit_with_criterion(
         &mut cell,
@@ -779,7 +779,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     assert!(plain_res.get("artifact_registration").is_none());
 
     // 2) Accepted criterion disposition registers the artifact with its rights profile (IP-1).
-    commit_art_ev("art_settled_ok", "evi_settled_ok");
+    commit_art_ev("art_settled_ok", "evi_settled_ok", MATERIAL_DIGEST);
     let apr_ok = approve_one(&mut cell, &world, "op-ip1-ok-apr").await;
     admit_with_criterion(&mut cell, &world, "op-ip1-ok", &apr_ok, "op-ip1-ok-apr").await;
     submit_evidence(&mut cell, &world, "op-ip1-ok").await;
@@ -816,6 +816,53 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
         accepted_res["artifact_registration"]["artifact_id"], "art_settled_ok",
         "{accepted_res}"
     );
+
+    // 3) The same acceptance cannot register material it did not measure.
+    commit_art_ev("art_other", "evi_other", &"d".repeat(64));
+    let other = cell
+        .call_for(
+            &service,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-ip1-ok",
+                    "request_id": "settle-op-ip1-other",
+                    "criterion_evidence": evidence_chain("op-ip1-ok"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_other",
+                        "name": "other.sea",
+                        "version": "1",
+                        "rights_profile_ref": "rights@1",
+                        "case_id": "case_accepted"
+                    }
+                }),
+                "cognate-service",
+                "service",
+            ),
+        )
+        .await;
+    assert_eq!(
+        other["artifact_registration_refused"]["error_class"], "artifact_not_the_accepted_material",
+        "{other}"
+    );
+
+    // 4) A service cannot change artifact state through the operator's verbs.
+    for request in [
+        json!({"verb": "artifact_register", "request_id": "svc-register", "registration": {
+            "evidence_id": "evi_other", "name": "other.sea", "version": "1",
+            "rights_profile_ref": "rights@1", "case_id": "case_accepted"}}),
+        json!({"verb": "artifact_pin", "request_id": "svc-pin", "pin": {
+            "artifact_id": "art_settled_ok", "new_digest": "x", "case_id": "c",
+            "run_id": "r", "operation_id": "o"}}),
+    ] {
+        let refused = cell
+            .call_for(&service, as_actor(request, "cognate-service", "service"))
+            .await;
+        assert_eq!(
+            refused["error_class"], "artifact_operator_required",
+            "{refused}"
+        );
+    }
 
     let (registrations, _) =
         sea_forge_artifact_ip::load_ledger_records(root.path(), "test").unwrap();

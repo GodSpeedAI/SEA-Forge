@@ -1663,6 +1663,24 @@ pub fn register_verified(
     })
 }
 
+/// The content digest of one ledgered artifact evidence record.
+pub fn evidence_content_sha256(root: &Path, evidence_id: &str) -> Result<String, ForgeError> {
+    let facts = verified_ledger_facts(root)?;
+    let evidence = require_record(&facts, "artifact_evidence", "evidence_id", evidence_id)?;
+    evidence
+        .get("metadata")
+        .and_then(|metadata| metadata.get("artifact"))
+        .and_then(|artifact| artifact.get("content_sha256"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            m8_error(
+                "artifact_registration_error",
+                format!("artifact evidence {evidence_id} has no content digest"),
+            )
+        })
+}
+
 pub fn append_registration(
     root: &Path,
     actor: &str,
@@ -1670,6 +1688,8 @@ pub fn append_registration(
     input: VerifiedArtifactRegistrationInput,
 ) -> Result<ArtifactRegistrationRecord, ForgeError> {
     let stream = LedgerStream::open(root, "artifact-ip", actor)?;
+    // One registration per artifact: hold from the lookup to the append.
+    let _hold = stream.hold()?;
     stream.verify()?;
     // Resolve the EvidenceRecord by evidence_id from a verified existing
     // run/case ledger. The caller may not supply or commit evidence here;
@@ -1734,6 +1754,29 @@ pub fn append_registration(
             .into_iter()
             .next()
             .ok_or_else(|| m8_error("artifact_lineage_error", "derived lineage is missing"))?;
+    }
+    // A second record for one artifact would break every later rebuild. A repeat of the
+    // same registration answers with the first one; a different one is refused.
+    for entry in stream.read_entries()?.iter() {
+        if entry.record_kind != "artifact_registration" {
+            continue;
+        }
+        let existing: ArtifactRegistrationRecord = serde_json::from_value(entry.payload.clone())?;
+        if existing.artifact_id != record.artifact_id {
+            continue;
+        }
+        let mut repeated = record.clone();
+        repeated.created_at.clone_from(&existing.created_at);
+        if serde_json::to_value(&repeated)? == serde_json::to_value(&existing)? {
+            return Ok(existing);
+        }
+        return Err(m8_error(
+            "artifact_registration_error",
+            format!(
+                "artifact {} is already registered with other terms",
+                record.artifact_id
+            ),
+        ));
     }
     stream.commit_typed(
         "artifact_registration",
@@ -2355,7 +2398,11 @@ fn append_transition_inner(
     // or fork.
     let stream = LedgerStream::open(&authorization.root, "artifact-ip", &authorization.actor)?;
     let _hold = stream.hold()?;
-    validate_candidate_transition_against_ledger(&authorization.root, &token)?;
+    validate_candidate_transition_against_ledger(
+        &authorization.root,
+        &token,
+        idempotency_key.is_some(),
+    )?;
     // Verify the candidate together with existing history before persisting so a
     // conflicting fork or stale parent can never poison ledger rebuilds. The
     // caller's `tokens` predate the hold, so add what was committed since.
@@ -3043,6 +3090,7 @@ fn validate_attestation_authority(
 fn validate_candidate_transition_against_ledger(
     root: &Path,
     token: &TransitionToken,
+    replay_allowed: bool,
 ) -> Result<(), ForgeError> {
     let facts = verified_ledger_facts(root)?;
     if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
@@ -3051,7 +3099,13 @@ fn validate_candidate_transition_against_ledger(
         for existing in ledger_transitions {
             let existing_id = existing.get("transition_token_id").and_then(Value::as_str);
             if existing_id == Some(token.transition_token_id.as_str()) {
-                continue;
+                if replay_allowed && *existing == serde_json::to_value(token)? {
+                    continue;
+                }
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition_token_id already names a committed transition",
+                ));
             }
             if existing.get("run_id").and_then(Value::as_str) == Some(token.run_id.as_str()) {
                 return Err(m8_error(

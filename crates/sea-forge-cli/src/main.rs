@@ -272,8 +272,6 @@ enum Command {
         action: ArtifactCommand,
         #[arg(long, default_value = ".sea-forge")]
         root: PathBuf,
-        #[arg(long)]
-        policy: Option<PathBuf>,
         #[arg(long, default_value = "operator_local")]
         actor: String,
     },
@@ -1138,7 +1136,6 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
         Command::Artifact {
             action,
             root,
-            policy: _policy,
             actor,
         } => match action {
             ArtifactCommand::Register { input } => {

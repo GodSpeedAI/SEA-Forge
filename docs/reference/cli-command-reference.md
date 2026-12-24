@@ -301,7 +301,7 @@ The three transition commands read a `TransitionProposal` from `INPUT_JSON`; the
 | `--approver-role <ROLE>` | `R-SO` |
 | `--degraded-control <CONTROL>` | repeatable |
 
-All artifact commands accept `--root`, `--policy`, and `--actor`.
+All artifact commands accept `--root` and `--actor`. The server decides them under the policy active in the cell; there is no `--policy` option.
 
 ### `sea-forge export`, `import`, `adopt`
 

@@ -927,7 +927,8 @@ pub fn settle(
                     "envelope": done.envelope,
                     "ledger_entry": done.committed.entry_ulid(),
                 });
-                let mut disposition_accepted = false;
+                // The digest of the bytes an accepted criterion decision measured.
+                let mut accepted_material: Option<String> = None;
                 // The criterion decision is a SEPARATE record in the settlement ledger (#212): the
                 // minimal settlement receipt above is unchanged. When the caller supplies the qualified
                 // observation's evidence chain, SEA-Forge evaluates it against the criterion admitted at
@@ -941,7 +942,10 @@ pub fn settle(
                     ) {
                         Ok(decision) => {
                             if decision.get("outcome").and_then(Value::as_str) == Some("accepted") {
-                                disposition_accepted = true;
+                                accepted_material = decision
+                                    .pointer("/measured_material/digest/sha256")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
                             }
                             response["criterion_decision"] = decision;
                         }
@@ -956,11 +960,6 @@ pub fn settle(
                 if let Some(evidence) = comparison_evidence {
                     match record_comparison_settlement(root, operation_id, evidence) {
                         Ok(settlement) => {
-                            if settlement.get("outcome").and_then(Value::as_str)
-                                == Some("supported")
-                            {
-                                disposition_accepted = true;
-                            }
                             response["comparison_settlement"] = settlement;
                         }
                         Err(refusal) => {
@@ -968,24 +967,29 @@ pub fn settle(
                         }
                     }
                 }
-                // IP-1 / AN-C1: automatic artifact-IP registration occurs ONLY on an accepted
-                // criterion or supported comparison disposition — never on a plain receipt.
+                // IP-1 / AN-C1: automatic registration occurs ONLY for the material an accepted
+                // criterion decision measured, never on a plain receipt. A comparison names no one
+                // measured artifact, so an operator registers its result explicitly.
                 if let Some(registration) = artifact_registration {
-                    if !disposition_accepted {
+                    let Some(accepted_sha256) = accepted_material else {
                         response["artifact_registration_refused"] = refusal(
                             "artifact_registration_requires_accepted_disposition",
-                            "artifact registration requires an accepted criterion decision or supported comparison settlement (IP-1)",
+                            "artifact registration requires an accepted criterion decision (IP-1)",
                         );
-                    } else {
-                        match crate::artifact_ip::register(root, caller, registration) {
-                            Ok(registered) => {
-                                response["artifact_registration"] =
-                                    registered["registration"].clone();
-                            }
-                            Err(error) => {
-                                response["artifact_registration_refused"] =
-                                    refusal(error.class(), error);
-                            }
+                        return response;
+                    };
+                    match crate::artifact_ip::register_accepted(
+                        root,
+                        caller,
+                        registration,
+                        &accepted_sha256,
+                    ) {
+                        Ok(registered) => {
+                            response["artifact_registration"] = registered["registration"].clone();
+                        }
+                        Err(error) => {
+                            response["artifact_registration_refused"] =
+                                refusal(error.class(), error);
                         }
                     }
                 }
@@ -1051,6 +1055,7 @@ fn record_criterion_decision(
             "attempt_id": decision.attempt_id,
             "operation_receipts": decision.operation_receipts,
             "observation": decision.observation,
+            "measured_material": decision.measured_material,
         })),
         Err(e) => Err(refusal("criterion_settlement_refused", e)),
     }

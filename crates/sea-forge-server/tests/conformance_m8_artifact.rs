@@ -405,14 +405,12 @@ fn proposal(
     TransitionProposal::from(&input(registration, hash, kind))
 }
 
-fn run_governed_transition(bin: &Path, root: &Path, policy: &Path, kind: &str, input_path: &Path) {
+fn run_governed_transition(bin: &Path, root: &Path, kind: &str, input_path: &Path) {
     let output = Command::new(bin)
         .args([
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy.to_str().unwrap(),
             kind,
             input_path.to_str().unwrap(),
         ])
@@ -585,8 +583,6 @@ fn conformance_m8_cli_rejects_caller_governance_refs_before_side_effects() {
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "synthesize",
             input_path.to_str().unwrap(),
         ])
@@ -723,7 +719,7 @@ rules:
     )
     .unwrap();
     let _server = TestServer::start(&root, &policy_path);
-    run_governed_transition(&bin, &root, &policy_path, "synthesize", &synth_path);
+    run_governed_transition(&bin, &root, "synthesize", &synth_path);
     let synth_token_id = last_transition_token_id(&root);
 
     let mut productize_profile = profile();
@@ -740,7 +736,7 @@ rules:
         serde_json::to_vec(&TransitionProposal::from(&productize_input)).unwrap(),
     )
     .unwrap();
-    run_governed_transition(&bin, &root, &policy_path, "productize", &productize_path);
+    run_governed_transition(&bin, &root, "productize", &productize_path);
     let product_token_id = last_transition_token_id(&root);
 
     let mut gate = profile();
@@ -780,8 +776,6 @@ rules:
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "capitalize",
             input_path.to_str().unwrap(),
         ])
@@ -1096,8 +1090,6 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "attest",
             &registration.artifact_id,
             "--requester-role",
@@ -1112,8 +1104,6 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "attest",
             &registration.artifact_id,
         ])
@@ -1132,8 +1122,6 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "synthesize",
             input_path.to_str().unwrap(),
         ])
@@ -1176,8 +1164,6 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
             "artifact",
             "--root",
             root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "productize",
             bad_path.to_str().unwrap(),
         ])
@@ -1224,8 +1210,6 @@ fn conformance_m8_cli_profile_evaluator_controls_token_commit() {
                 "artifact",
                 "--root",
                 root.to_str().unwrap(),
-                "--policy",
-                policy_path.to_str().unwrap(),
                 "synthesize",
                 input_path.to_str().unwrap(),
             ])
@@ -1340,8 +1324,6 @@ fn conformance_m8_cli_parks_external_gate_profiles_without_fabricating_records()
                 "artifact",
                 "--root",
                 root.to_str().unwrap(),
-                "--policy",
-                policy_path.to_str().unwrap(),
                 "synthesize",
                 input_path.to_str().unwrap(),
             ])
@@ -1645,8 +1627,6 @@ fn conformance_m8_resume_keeps_the_claim_when_a_started_authority_command_fails(
                 "artifact",
                 "--root",
                 root.to_str().unwrap(),
-                "--policy",
-                policy_path.to_str().unwrap(),
                 "synthesize",
                 input_path.to_str().unwrap(),
             ])
@@ -1773,8 +1753,6 @@ fn conformance_m8_resume_expired_pending_approval_terminalizes_once() {
             "artifact",
             "--root",
             source_root.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "synthesize",
             input_path.to_str().unwrap(),
         ])
@@ -2049,7 +2027,7 @@ fn conformance_m8_sfwp_register_transition_demote_verify_and_attest_end_to_end()
         .unwrap(),
     )
     .unwrap();
-    run_governed_transition(&bin, &root, &policy_path, "synthesize", &synth_path);
+    run_governed_transition(&bin, &root, "synthesize", &synth_path);
     let (_, tokens_after_synth) =
         sea_forge_artifact_ip::load_ledger_records(&root, "operator_local").unwrap();
     let synth_token = tokens_after_synth.last().unwrap().clone();
@@ -2072,7 +2050,7 @@ fn conformance_m8_sfwp_register_transition_demote_verify_and_attest_end_to_end()
         serde_json::to_vec(&TransitionProposal::from(&demote_in)).unwrap(),
     )
     .unwrap();
-    run_governed_transition(&bin, &root, &policy_path, "demote", &demote_path);
+    run_governed_transition(&bin, &root, "demote", &demote_path);
     let (_, tokens_after_demote) =
         sea_forge_artifact_ip::load_ledger_records(&root, "operator_local").unwrap();
     let demote_token = tokens_after_demote.last().unwrap().clone();
