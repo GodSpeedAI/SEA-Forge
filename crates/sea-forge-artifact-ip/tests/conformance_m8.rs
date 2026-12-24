@@ -3729,3 +3729,95 @@ fn rebuild_fork_key_preserves_artifact_and_parent_boundaries() {
     assert_eq!(states["a:b"].recognized_stage, ArtifactStage::Product);
     assert_eq!(states["a"].recognized_stage, ArtifactStage::Product);
 }
+
+#[test]
+fn ip9_external_gate_outputs_enter_as_evidence_only_never_as_authority() {
+    let reg = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_ip9", "ip9_seed"),
+        name: "ip9.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec![
+            "gauntlet:gate_eval:run_42".into(),
+            "swe_seed:learning_proposal:prop_7".into(),
+        ],
+        source_run_ids: vec!["run_ip9".into()],
+        case_id: "case_ip9".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+
+    // External gate results may be cited in evidence_refs.
+    let mut as_evidence = input(
+        "tok_ip9_ok",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    as_evidence
+        .evidence_refs
+        .push("gauntlet:gate_eval:run_42".into());
+    as_evidence
+        .evidence_refs
+        .push("swe_seed:learning_proposal:prop_7".into());
+    assert!(transition(as_evidence).is_ok());
+
+    // Gauntlet's Promoted ledger is refused as authority_decision_refs.
+    let mut bad_auth = input(
+        "tok_ip9_bad_auth",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_auth.authority_decision_refs = vec!["gauntlet:promoted:rev_1".into()];
+    let err = transition(bad_auth).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+
+    // Gauntlet's Promoted ledger is refused as settlement_ref.
+    let mut bad_settle = input(
+        "tok_ip9_bad_settle",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_settle.settlement_ref = "gauntlet_promotion_ledger:entry_9".into();
+    let err = transition(bad_settle).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+
+    // SWE_SEED's internal promotion decision is refused as approval_ref and strong_declaration_refs.
+    let mut bad_decl = input(
+        "tok_ip9_bad_decl",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_decl.strong_declaration_refs = vec!["swe_seed_promoted:prop_7".into()];
+    let err = transition(bad_decl).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+
+    let mut bad_approval = input(
+        "tok_ip9_bad_approval",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_approval.approval_ref = Some("gauntlet_promoted:rev_2".into());
+    let err = transition(bad_approval).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+}

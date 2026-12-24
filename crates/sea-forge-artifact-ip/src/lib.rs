@@ -20,6 +20,35 @@ use std::{
 
 pub const M8_RECORD_VERSION: &str = "0.2";
 
+/// External evaluation/learning gate ledger prefixes that may enter SEA-Forge
+/// ONLY as evidence — never as authority decisions, approvals, settlements, or
+/// strong declarations (IP-9).
+pub const FORBIDDEN_EXTERNAL_DECISION_PREFIXES: &[&str] = &[
+    "gauntlet:promoted",
+    "gauntlet_promoted",
+    "gauntlet_promotion_ledger",
+    "swe_seed:promoted",
+    "swe_seed_promoted",
+];
+
+/// Refuse any attempt to present Gauntlet's `Promoted` ledger or SWE_SEED's
+/// internal promotion decisions as SEA-Forge authority or settlement (IP-9).
+pub fn reject_external_decision_authority(reference: &str, field: &str) -> Result<(), ForgeError> {
+    let normalized = reference.trim().to_ascii_lowercase();
+    if FORBIDDEN_EXTERNAL_DECISION_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    {
+        return Err(m8_error(
+            "artifact_authority_error",
+            format!(
+                "external gate ledger {reference} may enter SEA-Forge as evidence only, never as {field} (IP-9)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentityStatus {
@@ -1707,6 +1736,16 @@ fn validate_transition(input: &TransitionInput) -> Result<(), ForgeError> {
             "artifact_transition_error",
             "per-transition run_id and operation_id are required (IP-3)",
         ));
+    }
+    for decision_ref in &input.authority_decision_refs {
+        reject_external_decision_authority(decision_ref, "authority_decision_refs")?;
+    }
+    for decl_ref in &input.strong_declaration_refs {
+        reject_external_decision_authority(decl_ref, "strong_declaration_refs")?;
+    }
+    reject_external_decision_authority(&input.settlement_ref, "settlement_ref")?;
+    if let Some(approval_ref) = input.approval_ref.as_deref() {
+        reject_external_decision_authority(approval_ref, "approval_ref")?;
     }
     if input.authority_decision_refs.is_empty()
         || input.criteria_ref.is_empty()

@@ -153,6 +153,7 @@ const REQUEST_ADMISSION_WAIT_QUEUE_CAPACITY: usize = 8;
 
 mod active_policy;
 pub mod agent_probe;
+mod artifact_ip;
 pub mod case_dispatch;
 mod cep_authority;
 pub mod config;
@@ -1472,6 +1473,64 @@ pub enum Request {
     ArtifactGet {
         digest: String,
     },
+    /// Register a verified artifact with a mandatory rights profile (IP-2, IP-6).
+    ArtifactRegister {
+        registration: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Execute a governed artifact-IP stage transition (`synthesize`, `productize`,
+    /// `capitalize`, or `demote`) through a settling case (IP-2).
+    ArtifactTransition {
+        kind: String,
+        proposal: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Verify the `artifact-ip` ledger integrity, lineage, and lifecycle state.
+    /// Read-only inspect verb (IP-2).
+    ArtifactVerify {
+        #[serde(default)]
+        artifact_id: Option<String>,
+    },
+    /// Attest a registered artifact's identity through a governed decision (IP-2).
+    ArtifactAttest {
+        artifact_id: String,
+        #[serde(default = "default_ifl_ledger")]
+        ledger: String,
+        #[serde(default = "default_degraded_mode")]
+        degraded_mode: String,
+        #[serde(default = "default_requester_role")]
+        requester_role: String,
+        #[serde(default = "default_approver_role")]
+        approver_role: String,
+        #[serde(default)]
+        degraded_controls: Vec<String>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+}
+
+fn default_ifl_ledger() -> String {
+    "ifl".into()
+}
+
+fn default_degraded_mode() -> String {
+    "forbidden".into()
+}
+
+fn default_requester_role() -> String {
+    "operator".into()
+}
+
+fn default_approver_role() -> String {
+    "R-SO".into()
 }
 
 #[derive(Deserialize)]
@@ -2352,7 +2411,10 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::CaseAdvance { request_id, .. }
         | Request::ItemExecute { request_id, .. }
         | Request::AssignmentDelegateAdmit { request_id, .. }
-        | Request::HumanTaskComplete { request_id, .. } => {
+        | Request::HumanTaskComplete { request_id, .. }
+        | Request::ArtifactRegister { request_id, .. }
+        | Request::ArtifactTransition { request_id, .. }
+        | Request::ArtifactAttest { request_id, .. } => {
             request_id.as_deref().filter(|id| !id.is_empty())
         }
         _ => None,
@@ -2387,7 +2449,10 @@ fn scope_request_id(request: &mut Request, actor_id: &str) {
         | Request::CaseAdvance { request_id, .. }
         | Request::ItemExecute { request_id, .. }
         | Request::AssignmentDelegateAdmit { request_id, .. }
-        | Request::HumanTaskComplete { request_id, .. } => {
+        | Request::HumanTaskComplete { request_id, .. }
+        | Request::ArtifactRegister { request_id, .. }
+        | Request::ArtifactTransition { request_id, .. }
+        | Request::ArtifactAttest { request_id, .. } => {
             if let Some(id) = request_id.as_mut().filter(|id| !id.is_empty()) {
                 *id = sfwp::correlation::request_scope_key(actor_id, id);
             }
@@ -2435,6 +2500,9 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::ItemExecute { .. }
             | Request::AssignmentDelegateAdmit { .. }
             | Request::HumanTaskComplete { .. }
+            | Request::ArtifactRegister { .. }
+            | Request::ArtifactTransition { .. }
+            | Request::ArtifactAttest { .. }
     )
 }
 
@@ -5036,6 +5104,168 @@ pub async fn handle_request_as(
                     "error_class": "internal_error",
                 }),
             }
+        }
+        Request::ArtifactRegister {
+            registration,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "artifact.register");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            artifact_ip::register(&root, &caller, &registration)
+                        })
+                        .await
+                        {
+                            Ok(Ok(value)) => value,
+                            Ok(Err(error)) => forge_error_response(&error),
+                            Err(error) => serde_json::json!({
+                                "error": format!("artifact register task panic: {error}"),
+                                "error_class": "internal_error",
+                            }),
+                        }
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "artifact_register requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(state, request_id.as_deref(), "artifact.register", &response);
+            response
+        }
+        Request::ArtifactTransition {
+            kind,
+            proposal,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "artifact.transition");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            artifact_ip::transition_artifact(
+                                &config, &root, &caller, &kind, &proposal,
+                            )
+                        })
+                        .await
+                        {
+                            Ok(Ok(value)) => value,
+                            Ok(Err(error)) => forge_error_response(&error),
+                            Err(error) => serde_json::json!({
+                                "error": format!("artifact transition task panic: {error}"),
+                                "error_class": "internal_error",
+                            }),
+                        }
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "artifact_transition requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "artifact.transition",
+                &response,
+            );
+            response
+        }
+        Request::ArtifactVerify { artifact_id } => {
+            let root = state.root.clone();
+            match tokio::task::spawn_blocking(move || {
+                artifact_ip::verify(&root, artifact_id.as_deref())
+            })
+            .await
+            {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => forge_error_response(&error),
+                Err(error) => serde_json::json!({
+                    "error": format!("artifact verify task panic: {error}"),
+                    "error_class": "internal_error",
+                }),
+            }
+        }
+        Request::ArtifactAttest {
+            artifact_id,
+            ledger,
+            degraded_mode,
+            requester_role,
+            approver_role,
+            degraded_controls,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "artifact.attest");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        let params = artifact_ip::AttestParams {
+                            artifact_id,
+                            ledger,
+                            degraded_mode,
+                            requester_role,
+                            approver_role,
+                            degraded_controls,
+                        };
+                        match tokio::task::spawn_blocking(move || {
+                            artifact_ip::attest_artifact(&config, &root, &caller, params)
+                        })
+                        .await
+                        {
+                            Ok(Ok(value)) => value,
+                            Ok(Err(error)) => forge_error_response(&error),
+                            Err(error) => serde_json::json!({
+                                "error": format!("artifact attest task panic: {error}"),
+                                "error_class": "internal_error",
+                            }),
+                        }
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "artifact_attest requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(state, request_id.as_deref(), "artifact.attest", &response);
+            response
         }
     }
 }

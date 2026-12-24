@@ -594,6 +594,9 @@ enum TaskCommand {
 
 #[derive(Subcommand)]
 enum ArtifactCommand {
+    Register {
+        input: PathBuf,
+    },
     Synthesize {
         input: PathBuf,
     },
@@ -605,6 +608,10 @@ enum ArtifactCommand {
     },
     Demote {
         input: PathBuf,
+    },
+    Verify {
+        #[arg(long)]
+        artifact_id: Option<String>,
     },
     Attest {
         artifact_id: String,
@@ -1131,60 +1138,58 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
         Command::Artifact {
             action,
             root,
-            policy,
+            policy: _policy,
             actor,
-        } => {
-            let policy = commands::mediated::policy_path(&root, policy.as_deref());
-            match action {
-                ArtifactCommand::Synthesize { input } => commands::artifact::transition_command(
-                    &root,
-                    &policy,
-                    &actor,
-                    sea_forge_artifact_ip::TransitionKind::Synthesize,
-                    &input,
-                ),
-                ArtifactCommand::Productize { input } => commands::artifact::transition_command(
-                    &root,
-                    &policy,
-                    &actor,
-                    sea_forge_artifact_ip::TransitionKind::Productize,
-                    &input,
-                ),
-                ArtifactCommand::Capitalize { input } => commands::artifact::transition_command(
-                    &root,
-                    &policy,
-                    &actor,
-                    sea_forge_artifact_ip::TransitionKind::Capitalize,
-                    &input,
-                ),
-                ArtifactCommand::Demote { input } => commands::artifact::transition_command(
-                    &root,
-                    &policy,
-                    &actor,
-                    sea_forge_artifact_ip::TransitionKind::Demote,
-                    &input,
-                ),
-                ArtifactCommand::Attest {
-                    artifact_id,
-                    ledger,
-                    degraded_mode,
-                    requester_role,
-                    approver_role,
-                    degraded_controls,
-                } => commands::artifact::attest_command(commands::artifact::AttestOptions {
-                    root: &root,
-                    policy: &policy,
-                    actor: &actor,
-                    artifact_id: &artifact_id,
-                    ledger: &ledger,
-                    degraded_mode: &degraded_mode,
-                    requester_role: &requester_role,
-                    approver_role: &approver_role,
-                    degraded_controls,
-                }),
+        } => match action {
+            ArtifactCommand::Register { input } => {
+                commands::artifact::register_command(&root, &actor, &input)
             }
-            .map_err(|e| (1, e))
+            ArtifactCommand::Synthesize { input } => commands::artifact::transition_command(
+                &root,
+                &actor,
+                sea_forge_artifact_ip::TransitionKind::Synthesize,
+                &input,
+            ),
+            ArtifactCommand::Productize { input } => commands::artifact::transition_command(
+                &root,
+                &actor,
+                sea_forge_artifact_ip::TransitionKind::Productize,
+                &input,
+            ),
+            ArtifactCommand::Capitalize { input } => commands::artifact::transition_command(
+                &root,
+                &actor,
+                sea_forge_artifact_ip::TransitionKind::Capitalize,
+                &input,
+            ),
+            ArtifactCommand::Demote { input } => commands::artifact::transition_command(
+                &root,
+                &actor,
+                sea_forge_artifact_ip::TransitionKind::Demote,
+                &input,
+            ),
+            ArtifactCommand::Verify { artifact_id } => {
+                commands::artifact::verify_command(&root, artifact_id.as_deref())
+            }
+            ArtifactCommand::Attest {
+                artifact_id,
+                ledger,
+                degraded_mode,
+                requester_role,
+                approver_role,
+                degraded_controls,
+            } => commands::artifact::attest_command(commands::artifact::AttestOptions {
+                root: &root,
+                actor: &actor,
+                artifact_id: &artifact_id,
+                ledger: &ledger,
+                degraded_mode: &degraded_mode,
+                requester_role: &requester_role,
+                approver_role: &approver_role,
+                degraded_controls,
+            }),
         }
+        .map_err(|e| (1, e)),
         Command::Contract { action } => {
             let root = sea_forge_core::contract::contracts_root();
             let mut out = std::io::stdout();

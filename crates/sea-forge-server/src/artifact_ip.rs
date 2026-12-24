@@ -1,0 +1,924 @@
+//! Governed SFWP handlers for the artifact-IP pipeline (IP-2):
+//! `artifact_register`, `artifact_transition`, `artifact_verify`, and
+//! `artifact_attest`.
+//!
+//! All mutating verbs require a verified socket identity and evaluate authority
+//! against the cell's active/configured policy bundle (never a client-supplied
+//! arbitrary filesystem path). `artifact_verify` is a read-only inspect verb.
+
+use crate::config::ServerConfig;
+use sea_forge_artifact_ip::{
+    append_registration, append_transition, attest, authorize_attestation, authorize_transition,
+    canonical_transition_action, commit_pending_transition, load_ledger_records, read_gate_profile,
+    rebuild_with_lifecycle, resolve_gate_profile, seal_pending_transition,
+    validate_proposal_before_transform, ArtifactGateProfile, ArtifactLifecycleRecord,
+    AttestationPolicy, DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput,
+    TransitionKind, TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput,
+    M8_RECORD_VERSION,
+};
+use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
+use sea_forge_case_runner::{
+    case_ops::{
+        append_case_event,
+        mediation::{self, AuthorityContext},
+    },
+    write_json, CaseRunner,
+};
+use sea_forge_core::{
+    errors::ForgeError,
+    ids,
+    types::{
+        Actor, ApprovalRequest, ApprovalStatus, AuthorityAction, Case, CasePlan, CaseState,
+        ExecutionRequest, ExecutionResult, ExecutionStatus, Intent, ItemKind, ItemMarkers,
+        LifecycleContainment, Operation, OriginRefKind, PlanItem, SettlementClaim,
+        SettlementCriteria, SettlementStatus, TraceKind, Verdict,
+    },
+    RECORD_VERSION,
+};
+use sea_forge_ledger::{types::payload_hash, LedgerStream};
+use sea_forge_planner::case_engine::validate_proposal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+const TRANSITION_TIMEOUT_SECS: u64 = 60;
+
+#[derive(Deserialize)]
+struct ArtifactRegisterPayload {
+    evidence_id: String,
+    name: String,
+    version: String,
+    #[serde(default)]
+    rights_profile_ref: Option<String>,
+    case_id: String,
+    #[serde(default)]
+    derived_from: Vec<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+pub(crate) struct AttestParams {
+    pub artifact_id: String,
+    pub ledger: String,
+    pub degraded_mode: String,
+    pub requester_role: String,
+    pub approver_role: String,
+    pub degraded_controls: Vec<String>,
+}
+
+fn resolve_cell_policy(config: &ServerConfig, root: &Path) -> Result<PathBuf, ForgeError> {
+    let active = root.join(crate::active_policy::ACTIVE_POLICY);
+    if active.is_file() {
+        return Ok(active);
+    }
+    if !config.cep_authority.policy.trim().is_empty() {
+        return crate::agent_probe::resolve_policy_path(root, &config.cep_authority.policy);
+    }
+    let local = root.join("policy.yaml");
+    if local.is_file() {
+        return Ok(local);
+    }
+    Err(ForgeError::Config {
+        class: "policy_not_configured",
+        path: active,
+        message: "no active or configured cell policy bundle is installed".into(),
+    })
+}
+
+fn parse_transition_kind(kind: &str) -> Result<TransitionKind, ForgeError> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "synthesize" => Ok(TransitionKind::Synthesize),
+        "productize" => Ok(TransitionKind::Productize),
+        "capitalize" => Ok(TransitionKind::Capitalize),
+        "demote" => Ok(TransitionKind::Demote),
+        other => Err(ForgeError::Input(format!(
+            "artifact_transition_error: unknown transition kind {other:?}"
+        ))),
+    }
+}
+
+fn unique_operation_id(tokens: &[TransitionToken]) -> Result<String, ForgeError> {
+    for _ in 0..16 {
+        let a = ids::random_id("op")?;
+        let b = ids::random_id("x")?;
+        let c = ids::random_id("x")?;
+        let d = ids::random_id("x")?;
+        let candidate = format!(
+            "{a}{}{}{}",
+            b.trim_start_matches("x_"),
+            c.trim_start_matches("x_"),
+            d.trim_start_matches("x_"),
+        );
+        if !tokens
+            .iter()
+            .any(|token| token.operation_id.as_deref() == Some(candidate.as_str()))
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(ForgeError::Internal(
+        "could not allocate a unique transition operation_id".into(),
+    ))
+}
+
+fn load_item_environment(
+    root: &Path,
+    item: &PlanItem,
+) -> Result<Option<sea_forge_sandbox::environment::EnvironmentSpec>, ForgeError> {
+    item.environment
+        .as_deref()
+        .map(|reference| sea_forge_sandbox::environment::load_pinned_environment(root, reference))
+        .transpose()
+}
+
+fn resolve_item_evaluator(
+    item: &PlanItem,
+    environment: Option<&sea_forge_sandbox::environment::EnvironmentSpec>,
+) -> Result<Option<(String, sea_forge_sandbox::environment::Evaluator)>, ForgeError> {
+    item.settlement_criteria
+        .evaluator
+        .as_deref()
+        .map(|reference| {
+            let (environment_ref, evaluator_name) =
+                reference.rsplit_once('.').ok_or_else(|| {
+                    ForgeError::Input(format!("invalid evaluator reference {reference}"))
+                })?;
+            if item.environment.as_deref() != Some(environment_ref) {
+                return Err(ForgeError::Config {
+                    class: "environment_unavailable",
+                    path: PathBuf::new(),
+                    message: format!("evaluator {reference} is outside item environment"),
+                });
+            }
+            let evaluator = environment
+                .ok_or_else(|| ForgeError::Config {
+                    class: "environment_unavailable",
+                    path: PathBuf::new(),
+                    message: format!("environment {environment_ref} was not loaded"),
+                })?
+                .evaluators
+                .get(evaluator_name)
+                .cloned()
+                .ok_or_else(|| ForgeError::Config {
+                    class: "environment_unavailable",
+                    path: PathBuf::new(),
+                    message: format!("evaluator {reference} not declared"),
+                })?;
+            Ok((reference.to_owned(), evaluator))
+        })
+        .transpose()
+}
+
+fn transition_plan(
+    plan_id: &str,
+    input: &TransitionInput,
+    profile: &ArtifactGateProfile,
+) -> Result<CasePlan, ForgeError> {
+    let [evaluator] = profile.evaluator_refs.as_slice() else {
+        return Err(ForgeError::Plan {
+            class: "artifact_gate_error",
+            message: "transition profile must declare exactly one evaluator".into(),
+        });
+    };
+    let (environment, _) = evaluator.rsplit_once('.').ok_or_else(|| ForgeError::Plan {
+        class: "artifact_gate_error",
+        message: format!("invalid profile evaluator reference {evaluator}"),
+    })?;
+    if !profile.evaluator_thresholds.contains_key(evaluator) {
+        return Err(ForgeError::Plan {
+            class: "artifact_gate_error",
+            message: format!("profile evaluator {evaluator} has no threshold"),
+        });
+    }
+    Ok(CasePlan {
+        version: RECORD_VERSION.into(),
+        plan_id: plan_id.into(),
+        case_id: "case_transition_proposal".into(),
+        run_id: "run_transition_proposal".into(),
+        intent_id: "int_transition_proposal".into(),
+        template_ref: None,
+        job_contract_ref: None,
+        items: vec![PlanItem {
+            external_ref: None,
+            plan_item_id: "transition".into(),
+            name: format!(
+                "{:?} {:?} {} through {}",
+                input.transition_kind, input.mode, input.result_artifact_id, profile.profile_ref
+            ),
+            operations: vec![],
+            entry_criteria: vec![],
+            entry_criteria_mode: Default::default(),
+            exit_criteria: vec![],
+            settlement_criteria: SettlementCriteria {
+                require_approval: profile.requires_approval
+                    || profile.required_settlement_strength.as_deref() == Some("strong"),
+                evaluator: Some(evaluator.clone()),
+                ..Default::default()
+            },
+            settlement_criteria_ref: None,
+            item_kind: ItemKind::SandboxedTask,
+            sandbox_class: Some("local".into()),
+            parent_stage: None,
+            markers: ItemMarkers {
+                required: true,
+                ..Default::default()
+            },
+            max_instances: 1,
+            depends_on: vec![],
+            environment: Some(environment.into()),
+            proposed_by: None,
+        }],
+    })
+}
+
+/// SFWP `artifact_register`: verify evidence and register an artifact with a
+/// mandatory rights profile (IP-2, IP-5, IP-6).
+pub(crate) fn register(
+    root: &Path,
+    caller: &Actor,
+    registration: &Value,
+) -> Result<Value, ForgeError> {
+    let payload: ArtifactRegisterPayload = serde_json::from_value(registration.clone())
+        .map_err(|error| ForgeError::Input(format!("invalid artifact_register input: {error}")))?;
+    let record = append_registration(
+        root,
+        &caller.actor_id,
+        &payload.evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: payload.name,
+            version: payload.version,
+            rights_profile_ref: payload.rights_profile_ref,
+            case_id: payload.case_id,
+            derived_from: payload.derived_from,
+            created_at: payload
+                .created_at
+                .unwrap_or_else(sea_forge_core::timefmt::now_rfc3339),
+        },
+    )?;
+    Ok(json!({
+        "ok": true,
+        "registration": record,
+    }))
+}
+
+/// SFWP `artifact_verify`: read-only verification of the `artifact-ip` ledger
+/// hash chain, stage lineage, and lifecycle state (IP-2).
+pub(crate) fn verify(root: &Path, artifact_id: Option<&str>) -> Result<Value, ForgeError> {
+    let stream = LedgerStream::open(root, "artifact-ip", "verify")?;
+    stream.verify()?;
+    let (registrations, tokens) = load_ledger_records(root, "verify")?;
+    let lifecycle: Vec<ArtifactLifecycleRecord> = stream
+        .read_entries()?
+        .into_iter()
+        .filter(|entry| entry.record_kind == "artifact_lifecycle")
+        .map(|entry| serde_json::from_value(entry.payload))
+        .collect::<Result<_, _>>()?;
+    let states = rebuild_with_lifecycle(&registrations, &tokens, &lifecycle)?;
+    if let Some(target_id) = artifact_id {
+        let registration = registrations
+            .iter()
+            .find(|record| record.artifact_id == target_id)
+            .ok_or_else(|| ForgeError::Plan {
+                class: "artifact_reference_error",
+                message: format!("artifact {target_id} is not registered"),
+            })?;
+        let state = states.get(target_id).ok_or_else(|| ForgeError::Plan {
+            class: "artifact_reference_error",
+            message: format!("artifact {target_id} has no rebuilt state"),
+        })?;
+        let artifact_transitions: Vec<&TransitionToken> = tokens
+            .iter()
+            .filter(|token| {
+                token.result_artifact_id == target_id
+                    || token
+                        .source_artifact_ids
+                        .iter()
+                        .any(|source| source == target_id)
+            })
+            .collect();
+        return Ok(json!({
+            "ok": true,
+            "valid": true,
+            "registration_count": registrations.len(),
+            "transition_count": tokens.len(),
+            "lifecycle_count": lifecycle.len(),
+            "artifact": {
+                "registration": registration,
+                "state": state,
+                "transitions": artifact_transitions,
+            },
+        }));
+    }
+    Ok(json!({
+        "ok": true,
+        "valid": true,
+        "registration_count": registrations.len(),
+        "transition_count": tokens.len(),
+        "lifecycle_count": lifecycle.len(),
+        "states": states,
+    }))
+}
+
+/// SFWP `artifact_attest`: governed identity attestation for a registered
+/// artifact (IP-2).
+pub(crate) fn attest_artifact(
+    config: &ServerConfig,
+    root: &Path,
+    caller: &Actor,
+    params: AttestParams,
+) -> Result<Value, ForgeError> {
+    let policy_path = resolve_cell_policy(config, root)?;
+    let (registrations, _) = load_ledger_records(root, &caller.actor_id)?;
+    let registration = registrations
+        .iter()
+        .find(|registration| registration.artifact_id == params.artifact_id)
+        .ok_or_else(|| ForgeError::Plan {
+            class: "artifact_reference_error",
+            message: format!("artifact {} is not registered", params.artifact_id),
+        })?;
+    let action = AuthorityAction::Reserved {
+        resource_type: "attest_artifact_identity".into(),
+        resource_id: registration.artifact_id.clone(),
+        parameters: json!({
+            "artifact_id": registration.artifact_id,
+            "content_identity": registration.content_identity,
+            "descriptor_hash": registration.descriptor_hash,
+            "ledger": params.ledger,
+            "degraded_mode": params.degraded_mode,
+            "degraded_controls": params.degraded_controls,
+            "requester_role": params.requester_role,
+            "approver_role": params.approver_role,
+        }),
+    };
+    let result = mediation::with_authorized_action_binding(
+        root,
+        &policy_path,
+        &caller.actor_id,
+        &action,
+        |grant, decision, committed| {
+            let authorization = authorize_attestation(
+                grant,
+                &action,
+                root,
+                registration,
+                &params.ledger,
+                &params.degraded_mode,
+                params.degraded_controls.clone(),
+                &decision,
+                &committed,
+            )?;
+            attest(
+                &DefaultArtifactAttestor,
+                authorization,
+                if params.degraded_mode == "pre_mint_only" {
+                    AttestationPolicy::PreMintOnly
+                } else {
+                    AttestationPolicy::Required
+                },
+            )
+        },
+    )?;
+    Ok(json!({
+        "ok": true,
+        "attestation": result,
+    }))
+}
+
+/// SFWP `artifact_transition`: governed artifact stage transition through a
+/// settling case, parking for external approval when required or committing the
+/// transition token upon accepted settlement (IP-2).
+pub(crate) fn transition_artifact(
+    config: &ServerConfig,
+    root: &Path,
+    caller: &Actor,
+    kind_str: &str,
+    proposal_value: &Value,
+) -> Result<Value, ForgeError> {
+    let kind = parse_transition_kind(kind_str)?;
+    let proposal: TransitionProposal = serde_json::from_value(proposal_value.clone())
+        .map_err(|error| ForgeError::Input(format!("invalid transition proposal: {error}")))?;
+    let mut input = proposal.clone().into_transition_input(
+        caller.actor_id.clone(),
+        sea_forge_core::timefmt::now_rfc3339(),
+    );
+    if input.transition_kind != kind {
+        return Err(ForgeError::Input(
+            "artifact_transition_error: command and input transition kinds differ".into(),
+        ));
+    }
+
+    // Preflight before profile ledgering, authority records, or case creation:
+    // rejected transitions leave no case, run, or token side effects.
+    let (registrations, tokens) = load_ledger_records(root, &caller.actor_id)?;
+    let profile = read_gate_profile(root, &input.gate_profile_ref, &input.gate_profile_hash)?;
+    validate_proposal_before_transform(&input, &registrations, &tokens, &profile, || Ok(()))?;
+    let operation_id = unique_operation_id(&tokens)?;
+    let source_licenses = input
+        .source_artifact_ids
+        .iter()
+        .map(|source| {
+            registrations
+                .iter()
+                .find(|registration| registration.artifact_id == *source)
+                .map(|registration| registration.license.clone())
+                .ok_or_else(|| ForgeError::Plan {
+                    class: "artifact_reference_error",
+                    message: format!("transition source registration {source} is missing"),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    input.evidence_refs.extend(
+        registrations
+            .iter()
+            .filter(|registration| {
+                input
+                    .source_artifact_ids
+                    .contains(&registration.artifact_id)
+            })
+            .flat_map(|registration| registration.source_evidence_refs.clone()),
+    );
+    input.evidence_refs.sort();
+    input.evidence_refs.dedup();
+
+    resolve_gate_profile(
+        root,
+        &caller.actor_id,
+        &input.gate_profile_ref,
+        &input.gate_profile_hash,
+    )?;
+    let policy_path = resolve_cell_policy(config, root)?;
+    let preflight_action = canonical_transition_action(&input, &source_licenses, &profile);
+    let requires_external_gate = profile.requires_approval
+        || profile.required_settlement_strength.as_deref() == Some("strong");
+    if !requires_external_gate {
+        mediation::authorize_action(root, &policy_path, &caller.actor_id, &preflight_action)?;
+    }
+
+    let bundle = AuthorityPolicyBundle::load(&policy_path)?;
+    let engine = PolicyAuthorityEngine::new(bundle.clone())?;
+    sea_forge_authority::active_policy::publish_if_missing(root, || Some(bundle.clone()))?;
+
+    let proposal_id = ids::random_id("plan")?;
+    let mut plan = transition_plan(&proposal_id, &input, &profile)?;
+    validate_proposal(&mut plan)?;
+
+    let case_id = ids::case_id()?;
+    plan.case_id.clone_from(&case_id);
+    let case_dir = root.join("cases").join(&case_id);
+    let (runs_dir, case_events) = CaseRunner::initialize_case(&case_dir)?;
+    let stream = LedgerStream::open(root, format!("case-{case_id}"), &caller.actor_id)?;
+    stream.commit_typed("case_plan", vec![case_id.clone()], &plan, vec![])?;
+
+    let intent = Intent {
+        intent_id: ids::random_id("int")?,
+        summary: format!(
+            "{:?} {:?} {:?} to {} under {} ({})",
+            input.transition_kind,
+            input.mode,
+            input.source_artifact_ids,
+            input.result_artifact_id,
+            input.gate_profile_ref,
+            input.gate_profile_hash,
+        ),
+        actor_id: caller.actor_id.clone(),
+        process_id: "artifact_transition".into(),
+        created_at: sea_forge_core::timefmt::now_rfc3339(),
+    };
+    let binding = bundle.resolve_identity(&caller.actor_id, caller.role.clone());
+
+    let declared_at = sea_forge_core::timefmt::now_rfc3339();
+    let item = plan
+        .items
+        .first_mut()
+        .ok_or_else(|| ForgeError::Internal("transition plan is empty".into()))?;
+    let mut criteria =
+        sea_forge_planner::derive_from_intent(&intent, item, &caller.actor_id, &declared_at)?;
+    if !input.evidence_refs.is_empty() {
+        let origin = criteria
+            .origin_refs
+            .iter_mut()
+            .find(|o| o.kind == OriginRefKind::Intent)
+            .ok_or_else(|| ForgeError::Plan {
+                class: "criteria_origin_missing",
+                message: format!(
+                    "cannot attach origin_evidence_refs: no Intent origin found in criteria {}",
+                    criteria.criteria_id
+                ),
+            })?;
+        origin.evidence_refs.clone_from(&input.evidence_refs);
+        criteria.criteria_record_hash = sea_forge_planner::compute_record_hash(&criteria)?;
+    }
+    stream.commit_typed(
+        "settlement_criteria",
+        vec![case_id.clone(), criteria.criteria_id.clone()],
+        &criteria,
+        vec![],
+    )?;
+    item.settlement_criteria_ref = Some(criteria.criteria_id.clone());
+
+    let item = plan.items[0].clone();
+    let run_id = ids::run_id()?;
+    let run_dir = runs_dir.join(&run_id);
+    let workspace = root.join(".run-workspaces").join(&case_id).join(&run_id);
+    let artifacts = run_dir.join("artifacts");
+    let env_spec = load_item_environment(root, &item)?;
+    let evaluator = resolve_item_evaluator(&item, env_spec.as_ref())?;
+    let mut item_operations = item.operations.clone();
+    if let Some((_, sea_forge_sandbox::Evaluator::Command { argv, .. })) = &evaluator {
+        item_operations.push(Operation::ExecuteCommand {
+            argv: argv.clone(),
+            cwd: ".".into(),
+        });
+    }
+    let environment = env_spec.as_ref().map(|spec| {
+        (
+            item.environment.as_deref().unwrap_or(""),
+            spec.provides.commands.as_slice(),
+        )
+    });
+
+    let mut approval_authority = None;
+    let mut has_approval_gate = false;
+    if requires_external_gate {
+        let evidence = stream.commit_typed(
+            "authority_evidence",
+            vec![run_id.clone(), item.plan_item_id.clone()],
+            &json!({"kind": "artifact_transition", "action": preflight_action}),
+            vec![],
+        )?;
+        let decision = engine.evaluate(AuthorityEvaluation {
+            actor: caller,
+            binding: binding.clone(),
+            run_id: &run_id,
+            case_id: &case_id,
+            plan_item_id: &item.plan_item_id,
+            sequence: 1,
+            action: &preflight_action,
+            workspace_root: &workspace,
+            evidence_refs: vec![evidence.entry_ulid().into()],
+            artifacts_root: None,
+            timeout_secs: None,
+            env_keys: Default::default(),
+            opa_candidate: None,
+            environment: None,
+        })?;
+        let request = stream.commit_typed(
+            "authority_request",
+            vec![run_id.clone(), item.plan_item_id.clone()],
+            &decision.action_request,
+            vec![],
+        )?;
+        let committed = stream.commit_typed(
+            "authority_decision",
+            vec![run_id.clone(), item.plan_item_id.clone()],
+            &decision,
+            vec![request.entry_ulid().into()],
+        )?;
+        approval_authority = Some((decision, committed));
+        has_approval_gate = true;
+    }
+
+    let mut op_decisions = Vec::new();
+    for (sequence, operation) in item_operations.iter().enumerate() {
+        let action = AuthorityAction::from(operation);
+        let evidence = stream.commit_typed(
+            "authority_evidence",
+            vec![run_id.clone(), item.plan_item_id.clone()],
+            &json!({"kind": "plan_operation", "action": action}),
+            vec![],
+        )?;
+        let env_keys = if matches!(operation, Operation::ExecuteCommand { .. }) {
+            ["PATH", "HOME"].into_iter().map(str::to_owned).collect()
+        } else {
+            Default::default()
+        };
+        let decision = engine.evaluate(AuthorityEvaluation {
+            actor: caller,
+            binding: binding.clone(),
+            run_id: &run_id,
+            case_id: &case_id,
+            plan_item_id: &item.plan_item_id,
+            sequence: sequence + 1 + usize::from(has_approval_gate),
+            action: &action,
+            workspace_root: &workspace,
+            evidence_refs: vec![evidence.entry_ulid().into()],
+            artifacts_root: matches!(operation, Operation::ExecuteCommand { .. })
+                .then_some(artifacts.as_path()),
+            timeout_secs: matches!(operation, Operation::ExecuteCommand { .. })
+                .then_some(TRANSITION_TIMEOUT_SECS),
+            env_keys,
+            opa_candidate: None,
+            environment,
+        })?;
+        let request = stream.commit_typed(
+            "authority_request",
+            vec![run_id.clone(), item.plan_item_id.clone()],
+            &decision.action_request,
+            vec![],
+        )?;
+        let committed = stream.commit_typed(
+            "authority_decision",
+            vec![run_id.clone(), item.plan_item_id.clone()],
+            &decision,
+            vec![request.entry_ulid().into()],
+        )?;
+        op_decisions.push((decision, committed));
+    }
+
+    if requires_external_gate
+        && approval_authority
+            .as_ref()
+            .is_none_or(|(decision, _)| decision.verdict != Verdict::Escalate)
+    {
+        return Err(ForgeError::Plan {
+            class: "artifact_transition_authority_error",
+            message: "external transition gate requires an exact escalated decision".into(),
+        });
+    }
+
+    let now = sea_forge_core::timefmt::now();
+    let now_rfc = sea_forge_core::timefmt::to_rfc3339(now);
+    let expires_at = sea_forge_core::timefmt::to_rfc3339(now + time::Duration::hours(24));
+
+    let mut case = Case {
+        version: RECORD_VERSION.into(),
+        case_id: case_id.clone(),
+        intent,
+        state: CaseState::Active,
+        plan_ref: plan.plan_id.clone(),
+        run_ids: vec![],
+        stages: vec![],
+        close_reason: None,
+        created_at: now_rfc.clone(),
+        closed_at: None,
+    };
+    write_json(&case_dir.join("case.json"), &case)?;
+    write_json(&case_dir.join("plan.json"), &plan)?;
+    let mut events = vec![];
+    append_case_event(
+        &case_events,
+        &stream,
+        &mut events,
+        TraceKind::CaseCreated,
+        None,
+        json!({"case_id": case_id}),
+    )?;
+
+    let escalated_decision_id = approval_authority
+        .as_ref()
+        .filter(|(decision, _)| decision.verdict == Verdict::Escalate)
+        .map(|(decision, _)| decision.decision_id.clone())
+        .or_else(|| {
+            op_decisions
+                .iter()
+                .find(|(decision, _)| decision.verdict == Verdict::Escalate)
+                .map(|(decision, _)| decision.decision_id.clone())
+        });
+
+    if let Some(decision_id) = escalated_decision_id {
+        let approval = ApprovalRequest {
+            version: RECORD_VERSION.into(),
+            approval_id: ids::seq_id("apr", 4, 1),
+            run_id: run_id.clone(),
+            case_id: case_id.clone(),
+            decision_id: decision_id.clone(),
+            plan_item_id: item.plan_item_id.clone(),
+            criteria_ref: Some(criteria.criteria_id.clone()),
+            criteria_sha256: Some(criteria.criteria_sha256.clone()),
+            criteria_record_hash: Some(criteria.criteria_record_hash.clone()),
+            job_contract_ref: None,
+            requested_at: now_rfc,
+            expires_at,
+            status: ApprovalStatus::Pending,
+            resolved_by: None,
+            resolved_at: None,
+            note: None,
+        };
+        let committed_approval = stream.commit_typed(
+            "approval_request",
+            vec![case_id.clone(), approval.approval_id.clone()],
+            &approval,
+            vec![],
+        )?;
+        fs::create_dir_all(&run_dir)
+            .map_err(|error| ForgeError::io("create parked run directory", error))?;
+        write_json(&run_dir.join("plan.json"), &plan)?;
+        let mut decisions: Vec<_> = op_decisions.iter().map(|(d, _)| d).collect();
+        if let Some((decision, _)) = approval_authority.as_ref() {
+            decisions.push(decision);
+        }
+        write_json(&run_dir.join("authority.json"), &decisions)?;
+        case.run_ids.push(run_id.clone());
+        if let Some((decision, committed_decision)) = approval_authority {
+            if decision.decision_id == decision_id {
+                if committed_approval.payload_hash()
+                    != payload_hash(&serde_json::to_value(&approval)?)?
+                {
+                    return Err(ForgeError::Internal(
+                        "committed approval payload changed before pending transition".into(),
+                    ));
+                }
+                let mut pending = PendingArtifactTransition {
+                    version: M8_RECORD_VERSION.into(),
+                    pending_key: String::new(),
+                    case_id: case_id.clone(),
+                    run_id: run_id.clone(),
+                    plan_item_id: item.plan_item_id.clone(),
+                    criteria_ref: criteria.criteria_id.clone(),
+                    criteria_sha256: criteria.criteria_sha256.clone(),
+                    criteria_record_hash: criteria.criteria_record_hash.clone(),
+                    authority_decision_ref: decision.decision_id,
+                    authority_decision_hash: committed_decision.payload_hash().into(),
+                    authority_action_hash: sea_forge_ledger::types::hash_canonical(
+                        &decision.operation,
+                    )?,
+                    approval_ref: approval.approval_id.clone(),
+                    proposal,
+                    proposal_snapshot_hash: String::new(),
+                    profile_hash: String::new(),
+                    created_at: sea_forge_core::timefmt::now_rfc3339(),
+                };
+                seal_pending_transition(&mut pending)?;
+                commit_pending_transition(root, &caller.actor_id, &pending)?;
+            }
+        }
+        crate::delegation::append_approval_view(root, &approval)?;
+        case.state = CaseState::AwaitingApproval;
+        write_json(&case_dir.join("case.json"), &case)?;
+        return Ok(json!({
+            "ok": true,
+            "pending": true,
+            "case_id": case_id,
+            "case_state": "awaiting_approval",
+            "exit_code": 5,
+        }));
+    }
+
+    // Immediate non-approval transition: execute the evaluator in a sandboxed
+    // episode, settle the case, and commit the transition token on acceptance.
+    fs::create_dir_all(&workspace).map_err(|e| ForgeError::io("create workspace", e))?;
+    fs::create_dir_all(&artifacts).map_err(|e| ForgeError::io("create artifacts", e))?;
+    if let Some(spec) = &env_spec {
+        sea_forge_sandbox::environment::materialize_base(spec, &workspace)?;
+    }
+
+    let allowed = op_decisions
+        .iter()
+        .all(|(decision, _)| decision.verdict == Verdict::Allow);
+    let mut evaluator_scores = BTreeMap::new();
+    let mut execution = None;
+    let evaluator_index = evaluator.as_ref().map(|_| 0usize);
+
+    if allowed {
+        for (index, (operation, (decision, committed))) in
+            item_operations.iter().zip(op_decisions.iter()).enumerate()
+        {
+            let action = AuthorityAction::from(operation);
+            let grant = engine.grant(decision, committed, &action, None)?;
+            if let Operation::ExecuteCommand { .. } = operation {
+                let mut env = BTreeMap::new();
+                if let Ok(value) = std::env::var("PATH") {
+                    env.insert("PATH".into(), value);
+                }
+                if let Ok(value) = std::env::var("HOME") {
+                    env.insert("HOME".into(), value);
+                }
+                let result = CaseRunner::run_sandboxed_episode(|| {
+                    sea_forge_runtime::execute(
+                        grant,
+                        &ExecutionRequest {
+                            plan_item_id: item.plan_item_id.clone(),
+                            operation: operation.clone(),
+                            timeout_secs: TRANSITION_TIMEOUT_SECS,
+                            env,
+                            compensating_controls: decision.compensating_controls.clone(),
+                        },
+                        &run_id,
+                        &workspace,
+                        &artifacts,
+                    )
+                })?;
+                if Some(index) == evaluator_index {
+                    let (reference, eval) = evaluator
+                        .as_ref()
+                        .ok_or_else(|| ForgeError::Internal("missing resolved evaluator".into()))?;
+                    let sea_forge_sandbox::Evaluator::Command { score_from, .. } = eval;
+                    let score = sea_forge_sandbox::environment::parse_evaluator_score(
+                        score_from, &result, &run_dir,
+                    )?;
+                    evaluator_scores.insert(reference.clone(), score);
+                }
+                execution = Some(result);
+            }
+        }
+    }
+
+    if execution.is_none() && allowed {
+        execution = Some(ExecutionResult {
+            status: ExecutionStatus::Completed,
+            exit_code: Some(0),
+            stdout_path: "artifacts/stdout.txt".into(),
+            stderr_path: "artifacts/stderr.txt".into(),
+            started_at: sea_forge_core::timefmt::now_rfc3339(),
+            finished_at: sea_forge_core::timefmt::now_rfc3339(),
+            lifecycle_containment: LifecycleContainment::NoProcess,
+        });
+        for name in ["stdout.txt", "stderr.txt"] {
+            fs::write(artifacts.join(name), b"")
+                .map_err(|e| ForgeError::io("write empty artifact log", e))?;
+        }
+    }
+
+    let settlement = sea_forge_settlement::settle(
+        &SettlementClaim {
+            run_id: run_id.clone(),
+            plan_item_id: item.plan_item_id.clone(),
+            criteria_ref: item.settlement_criteria_ref.clone(),
+            criteria: item.settlement_criteria.clone(),
+            execution,
+            authority_verdicts: op_decisions
+                .iter()
+                .map(|(decision, _)| decision.verdict.clone())
+                .collect(),
+            evaluator_scores,
+            batch: None,
+            write_only: false,
+        },
+        &workspace,
+        &run_dir,
+    )?;
+    stream.commit_typed(
+        "settlement_event",
+        vec![
+            case_id.clone(),
+            run_id.clone(),
+            settlement.settlement_id.clone(),
+        ],
+        &settlement,
+        vec![],
+    )?;
+    write_json(&run_dir.join("settlement.json"), &settlement)?;
+    case.run_ids.push(run_id.clone());
+    case.state = if settlement.status == SettlementStatus::Accepted {
+        CaseState::Completed
+    } else {
+        CaseState::Failed
+    };
+    case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
+    write_json(&case_dir.join("case.json"), &case)?;
+
+    if settlement.status != SettlementStatus::Accepted {
+        return Err(ForgeError::Input(
+            "artifact_transition_error: governed transition settlement was not accepted".into(),
+        ));
+    }
+
+    input.case_id = case_id;
+    input.run_id = run_id;
+    input.operation_id = Some(operation_id);
+    input.criteria_ref = criteria.criteria_id;
+    input.settlement_ref = settlement.settlement_id;
+    input.authority_decision_refs.clear();
+    let final_action = canonical_transition_action(&input, &source_licenses, &profile);
+    let final_run_id = input.run_id.clone();
+    let final_case_id = input.case_id.clone();
+    let token = mediation::with_authorized_action_in_context(
+        root,
+        &policy_path,
+        &caller.actor_id,
+        &final_action,
+        AuthorityContext {
+            run_id: &final_run_id,
+            case_id: &final_case_id,
+            plan_item_id: "transition",
+            sequence: 2,
+        },
+        |grant, decision_id| {
+            let authorization = authorize_transition(
+                grant,
+                &final_action,
+                root,
+                &caller.actor_id,
+                &input,
+                &source_licenses,
+                &profile,
+                decision_id,
+                &input.run_id,
+                &input.case_id,
+                "transition",
+            )?;
+            append_transition(authorization, input, &registrations, &tokens, &profile)
+        },
+    )?;
+
+    Ok(json!({
+        "ok": true,
+        "pending": false,
+        "token": token,
+        "exit_code": 0,
+    }))
+}

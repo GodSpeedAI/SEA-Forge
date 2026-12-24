@@ -2737,6 +2737,7 @@ dependencies = [
  "rustix",
  "schemars",
  "sea-forge-agent",
+ "sea-forge-artifact-ip",
  "sea-forge-authority",
  "sea-forge-case-runner",
  "sea-forge-core",

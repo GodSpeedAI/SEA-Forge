@@ -1081,7 +1081,10 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::CaseAdvance { .. }
         | Request::ItemExecute { .. }
         | Request::AssignmentDelegateAdmit { .. }
-        | Request::HumanTaskComplete { .. } => true,
+        | Request::HumanTaskComplete { .. }
+        | Request::ArtifactRegister { .. }
+        | Request::ArtifactTransition { .. }
+        | Request::ArtifactAttest { .. } => true,
 
         // Read-only projections and protocol chatter. An old client that never
         // learned about the actor block keeps working against all of these.
@@ -1112,8 +1115,10 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::AssetList
         | Request::DelegationPreview { .. }
         | Request::DelegationList
-        // Content-addressed read over already-committed evidence records.
-        | Request::ArtifactGet { .. } => false,
+        // Content-addressed read over already-committed evidence records, plus
+        // read-only artifact-IP ledger verification.
+        | Request::ArtifactGet { .. }
+        | Request::ArtifactVerify { .. } => false,
     }
 }
 
