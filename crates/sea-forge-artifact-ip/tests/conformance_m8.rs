@@ -4023,3 +4023,69 @@ fn x11_concurrent_pins_from_one_digest_swap_once() {
     });
     assert_eq!(swapped, 1, "one pin wins from the same expected digest");
 }
+
+#[test]
+fn ip3_concurrent_transitions_with_one_operation_id_commit_once() {
+    const WRITERS: usize = 6;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (registration, tokens) = ledgered_chain_through_product(root, "art_race");
+    let before = committed_transitions(root);
+    let gate = profile(TransitionKind::Demote);
+    let prepared: Vec<_> = (0..WRITERS)
+        .map(|writer| {
+            let mut demote = input(
+                &format!("tok_race_{writer}"),
+                TransitionKind::Demote,
+                TransitionMode::Promote,
+                &registration,
+                &registration.artifact_id,
+                registration.content_identity.clone(),
+                vec![tokens.last().unwrap().transition_token_id.clone()],
+            );
+            demote.operation_id = Some("op_shared".into());
+            ledger_governance(root, &mut demote, &gate);
+            let authorization =
+                authorized_transition(root, &demote, std::slice::from_ref(&registration), &gate);
+            (authorization, demote)
+        })
+        .collect();
+    let start = std::sync::Barrier::new(WRITERS);
+    let committed = std::thread::scope(|scope| {
+        let writers: Vec<_> = prepared
+            .into_iter()
+            .map(|(authorization, demote)| {
+                let (start, registration, tokens, gate) = (&start, &registration, &tokens, &gate);
+                scope.spawn(move || {
+                    start.wait();
+                    append_transition(
+                        authorization,
+                        demote,
+                        std::slice::from_ref(registration),
+                        tokens,
+                        gate,
+                    )
+                    .is_ok()
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap())
+            .filter(|committed| *committed)
+            .count()
+    });
+    assert_eq!(committed, 1, "one writer owns the operation_id");
+    assert_eq!(committed_transitions(root), before + 1);
+    rebuild_materialized_views(root, "operator").unwrap();
+}
+
+fn committed_transitions(root: &std::path::Path) -> usize {
+    LedgerStream::open(root, "artifact-ip", "operator")
+        .unwrap()
+        .read_entries()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.record_kind == "artifact_transition")
+        .count()
+}

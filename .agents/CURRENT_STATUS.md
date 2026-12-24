@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 604
+**Status revision:** 605
 
-**Stage:** Artifact-IP (#176, #287-#289) and the installer manifest (#149) combined in PR #292
+**Stage:** Artifact-IP (#176, #287-#289) and the installer manifest (#149) combined in PR #292: the transition lock
 
-**Summary:** Combined PRs #290, #291, #292 and #286 so they need one CI round. Fixed on the way: a transition holds the artifact-ip ledger from its uniqueness check to its append, an activation pin holds it from compare to swap, the server mints transition workspaces under the canonical cell root as the CLI does (resume refused a cell reached through a symlink, which is every macOS temp path), and the package workflow retries a busy hdiutil attach, which had failed the v0.9.1 macOS package.
+**Summary:** The transition lock described in revision 604 had not reached this branch; it is applied here with its race test. A transition now holds the artifact-ip ledger from its uniqueness check to its append and checks lineage against records committed since the caller read them.
 
 **Verified:**
 
-- cargo fmt --all --check: clean
+- cargo test -p sea-forge-artifact-ip --test conformance_m8 (WSL2): 54 passed; with both holds removed the two race tests fail
+- Remote build worker 20261224-230712-05b565: conformance_m8_artifact 8 passed on the #288 lane, including resume through a symlinked cell root
 
 **Limits:**
 
-- The new race and symlink tests had not finished when this entry was written; CI of PR #292 is the evidence
 - OQ1 cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks remain NOT_RUN (require real tailnet and multi-OS browsers)
 - A cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
 - No separate sxr binary is published by RealityTrace (realitytrace CLI is installed; gap line notes the naming difference)

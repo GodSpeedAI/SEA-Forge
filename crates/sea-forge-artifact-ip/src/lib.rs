@@ -2350,18 +2350,48 @@ fn append_transition_inner(
         &token,
         profile,
     )?;
+    // Keep the stream from the uniqueness check to the append: two writers that
+    // both checked first could otherwise both commit the same operation_id, run_id
+    // or fork.
+    let stream = LedgerStream::open(&authorization.root, "artifact-ip", &authorization.actor)?;
+    let _hold = stream.hold()?;
     validate_candidate_transition_against_ledger(&authorization.root, &token)?;
     // Verify the candidate together with existing history before persisting so a
-    // conflicting fork or stale parent can never poison ledger rebuilds.
+    // conflicting fork or stale parent can never poison ledger rebuilds. The
+    // caller's `tokens` predate the hold, so add what was committed since.
     let mut candidate_tokens = tokens.to_vec();
+    let mut candidate_registrations = registrations.to_vec();
+    for entry in stream.read_entries()?.iter() {
+        match entry.record_kind.as_str() {
+            "artifact_transition" => {
+                let committed: TransitionToken = serde_json::from_value(entry.payload.clone())?;
+                if !candidate_tokens
+                    .iter()
+                    .any(|known| known.transition_token_id == committed.transition_token_id)
+                {
+                    candidate_tokens.push(committed);
+                }
+            }
+            "artifact_registration" => {
+                let committed: ArtifactRegistrationRecord =
+                    serde_json::from_value(entry.payload.clone())?;
+                if !candidate_registrations
+                    .iter()
+                    .any(|known| known.artifact_id == committed.artifact_id)
+                {
+                    candidate_registrations.push(committed);
+                }
+            }
+            _ => {}
+        }
+    }
     if !candidate_tokens
         .iter()
         .any(|existing| existing.transition_token_id == token.transition_token_id)
     {
         candidate_tokens.push(token.clone());
     }
-    rebuild_with_heads(registrations, &candidate_tokens)?;
-    let stream = LedgerStream::open(&authorization.root, "artifact-ip", &authorization.actor)?;
+    rebuild_with_heads(&candidate_registrations, &candidate_tokens)?;
     if let Some(idempotency_key) = idempotency_key {
         stream.commit_typed_once(
             "artifact_transition",
