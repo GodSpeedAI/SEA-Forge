@@ -3285,7 +3285,7 @@ fn ip4_demote_lowers_stage_as_forward_transition_and_rejects_illegal_demote() {
     let t_demote_1 = transition(demote_in).unwrap();
 
     let states = rebuild(
-        &[reg.clone()],
+        std::slice::from_ref(&reg),
         &[t_syn.clone(), t_prod.clone(), t_demote_1.clone()],
     )
     .unwrap();
@@ -3309,7 +3309,7 @@ fn ip4_demote_lowers_stage_as_forward_transition_and_rejects_illegal_demote() {
     let t_demote_2 = transition(demote_in_2).unwrap();
 
     let states_2 = rebuild(
-        &[reg.clone()],
+        std::slice::from_ref(&reg),
         &[t_syn, t_prod.clone(), t_demote_1, t_demote_2],
     )
     .unwrap();
@@ -3401,8 +3401,8 @@ fn ip3_per_transition_operation_id_and_run_id_enforced() {
     let prod_profile = profile(TransitionKind::Productize);
     let err_run = validate_before_transform(
         &dup_run,
-        &[reg.clone()],
-        &[t1.clone()],
+        std::slice::from_ref(&reg),
+        std::slice::from_ref(&t1),
         &prod_profile,
         || Ok(()),
     )
