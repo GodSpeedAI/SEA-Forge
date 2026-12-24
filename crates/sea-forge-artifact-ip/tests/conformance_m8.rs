@@ -3523,6 +3523,7 @@ sod_rules:
     demote_in.to_stage = ArtifactStage::Intellectual;
     let mut demote_profile = profile(TransitionKind::Demote);
     demote_profile.profile_ref = "demote@1".into();
+    demote_profile.qualifying_value_evidence_kinds.clear();
     demote_in.gate_profile_ref = demote_profile.profile_ref.clone();
     demote_in.gate_profile_hash = sea_forge_ledger::types::hash_canonical(&demote_profile).unwrap();
     let action = canonical_transition_action(
