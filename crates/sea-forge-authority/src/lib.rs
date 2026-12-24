@@ -2891,7 +2891,28 @@ fn untrusted_executable(action: &AuthorityAction) -> bool {
     let Ok(expected) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return true;
     };
-    std::fs::canonicalize(executable).map_or(true, |actual| actual != expected)
+    let Ok(actual) = std::fs::canonicalize(executable) else {
+        return true;
+    };
+    if actual == expected {
+        return false;
+    }
+    // When `sea-forge-server` runs a governed local `sea-forge` evaluator
+    // command, accept only the canonical sibling `sea-forge` binary installed
+    // in the same directory as `sea-forge-server`.
+    if expected.file_stem().and_then(|s| s.to_str()) == Some("sea-forge-server") {
+        let sibling_name = if cfg!(windows) {
+            "sea-forge.exe"
+        } else {
+            "sea-forge"
+        };
+        if let Ok(sibling) = std::fs::canonicalize(expected.with_file_name(sibling_name)) {
+            if actual == sibling {
+                return false;
+            }
+        }
+    }
+    true
 }
 /// Canonical SOD match: requester role, operation kind, and optional
 /// transition_kind selector. Never treats a configured selector as a wildcard

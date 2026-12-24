@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 601
+**Status revision:** 602
 
-**Stage:** Issue #288 (Artifact-IP 2/3, IP-2 & IP-9): fix conformance_m8_artifact test binary lookup and sync with #290
+**Stage:** Issue #288 (Artifact-IP 2/3, IP-2 & IP-9): trust canonical sibling sea-forge binary from sea-forge-server
 
-**Summary:** Replaced the two remaining CARGO_BIN_EXE_sea-forge references in crates/sea-forge-server/tests/conformance_m8_artifact.rs with cli_bin(), read committed transition tokens from load_ledger_records after run_governed_transition, and synced with origin/feat/176-artifact-ip-core (6d9942f9).
+**Summary:** Updated sea-forge-authority untrusted_executable so sea-forge-server may invoke its canonical sibling sea-forge binary for governed transition_env evaluators while preserving exact executable pinning, and updated conformance_m8_artifact TestServer to spawn the real sea-forge-server binary.
 
 **Verified:**
 
@@ -20,4 +20,5 @@
 
 **Evidence:**
 
+- crates/sea-forge-authority/src/lib.rs
 - crates/sea-forge-server/tests/conformance_m8_artifact.rs
