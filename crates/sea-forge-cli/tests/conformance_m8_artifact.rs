@@ -263,6 +263,7 @@ fn input(
         TransitionKind::Synthesize => (ArtifactStage::Cognitive, ArtifactStage::Intellectual),
         TransitionKind::Productize => (ArtifactStage::Intellectual, ArtifactStage::Product),
         TransitionKind::Capitalize => (ArtifactStage::Product, ArtifactStage::Capital),
+        TransitionKind::Demote => (ArtifactStage::Product, ArtifactStage::Intellectual),
     };
     TransitionInput {
         transition_token_id: "tok_synth".into(),
@@ -297,6 +298,7 @@ fn input(
         degraded_controls: vec![],
         case_id: "case_source".into(),
         run_id: "run_source".into(),
+        operation_id: Some("op_source".into()),
         plan_item_id: "transition".into(),
         created_at: "now".into(),
     }
@@ -604,6 +606,7 @@ rules:
         VerifiedArtifactRegistrationInput {
             name: "model.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -974,6 +977,7 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
         VerifiedArtifactRegistrationInput {
             name: "model.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -1101,6 +1105,7 @@ fn conformance_m8_cli_profile_evaluator_controls_token_commit() {
             VerifiedArtifactRegistrationInput {
                 name: "model.sea".into(),
                 version: "1".into(),
+                rights_profile_ref: Some("rights@1".into()),
                 case_id: "case_source".into(),
                 derived_from: vec![],
                 created_at: "now".into(),
@@ -1189,6 +1194,7 @@ fn conformance_m8_cli_parks_external_gate_profiles_without_fabricating_records()
             VerifiedArtifactRegistrationInput {
                 name: "model.sea".into(),
                 version: "1".into(),
+                rights_profile_ref: Some("rights@1".into()),
                 case_id: "case_source".into(),
                 derived_from: vec![],
                 created_at: "now".into(),
@@ -1488,6 +1494,7 @@ fn conformance_m8_resume_keeps_the_claim_when_a_started_authority_command_fails(
             VerifiedArtifactRegistrationInput {
                 name: "model.sea".into(),
                 version: "1".into(),
+                rights_profile_ref: Some("rights@1".into()),
                 case_id: "case_source".into(),
                 derived_from: vec![],
                 created_at: "now".into(),
@@ -1639,6 +1646,7 @@ fn conformance_m8_resume_expired_pending_approval_terminalizes_once() {
         VerifiedArtifactRegistrationInput {
             name: "model.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),

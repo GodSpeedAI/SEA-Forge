@@ -603,6 +603,9 @@ enum ArtifactCommand {
     Capitalize {
         input: PathBuf,
     },
+    Demote {
+        input: PathBuf,
+    },
     Attest {
         artifact_id: String,
         #[arg(long, default_value = "ifl")]
@@ -1152,6 +1155,13 @@ fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
                     &policy,
                     &actor,
                     sea_forge_artifact_ip::TransitionKind::Capitalize,
+                    &input,
+                ),
+                ArtifactCommand::Demote { input } => commands::artifact::transition_command(
+                    &root,
+                    &policy,
+                    &actor,
+                    sea_forge_artifact_ip::TransitionKind::Demote,
                     &input,
                 ),
                 ArtifactCommand::Attest {

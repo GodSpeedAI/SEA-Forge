@@ -194,6 +194,7 @@ pub fn transition_command(
         .ok_or_else(|| ForgeError::Internal("transition plan is empty".into()))?;
     input.case_id = outcome.case_id;
     input.run_id = run_id;
+    input.operation_id = Some(random_id("op")?);
     input.criteria_ref = item
         .settlement_criteria_ref
         .clone()

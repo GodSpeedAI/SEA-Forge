@@ -33,6 +33,35 @@ pub enum TransitionKind {
     Synthesize,
     Productize,
     Capitalize,
+    Demote,
+}
+
+fn stage_rank(stage: &ArtifactStage) -> u8 {
+    match stage {
+        ArtifactStage::Cognitive => 0,
+        ArtifactStage::Intellectual => 1,
+        ArtifactStage::Product => 2,
+        ArtifactStage::Capital => 3,
+    }
+}
+
+fn is_valid_transition_edge(
+    kind: &TransitionKind,
+    from: &ArtifactStage,
+    to: &ArtifactStage,
+) -> bool {
+    match kind {
+        TransitionKind::Synthesize => {
+            *from == ArtifactStage::Cognitive && *to == ArtifactStage::Intellectual
+        }
+        TransitionKind::Productize => {
+            *from == ArtifactStage::Intellectual && *to == ArtifactStage::Product
+        }
+        TransitionKind::Capitalize => {
+            *from == ArtifactStage::Product && *to == ArtifactStage::Capital
+        }
+        TransitionKind::Demote => stage_rank(from) > stage_rank(to),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -111,6 +140,8 @@ pub struct ArtifactRegistrationRecord {
     pub legacy_pre_mint_identity: String,
     pub owner: String,
     pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rights_profile_ref: Option<String>,
     pub review_status: ReviewStatus,
     pub source_evidence_refs: Vec<String>,
     pub source_run_ids: Vec<String>,
@@ -130,6 +161,7 @@ pub struct ArtifactRegistrationInput {
     pub descriptor: ArtifactDescriptor,
     pub name: String,
     pub version: String,
+    pub rights_profile_ref: Option<String>,
     pub source_evidence_refs: Vec<String>,
     pub source_run_ids: Vec<String>,
     pub case_id: String,
@@ -141,6 +173,7 @@ pub struct ArtifactRegistrationInput {
 pub struct VerifiedArtifactRegistrationInput {
     pub name: String,
     pub version: String,
+    pub rights_profile_ref: Option<String>,
     pub case_id: String,
     pub derived_from: Vec<String>,
     pub created_at: String,
@@ -311,6 +344,8 @@ pub struct TransitionToken {
     pub degraded_controls: Vec<String>,
     pub case_id: String,
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     #[serde(default = "default_plan_item_id")]
     pub plan_item_id: String,
     pub created_at: String,
@@ -354,6 +389,8 @@ pub struct TransitionInput {
     pub degraded_controls: Vec<String>,
     pub case_id: String,
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     #[serde(default = "default_plan_item_id")]
     pub plan_item_id: String,
     pub created_at: String,
@@ -459,6 +496,7 @@ impl TransitionProposal {
             degraded_controls: self.degraded_controls,
             case_id: String::new(),
             run_id: String::new(),
+            operation_id: None,
             plan_item_id: default_plan_item_id(),
             created_at,
         }
@@ -1234,6 +1272,14 @@ pub fn resume_pending_transition(
     input.strong_declaration_refs = vec![declaration.declaration_id.clone()];
     input.case_id = pending.case_id.clone();
     input.run_id = pending.run_id.clone();
+    if input
+        .operation_id
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        input.operation_id = Some(format!("op:{}", pending.pending_key));
+    }
     let action = canonical_transition_action(&input, &source_licenses, &profile);
     let authorization = authorize_transition_in_workspace(
         grant,
@@ -1318,6 +1364,22 @@ pub fn register(
             "artifact_id must be a safe single-segment filename",
         ));
     }
+    if input.descriptor.artifact_type == ArtifactType::Other {
+        return Err(m8_error(
+            "artifact_registration_error",
+            "ArtifactType::Other is refused at registration (IP-5)",
+        ));
+    }
+    let rights_profile_ref = input
+        .rights_profile_ref
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            m8_error(
+                "artifact_registration_error",
+                "rights_profile_ref is required at registration (IP-6)",
+            )
+        })?;
     if input.source_evidence_refs.is_empty() || input.source_run_ids.is_empty() {
         return Err(m8_error(
             "artifact_registration_error",
@@ -1344,6 +1406,7 @@ pub fn register(
         legacy_pre_mint_identity: input.descriptor.pre_mint_identity,
         owner: input.descriptor.owner,
         license: input.descriptor.license,
+        rights_profile_ref: Some(rights_profile_ref),
         review_status: input.descriptor.review_status,
         source_evidence_refs: input.source_evidence_refs,
         source_run_ids: input.source_run_ids,
@@ -1367,6 +1430,7 @@ pub fn register_verified(
     evidence: &EvidenceRecord,
     name: String,
     version: String,
+    rights_profile_ref: Option<String>,
     case_id: String,
     derived_from: Vec<String>,
     created_at: String,
@@ -1405,6 +1469,7 @@ pub fn register_verified(
         descriptor,
         name,
         version,
+        rights_profile_ref,
         source_evidence_refs: vec![evidence.evidence_id.clone()],
         source_run_ids: vec![evidence.run_id.clone()],
         case_id,
@@ -1444,6 +1509,7 @@ pub fn append_registration(
         &evidence,
         input.name,
         input.version,
+        input.rights_profile_ref,
         input.case_id,
         input.derived_from,
         input.created_at,
@@ -1538,6 +1604,7 @@ pub fn transition(mut input: TransitionInput) -> Result<TransitionToken, ForgeEr
         degraded_controls: input.degraded_controls,
         case_id: input.case_id,
         run_id: input.run_id,
+        operation_id: input.operation_id,
         plan_item_id: input.plan_item_id,
         created_at: input.created_at,
         transition_hash: String::new(),
@@ -1553,15 +1620,16 @@ fn token_hash(token: &TransitionToken) -> Result<String, ForgeError> {
 }
 
 fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> {
-    let expected = match &input.transition_kind {
-        TransitionKind::Synthesize => (ArtifactStage::Cognitive, ArtifactStage::Intellectual),
-        TransitionKind::Productize => (ArtifactStage::Intellectual, ArtifactStage::Product),
-        TransitionKind::Capitalize => (ArtifactStage::Product, ArtifactStage::Capital),
-    };
-    if (input.from_stage.clone(), input.to_stage.clone()) != expected {
+    if !is_valid_transition_edge(&input.transition_kind, &input.from_stage, &input.to_stage) {
         return Err(m8_error(
             "artifact_transition_error",
             "illegal maturity edge",
+        ));
+    }
+    if input.transition_kind == TransitionKind::Demote && input.mode != TransitionMode::Promote {
+        return Err(m8_error(
+            "artifact_transition_error",
+            "demotion must be a forward promote transition preserving artifact identity (IP-4)",
         ));
     }
     if input.source_artifact_ids.is_empty()
@@ -1628,6 +1696,18 @@ fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> 
 
 fn validate_transition(input: &TransitionInput) -> Result<(), ForgeError> {
     validate_transition_shape(input)?;
+    if input.run_id.trim().is_empty()
+        || input
+            .operation_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    {
+        return Err(m8_error(
+            "artifact_transition_error",
+            "per-transition run_id and operation_id are required (IP-3)",
+        ));
+    }
     if input.authority_decision_refs.is_empty()
         || input.criteria_ref.is_empty()
         || input.settlement_ref.is_empty()
@@ -1691,6 +1771,28 @@ where
             "artifact_gate_error",
             "profile and transition kind differ",
         ));
+    }
+    for existing in tokens {
+        if existing.transition_token_id == input.transition_token_id {
+            continue;
+        }
+        if !input.run_id.trim().is_empty() && existing.run_id == input.run_id {
+            return Err(m8_error(
+                "artifact_transition_error",
+                "transition run_id must be unique per transition (IP-3)",
+            ));
+        }
+        if let (Some(op), Some(existing_op)) = (
+            input.operation_id.as_deref(),
+            existing.operation_id.as_deref(),
+        ) {
+            if !op.trim().is_empty() && op == existing_op {
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition operation_id must be unique per transition (IP-3)",
+                ));
+            }
+        }
     }
     let states = rebuild(registrations, tokens)?;
     for (index, source_id) in input.source_artifact_ids.iter().enumerate() {
@@ -2175,6 +2277,7 @@ pub fn append_rights_profile(
                     legacy_pre_mint_identity: String::new(),
                     owner: String::new(),
                     license: authorization.license.clone(),
+                    rights_profile_ref: Some(record.rights_profile_id.clone()),
                     review_status: record.review_status.clone(),
                     source_evidence_refs: vec![],
                     source_run_ids: vec![],
@@ -3660,7 +3763,7 @@ pub fn rebuild(
             })?;
         validate_transition_shape(&transition_input)?;
         let requires_parent = token.from_stage != ArtifactStage::Cognitive;
-        if requires_parent == token.parent_transition_token_ids.is_empty() {
+        if requires_parent && token.parent_transition_token_ids.is_empty() {
             return Err(m8_error(
                 "artifact_lineage_error",
                 "incomplete transition parents",
@@ -3766,20 +3869,20 @@ pub fn rebuild(
                     "tampered transition token",
                 ));
             }
-            let expected_edge = match token.transition_kind {
-                TransitionKind::Synthesize => {
-                    (ArtifactStage::Cognitive, ArtifactStage::Intellectual)
-                }
-                TransitionKind::Productize => (ArtifactStage::Intellectual, ArtifactStage::Product),
-                TransitionKind::Capitalize => (ArtifactStage::Product, ArtifactStage::Capital),
-            };
-            if (token.from_stage.clone(), token.to_stage.clone()) != expected_edge {
+            if !is_valid_transition_edge(&token.transition_kind, &token.from_stage, &token.to_stage)
+            {
                 return Err(m8_error(
                     "artifact_lineage_error",
                     "transition has an illegal maturity edge",
                 ));
             }
-            if !seen_results.insert(format!("{}:{:?}", token.result_artifact_id, token.to_stage)) {
+            let mut sorted_parents = token.parent_transition_token_ids.clone();
+            sorted_parents.sort();
+            if !seen_results.insert(format!(
+                "{}:{}",
+                token.result_artifact_id,
+                sorted_parents.join(",")
+            )) {
                 return Err(m8_error(
                     "artifact_lineage_error",
                     "conflicting transition fork",
