@@ -3635,14 +3635,22 @@ sod_rules:
         vec![],
     );
     let history_cog = vec![s1.clone(), p1.clone(), d1.clone(), d0.clone()];
+    let mut empty_resynth_ran = false;
     assert!(validate_before_transform(
         &empty_resynth,
         std::slice::from_ref(&reg),
         &history_cog,
         &synth_profile,
-        || Ok(()),
+        || {
+            empty_resynth_ran = true;
+            Ok(())
+        },
     )
     .is_err());
+    assert!(
+        !empty_resynth_ran,
+        "transform must not run on rejected Cognitive re-synthesis"
+    );
     let valid_resynth = input(
         "tok_s2",
         TransitionKind::Synthesize,

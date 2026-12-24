@@ -1473,8 +1473,16 @@ impl AuthorityPolicyBundle {
                         | (Some("productize"), Some("intellectual"), Some("product"))
                         | (Some("capitalize"), Some("product"), Some("capital"))
                         | (Some("demote"), Some("intellectual"), Some("cognitive"))
-                        | (Some("demote"), Some("product"), Some("intellectual"))
-                        | (Some("demote"), Some("capital"), Some("product"))
+                        | (
+                            Some("demote"),
+                            Some("product"),
+                            Some("intellectual" | "cognitive")
+                        )
+                        | (
+                            Some("demote"),
+                            Some("capital"),
+                            Some("product" | "intellectual" | "cognitive")
+                        )
                 );
                 let modes = rule.modes.as_deref().unwrap_or_default();
                 let evidence = rule
