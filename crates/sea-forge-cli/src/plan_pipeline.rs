@@ -37,23 +37,6 @@ pub struct PlanRunOutcome {
     pub exit_code: u8,
 }
 
-pub struct ApprovalParkingContext {
-    pub case_id: String,
-    pub run_id: String,
-    pub plan_item_id: String,
-    pub criteria: SettlementCriteriaRecord,
-    pub decision: AuthorityDecision,
-    pub committed_decision: CommittedRecordRef,
-    pub approval: ApprovalRequest,
-    pub committed_approval: CommittedRecordRef,
-}
-
-pub struct PlanApprovalExtension {
-    pub plan_item_id: String,
-    pub action: AuthorityAction,
-    pub before_awaiting_approval: Box<dyn FnOnce(ApprovalParkingContext) -> Result<(), ForgeError>>,
-}
-
 struct AuthorizedOperation {
     decision: AuthorityDecision,
     committed: CommittedRecordRef,
@@ -86,20 +69,6 @@ fn load_plan(path: &Path) -> Result<CasePlan, ForgeError> {
 }
 
 pub fn run_plan(options: PlanRunOptions) -> Result<PlanRunOutcome, ForgeError> {
-    run_plan_inner(options, None)
-}
-
-pub fn run_plan_with_approval_extension(
-    options: PlanRunOptions,
-    extension: PlanApprovalExtension,
-) -> Result<PlanRunOutcome, ForgeError> {
-    run_plan_inner(options, Some(extension))
-}
-
-fn run_plan_inner(
-    options: PlanRunOptions,
-    mut approval_extension: Option<PlanApprovalExtension>,
-) -> Result<PlanRunOutcome, ForgeError> {
     // Proposal and policy validation precede state creation.
     let mut plan = load_plan(&options.plan)?;
     validate_proposal(&mut plan)?;
@@ -218,13 +187,11 @@ fn run_plan_inner(
     // Allocate every potential episode and decide every operation before activation.
     let mut run_ids = HashMap::<(String, u32), String>::new();
     let mut auth = HashMap::<(String, u32), Vec<AuthorizedOperation>>::new();
-    let mut approval_authority: Option<AuthorizedOperation> = None;
     for item in &plan.items {
         if item.item_kind != ItemKind::SandboxedTask {
             continue;
         }
         for instance in 1..=item.max_instances {
-            let mut has_approval_gate = false;
             let run_id = ids::run_id()?;
             let workspace = root.join(".run-workspaces").join(&case_id).join(&run_id);
             let artifacts = runs_dir.join(&run_id).join("artifacts");
@@ -243,55 +210,6 @@ fn run_plan_inner(
                     spec.provides.commands.as_slice(),
                 )
             });
-            if instance == 1
-                && approval_extension
-                    .as_ref()
-                    .is_some_and(|extension| extension.plan_item_id == item.plan_item_id)
-            {
-                let action = &approval_extension
-                    .as_ref()
-                    .ok_or_else(|| ForgeError::Internal("approval extension is missing".into()))?
-                    .action;
-                let evidence = stream.commit_typed(
-                    "authority_evidence",
-                    vec![run_id.clone(), item.plan_item_id.clone()],
-                    &json!({"kind": "artifact_transition", "action": action}),
-                    vec![],
-                )?;
-                let decision = engine.evaluate(AuthorityEvaluation {
-                    actor: &actor,
-                    binding: binding.clone(),
-                    run_id: &run_id,
-                    case_id: &case_id,
-                    plan_item_id: &item.plan_item_id,
-                    sequence: 1,
-                    action,
-                    workspace_root: &workspace,
-                    evidence_refs: vec![evidence.entry_ulid().into()],
-                    artifacts_root: None,
-                    timeout_secs: None,
-                    env_keys: Default::default(),
-                    opa_candidate: None,
-                    environment: None,
-                })?;
-                let request = stream.commit_typed(
-                    "authority_request",
-                    vec![run_id.clone(), item.plan_item_id.clone()],
-                    &decision.action_request,
-                    vec![],
-                )?;
-                let committed = stream.commit_typed(
-                    "authority_decision",
-                    vec![run_id.clone(), item.plan_item_id.clone()],
-                    &decision,
-                    vec![request.entry_ulid().into()],
-                )?;
-                approval_authority = Some(AuthorizedOperation {
-                    decision,
-                    committed,
-                });
-                has_approval_gate = true;
-            }
             let mut operations = Vec::new();
             for (sequence, operation) in item_operations.iter().enumerate() {
                 let action = AuthorityAction::from(operation);
@@ -312,7 +230,7 @@ fn run_plan_inner(
                     run_id: &run_id,
                     case_id: &case_id,
                     plan_item_id: &item.plan_item_id,
-                    sequence: sequence + 1 + usize::from(has_approval_gate),
+                    sequence: sequence + 1,
                     action: &action,
                     workspace_root: &workspace,
                     evidence_refs: vec![evidence.entry_ulid().into()],
@@ -345,31 +263,13 @@ fn run_plan_inner(
             auth.insert((item.plan_item_id.clone(), instance), operations);
         }
     }
-    if approval_extension.is_some()
-        && approval_authority
-            .as_ref()
-            .is_none_or(|operation| operation.decision.verdict != Verdict::Escalate)
-    {
-        return Err(ForgeError::Plan {
-            class: "artifact_transition_authority_error",
-            message: "external transition gate requires an exact escalated decision".into(),
-        });
-    }
 
     // Check for escalated items and create approval requests.
     let now = sea_forge_core::timefmt::now();
     let now_rfc = sea_forge_core::timefmt::to_rfc3339(now);
     // ponytail: TTL from policy or default 24h; policy parsing added when server lands
     let expires_at = sea_forge_core::timefmt::to_rfc3339(now + time::Duration::hours(24));
-    let mut escalated: Option<(String, String)> = approval_authority
-        .as_ref()
-        .filter(|operation| operation.decision.verdict == Verdict::Escalate)
-        .map(|operation| {
-            (
-                operation.decision.plan_item_id.clone(),
-                operation.decision.decision_id.clone(),
-            )
-        });
+    let mut escalated: Option<(String, String)> = None;
     'outer: for ((item_id, _instance), ops) in &auth {
         if escalated.is_some() {
             break;
@@ -450,7 +350,7 @@ fn run_plan_inner(
             resolved_at: None,
             note: None,
         };
-        let committed_approval = stream.commit_typed(
+        let _committed_approval = stream.commit_typed(
             "approval_request",
             vec![case_id.clone(), approval.approval_id.clone()],
             &approval,
@@ -460,38 +360,14 @@ fn run_plan_inner(
         fs::create_dir_all(&run_dir)
             .map_err(|error| ForgeError::io("create parked run directory", error))?;
         write_json(&run_dir.join("plan.json"), &plan)?;
-        let mut decisions: Vec<&AuthorityDecision> = auth
+        let decisions: Vec<&AuthorityDecision> = auth
             .get(&(item_id.clone(), 1))
             .into_iter()
             .flatten()
             .map(|operation| &operation.decision)
             .collect();
-        if let Some(operation) = approval_authority.as_ref() {
-            decisions.push(&operation.decision);
-        }
         write_json(&run_dir.join("authority.json"), &decisions)?;
         case.run_ids.push(run_id.clone());
-        if approval_authority
-            .as_ref()
-            .is_some_and(|operation| operation.decision.decision_id == decision_id)
-        {
-            let extension = approval_extension.take().ok_or_else(|| {
-                ForgeError::Internal("approval extension callback is missing".into())
-            })?;
-            let operation = approval_authority.take().ok_or_else(|| {
-                ForgeError::Internal("approval extension decision is missing".into())
-            })?;
-            (extension.before_awaiting_approval)(ApprovalParkingContext {
-                case_id: case_id.clone(),
-                run_id: run_id.clone(),
-                plan_item_id: item_id,
-                criteria: criteria.clone(),
-                decision: operation.decision,
-                committed_decision: operation.committed,
-                approval: approval.clone(),
-                committed_approval,
-            })?;
-        }
         crate::approvals::append(&root, &approval)?;
         case.state = CaseState::AwaitingApproval;
         write_json(&case_dir.join("case.json"), &case)?;

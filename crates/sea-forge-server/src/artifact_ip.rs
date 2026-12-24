@@ -273,9 +273,9 @@ pub(crate) fn verify(root: &Path, artifact_id: Option<&str>) -> Result<Value, Fo
     let (registrations, tokens) = load_ledger_records(root, "verify")?;
     let lifecycle: Vec<ArtifactLifecycleRecord> = stream
         .read_entries()?
-        .into_iter()
+        .iter()
         .filter(|entry| entry.record_kind == "artifact_lifecycle")
-        .map(|entry| serde_json::from_value(entry.payload))
+        .map(|entry| serde_json::from_value(entry.payload.clone()))
         .collect::<Result<_, _>>()?;
     let states = rebuild_with_lifecycle(&registrations, &tokens, &lifecycle)?;
     if let Some(target_id) = artifact_id {
@@ -469,7 +469,7 @@ pub(crate) fn transition_artifact(
     let case_id = ids::case_id()?;
     plan.case_id.clone_from(&case_id);
     let case_dir = root.join("cases").join(&case_id);
-    let (runs_dir, case_events) = CaseRunner::initialize_case(&case_dir)?;
+    let (runs_dir, _case_events) = CaseRunner::initialize_case(&case_dir)?;
     let stream = LedgerStream::open(root, format!("case-{case_id}"), &caller.actor_id)?;
     stream.commit_typed("case_plan", vec![case_id.clone()], &plan, vec![])?;
 
@@ -658,11 +658,10 @@ pub(crate) fn transition_artifact(
     };
     write_json(&case_dir.join("case.json"), &case)?;
     write_json(&case_dir.join("plan.json"), &plan)?;
-    let mut events = vec![];
     append_case_event(
-        &case_events,
-        &stream,
-        &mut events,
+        root,
+        &case_id,
+        &caller.actor_id,
         TraceKind::CaseCreated,
         None,
         json!({"case_id": case_id}),
@@ -866,7 +865,7 @@ pub(crate) fn transition_artifact(
     case.state = if settlement.status == SettlementStatus::Accepted {
         CaseState::Completed
     } else {
-        CaseState::Failed
+        CaseState::Terminated
     };
     case.closed_at = Some(sea_forge_core::timefmt::now_rfc3339());
     write_json(&case_dir.join("case.json"), &case)?;
