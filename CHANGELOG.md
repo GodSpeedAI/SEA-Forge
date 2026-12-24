@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.9.0...v0.9.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **cli:** a run no longer replaces the cell's active policy ([#284](https://github.com/GodSpeedAI/SEA-Forge/issues/284)) ([8009f9f](https://github.com/GodSpeedAI/SEA-Forge/commit/8009f9f2ce77a6bb39d2f6d048e6a3467e57e608))
+
 ## [0.9.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.8.3...v0.9.0) (2026-12-22)
 
 
