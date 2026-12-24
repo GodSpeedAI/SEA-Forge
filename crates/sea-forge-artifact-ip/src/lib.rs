@@ -2194,6 +2194,7 @@ fn append_transition_inner(
         &token,
         profile,
     )?;
+    validate_candidate_transition_against_ledger(&authorization.root, &token)?;
     // Verify the candidate together with existing history before persisting so a
     // conflicting fork or stale parent can never poison ledger rebuilds.
     let mut candidate_tokens = tokens.to_vec();
@@ -2853,6 +2854,63 @@ fn validate_attestation_authority(
     Ok(())
 }
 
+fn validate_candidate_transition_against_ledger(
+    root: &Path,
+    token: &TransitionToken,
+) -> Result<(), ForgeError> {
+    let facts = verified_ledger_facts(root)?;
+    if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
+        let mut candidate_parents = token.parent_transition_token_ids.clone();
+        candidate_parents.sort();
+        for existing in ledger_transitions {
+            let existing_id = existing.get("transition_token_id").and_then(Value::as_str);
+            if existing_id == Some(token.transition_token_id.as_str()) {
+                continue;
+            }
+            if existing.get("run_id").and_then(Value::as_str) == Some(token.run_id.as_str()) {
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition run_id must be unique per transition (IP-3)",
+                ));
+            }
+            if let (Some(op), Some(existing_op)) = (
+                token.operation_id.as_deref(),
+                existing.get("operation_id").and_then(Value::as_str),
+            ) {
+                if !op.trim().is_empty() && op == existing_op {
+                    return Err(m8_error(
+                        "artifact_transition_error",
+                        "transition operation_id must be unique per transition (IP-3)",
+                    ));
+                }
+            }
+            if existing.get("result_artifact_id").and_then(Value::as_str)
+                == Some(token.result_artifact_id.as_str())
+            {
+                let mut existing_parents: Vec<String> = existing
+                    .get("parent_transition_token_ids")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                existing_parents.sort();
+                if existing_parents == candidate_parents {
+                    return Err(m8_error(
+                        "artifact_lineage_error",
+                        "conflicting transition fork",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_ledger_references(
     root: &Path,
     _actor: &str,
@@ -2902,55 +2960,6 @@ fn validate_ledger_references(
     }
     for source in &token.source_artifact_ids {
         require_record(&facts, "artifact_registration", "artifact_id", source)?;
-    }
-    if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
-        let mut candidate_parents = token.parent_transition_token_ids.clone();
-        candidate_parents.sort();
-        for existing in ledger_transitions {
-            let existing_id = existing.get("transition_token_id").and_then(Value::as_str);
-            if existing_id == Some(token.transition_token_id.as_str()) {
-                continue;
-            }
-            if existing.get("run_id").and_then(Value::as_str) == Some(token.run_id.as_str()) {
-                return Err(m8_error(
-                    "artifact_transition_error",
-                    "transition run_id must be unique per transition (IP-3)",
-                ));
-            }
-            if let (Some(op), Some(existing_op)) = (
-                token.operation_id.as_deref(),
-                existing.get("operation_id").and_then(Value::as_str),
-            ) {
-                if !op.trim().is_empty() && op == existing_op {
-                    return Err(m8_error(
-                        "artifact_transition_error",
-                        "transition operation_id must be unique per transition (IP-3)",
-                    ));
-                }
-            }
-            if existing.get("result_artifact_id").and_then(Value::as_str)
-                == Some(token.result_artifact_id.as_str())
-            {
-                let mut existing_parents: Vec<String> = existing
-                    .get("parent_transition_token_ids")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                existing_parents.sort();
-                if existing_parents == candidate_parents {
-                    return Err(m8_error(
-                        "artifact_lineage_error",
-                        "conflicting transition fork",
-                    ));
-                }
-            }
-        }
     }
     for parent in &token.parent_transition_token_ids {
         let ledgered =
