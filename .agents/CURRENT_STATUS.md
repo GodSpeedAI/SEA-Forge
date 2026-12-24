@@ -16,6 +16,7 @@
 - OQ1 cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks remain NOT_RUN (require real tailnet and multi-OS browsers)
 - No separate sxr binary is published by RealityTrace (realitytrace CLI is installed; gap line notes the naming difference)
 - Clean-host acceptance on aarch64 runs in PR CI (.github/workflows/clean-host-acceptance.yml)
+- A cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
 
 **Next:** Review and merge the #149 installer manifest PR once CI and clean-host-acceptance pass.
 
