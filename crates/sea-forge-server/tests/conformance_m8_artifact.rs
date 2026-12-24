@@ -221,7 +221,8 @@ fn resolve_pending_settlement(
 }
 
 fn policy(path: &Path) {
-    let bin = env!("CARGO_BIN_EXE_sea-forge");
+    let bin = cli_bin();
+    let bin = bin.display();
     fs::write(
         path,
         format!(
@@ -688,7 +689,7 @@ rules:
     actor_role: R-SO
     operation_kind: approval_resolution
 "#,
-            env!("CARGO_BIN_EXE_sea-forge")
+            cli_bin().display()
         )),
     )
     .unwrap();
@@ -2048,7 +2049,10 @@ fn conformance_m8_sfwp_register_transition_demote_verify_and_attest_end_to_end()
         .unwrap(),
     )
     .unwrap();
-    let synth_token = run_governed_transition(&bin, &root, &policy_path, "synthesize", &synth_path);
+    run_governed_transition(&bin, &root, &policy_path, "synthesize", &synth_path);
+    let (_, tokens_after_synth) =
+        sea_forge_artifact_ip::load_ledger_records(&root, "operator_local").unwrap();
+    let synth_token = tokens_after_synth.last().unwrap().clone();
     assert_eq!(synth_token.to_stage, ArtifactStage::Intellectual);
 
     // 6) Demote (Intellectual -> Cognitive) via CLI -> SFWP artifact_transition.
@@ -2068,7 +2072,10 @@ fn conformance_m8_sfwp_register_transition_demote_verify_and_attest_end_to_end()
         serde_json::to_vec(&TransitionProposal::from(&demote_in)).unwrap(),
     )
     .unwrap();
-    let demote_token = run_governed_transition(&bin, &root, &policy_path, "demote", &demote_path);
+    run_governed_transition(&bin, &root, &policy_path, "demote", &demote_path);
+    let (_, tokens_after_demote) =
+        sea_forge_artifact_ip::load_ledger_records(&root, "operator_local").unwrap();
+    let demote_token = tokens_after_demote.last().unwrap().clone();
     assert_eq!(demote_token.transition_kind, TransitionKind::Demote);
     assert_eq!(demote_token.to_stage, ArtifactStage::Cognitive);
 
