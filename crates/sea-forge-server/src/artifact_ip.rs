@@ -810,14 +810,18 @@ pub(crate) fn transition_artifact(
 
     let intent = Intent {
         intent_id: ids::random_id("int")?,
+        // People meet this as the title of a case. The plan and the grant bind the exact terms.
         summary: format!(
-            "{:?} {:?} {:?} to {} under {} ({})",
-            input.transition_kind,
-            input.mode,
-            input.source_artifact_ids,
+            "Move {} ({}) to {}, judged by {}",
+            registrations
+                .iter()
+                .find(|registration| input
+                    .source_artifact_ids
+                    .contains(&registration.artifact_id))
+                .map_or("an artifact", |registration| registration.name.as_str()),
             input.result_artifact_id,
+            format!("{:?}", input.to_stage).to_lowercase(),
             input.gate_profile_ref,
-            input.gate_profile_hash,
         ),
         actor_id: caller.actor_id.clone(),
         process_id: "artifact_transition".into(),
@@ -1238,9 +1242,11 @@ pub(crate) fn transition_artifact(
     write_json(&case_dir.join("case.json"), &case)?;
 
     if settlement.status != SettlementStatus::Accepted {
-        return Err(ForgeError::Input(
-            "artifact_transition_error: governed transition settlement was not accepted".into(),
-        ));
+        // The basis is SEA-Forge's own reason codes, so the person learns what stood in the way.
+        return Err(ForgeError::Input(format!(
+            "artifact_transition_error: governed transition settlement was not accepted ({})",
+            settlement.basis.join(", ")
+        )));
     }
 
     input.case_id = case_id;

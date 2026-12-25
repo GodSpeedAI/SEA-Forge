@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 613
+**Status revision:** 614
 
 **Stage:** Artifact-IP: DomainForge models are judged by DomainForge
 
-**Summary:** sea-forge validate read only the JSON stub, so no gate could judge a real model. It now has DomainForge read the text, and a stage gate gets the registered bytes at artifact/<n>, so a gate can test the artifact itself.
+**Summary:** Artifact-IP transitions report the settlement basis when a gate refuses and name their case in words. The operator journey registers a DomainForge model and moves it from cognitive to intellectual through a real gate.
 
 **Verified:**
 
@@ -16,4 +16,4 @@
 - A stage change that waits for approval resumes without the registered bytes, so its gate refuses.
 - The rest of the workspace suite has not been run on this change; CI will run it.
 
-**Next:** Open a pull request with the intellectual workspace branches of Cognate, Horizon and Workbench. #149, #135 and #293 are unchanged.
+**Next:** Open the feature pull requests for the intellectual workspace across SEA-Forge, Cognate, Horizon and Cognate-Workbench.
