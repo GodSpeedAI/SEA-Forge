@@ -4166,3 +4166,19 @@ fn one_artifact_registers_once() {
     assert_eq!(registrations.len(), 1);
     rebuild_materialized_views(root, "operator").unwrap();
 }
+
+/// Decision IDs repeat across runs: each record must find its own decision.
+#[test]
+fn two_retired_artifacts_each_keep_their_own_decision() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ledgered_chain_through_product(root, "art_retire_a");
+    ledgered_chain_through_product(root, "art_retire_b");
+    let first = retire_artifact(root, "art_retire_a");
+    let second = retire_artifact(root, "art_retire_b");
+    assert_eq!(
+        first.authority_decision_refs,
+        second.authority_decision_refs
+    );
+    rebuild_materialized_views(root, "operator").unwrap();
+}

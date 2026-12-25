@@ -2653,6 +2653,19 @@ impl LedgerFacts {
             .find(|record| record.get(id_field).and_then(Value::as_str) == Some(id))
     }
 
+    /// The authority decision a record names. Decision IDs (`auth_01`, ...) repeat
+    /// across runs, so the hash the record carries says which one it is.
+    fn decision(&self, id: &str, hash: &str) -> Result<Option<&Value>, ForgeError> {
+        for record in self.by_kind.get("authority_decision").into_iter().flatten() {
+            if record.get("decision_id").and_then(Value::as_str) == Some(id)
+                && payload_hash(record)? == hash
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
     fn find_in_stream(
         &self,
         kind: &str,
@@ -2943,7 +2956,7 @@ fn validate_lifecycle_authority(
     let decision_ref = &record.authority_decision_refs[0];
     let decision: AuthorityDecision = serde_json::from_value(
         facts
-            .find("authority_decision", "decision_id", decision_ref)
+            .decision(decision_ref, &record.authority_decision_hash)?
             .ok_or_else(|| {
                 m8_error(
                     "artifact_lifecycle_error",
@@ -3046,8 +3059,20 @@ fn validate_attestation_authority(
             })?,
     )?;
     let action_hash = hash_canonical(&action)?;
+    let decision_hash = attestation
+        .get("authority_decision_hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let decision: AuthorityDecision = serde_json::from_value(
-        require_record(facts, "authority_decision", "decision_id", decision_ref)?.clone(),
+        facts
+            .decision(decision_ref, decision_hash)?
+            .ok_or_else(|| {
+                m8_error(
+                    "artifact_attestation_error",
+                    "attestation authority does not bind the exact action",
+                )
+            })?
+            .clone(),
     )?;
     let exact_action = matches!(
         &action,
@@ -4344,10 +4369,17 @@ pub fn rebuild_with_lifecycle(
 
 /// Rebuild every M8 materialized view from committed ledger payloads. Existing
 /// files are overwritten deliberately; they never participate in reconstruction.
-pub fn rebuild_materialized_views(
-    root: &Path,
-    actor: &str,
-) -> Result<BTreeMap<String, ArtifactState>, ForgeError> {
+/// The verified state of every registered artifact, with the records it came from.
+pub struct VerifiedArtifacts {
+    pub registrations: Vec<ArtifactRegistrationRecord>,
+    pub tokens: Vec<TransitionToken>,
+    pub lifecycle: Vec<ArtifactLifecycleRecord>,
+    pub states: BTreeMap<String, ArtifactState>,
+}
+
+/// Verify the ledger and rebuild artifact state from it, attestations included.
+/// Read-only: [`rebuild_materialized_views`] writes the views from the same state.
+pub fn verified_artifacts(root: &Path, actor: &str) -> Result<VerifiedArtifacts, ForgeError> {
     let stream = LedgerStream::open(root, "artifact-ip", actor)?;
     stream.verify()?;
     let entries = stream.read_entries()?;
@@ -4400,6 +4432,19 @@ pub fn rebuild_materialized_views(
             state.identity_status = IdentityStatus::Attested;
         }
     }
+    Ok(VerifiedArtifacts {
+        registrations,
+        tokens,
+        lifecycle,
+        states,
+    })
+}
+
+pub fn rebuild_materialized_views(
+    root: &Path,
+    actor: &str,
+) -> Result<BTreeMap<String, ArtifactState>, ForgeError> {
+    let states = verified_artifacts(root, actor)?.states;
     let mut catalog = Vec::new();
     for state in states.values() {
         serde_json::to_writer(&mut catalog, state)?;

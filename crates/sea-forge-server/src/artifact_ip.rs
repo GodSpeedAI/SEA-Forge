@@ -11,11 +11,11 @@ use sea_forge_artifact_ip::{
     append_registration, append_transition, attest, authorize_attestation, authorize_transition,
     canonical_transition_action, commit_pending_transition, current_artifact_pin,
     evidence_content_sha256, load_ledger_records, pin_artifact_cas, read_gate_profile,
-    rebuild_with_lifecycle, resolve_gate_profile, seal_pending_transition,
-    validate_proposal_before_transform, ArtifactGateProfile, ArtifactLifecycleRecord,
-    ArtifactPinInput, AttestationPolicy, DefaultArtifactAttestor, PendingArtifactTransition,
-    TransitionInput, TransitionKind, TransitionProposal, TransitionToken,
-    VerifiedArtifactRegistrationInput, M8_RECORD_VERSION,
+    resolve_gate_profile, seal_pending_transition, validate_proposal_before_transform,
+    verified_artifacts, ArtifactGateProfile, ArtifactPinInput, AttestationPolicy,
+    DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput, TransitionKind,
+    TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput, VerifiedArtifacts,
+    M8_RECORD_VERSION,
 };
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_case_runner::{
@@ -342,16 +342,12 @@ pub(crate) fn pin_get(root: &Path, artifact_id: &str) -> Result<Value, ForgeErro
 /// SFWP `artifact_verify`: read-only verification of the `artifact-ip` ledger
 /// hash chain, stage lineage, and lifecycle state (IP-2).
 pub(crate) fn verify(root: &Path, artifact_id: Option<&str>) -> Result<Value, ForgeError> {
-    let stream = LedgerStream::open(root, "artifact-ip", "verify")?;
-    stream.verify()?;
-    let (registrations, tokens) = load_ledger_records(root, "verify")?;
-    let lifecycle: Vec<ArtifactLifecycleRecord> = stream
-        .read_entries()?
-        .iter()
-        .filter(|entry| entry.record_kind == "artifact_lifecycle")
-        .map(|entry| serde_json::from_value(entry.payload.clone()))
-        .collect::<Result<_, _>>()?;
-    let states = rebuild_with_lifecycle(&registrations, &tokens, &lifecycle)?;
+    let VerifiedArtifacts {
+        registrations,
+        tokens,
+        lifecycle,
+        states,
+    } = verified_artifacts(root, "verify")?;
     if let Some(target_id) = artifact_id {
         let registration = registrations
             .iter()
@@ -748,6 +744,21 @@ pub(crate) fn transition_artifact(
         None,
         json!({"case_id": case_id}),
     )?;
+
+    // Only the transition's own approval gate can be parked and resumed. An evaluator
+    // command that itself needs approval would park a case with no transition to resume.
+    if approval_authority.is_none()
+        && op_decisions
+            .iter()
+            .any(|(decision, _)| decision.verdict == Verdict::Escalate)
+    {
+        return Err(ForgeError::Plan {
+            class: "artifact_transition_authority_error",
+            message: "the policy escalates the transition's evaluator command; allow the command, \
+                      or use a gate profile that requires approval"
+                .into(),
+        });
+    }
 
     let escalated_decision_id = approval_authority
         .as_ref()

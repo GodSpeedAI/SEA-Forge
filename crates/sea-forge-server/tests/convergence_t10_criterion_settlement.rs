@@ -690,7 +690,13 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     };
     use std::collections::BTreeMap;
 
-    let (root, config) = fixture();
+    let (root, mut config) = fixture();
+    let mut rt = authenticated::RealityTrace::new();
+    let mut row = observation_row("op-ip1-ok", "interaction:ip1", "verified");
+    row["payload"]["extensions"]["sxr.observation_qualification"]["references"]
+        ["measured_material_sha256"] = json!(MATERIAL_DIGEST);
+    rt.place_row(row);
+    config.cep_authority.realitytrace = Some(rt.config());
     let mut cell = Cell::start(config).await;
     let world = world_ref();
     let service = authenticated::principal("cognate-service", ActorRole::Service);
@@ -791,7 +797,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
                     "verb": "authority_settle",
                     "operation_id": "op-ip1-ok",
                     "request_id": "settle-op-ip1-ok",
-                    "criterion_evidence": evidence_chain("op-ip1-ok"),
+                    "criterion_evidence": evidence_chain_pointing_at("op-ip1-ok", "interaction:ip1"),
                     "artifact_registration": {
                         "evidence_id": "evi_settled_ok",
                         "name": "accepted.sea",
@@ -827,7 +833,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
                     "verb": "authority_settle",
                     "operation_id": "op-ip1-ok",
                     "request_id": "settle-op-ip1-other",
-                    "criterion_evidence": evidence_chain("op-ip1-ok"),
+                    "criterion_evidence": evidence_chain_pointing_at("op-ip1-ok", "interaction:ip1"),
                     "artifact_registration": {
                         "evidence_id": "evi_other",
                         "name": "other.sea",
@@ -869,5 +875,46 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     assert_eq!(registrations.len(), 1);
     assert_eq!(registrations[0].artifact_id, "art_settled_ok");
 
+    cell.shutdown().await;
+}
+
+/// A digest only the settling service names is not enough to register an artifact.
+#[tokio::test]
+async fn ip1_accepted_material_that_realitytrace_did_not_record_registers_nothing() {
+    let (root, _rt, mut cell) =
+        settlement_with_realitytrace("op-unrecorded", "interaction:unrec", "verified").await;
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let settled = cell
+        .call_for(
+            &service,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-unrecorded",
+                    "request_id": "settle-op-unrecorded",
+                    "criterion_evidence":
+                        evidence_chain_pointing_at("op-unrecorded", "interaction:unrec"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_any", "name": "any.sea", "version": "1",
+                        "rights_profile_ref": "rights@1", "case_id": "case_any"
+                    }
+                }),
+                "cognate-service",
+                "service",
+            ),
+        )
+        .await;
+    assert_eq!(
+        settled["criterion_decision"]["outcome"], "accepted",
+        "{settled}"
+    );
+    assert_eq!(
+        settled["artifact_registration_refused"]["error_class"],
+        "artifact_registration_requires_accepted_disposition",
+        "{settled}"
+    );
+    let (registrations, _) =
+        sea_forge_artifact_ip::load_ledger_records(root.path(), "test").unwrap();
+    assert!(registrations.is_empty());
     cell.shutdown().await;
 }

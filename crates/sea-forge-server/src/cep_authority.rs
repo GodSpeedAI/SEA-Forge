@@ -943,7 +943,7 @@ pub fn settle(
                         Ok(decision) => {
                             if decision.get("outcome").and_then(Value::as_str) == Some("accepted") {
                                 accepted_material = decision
-                                    .pointer("/measured_material/digest/sha256")
+                                    .get("recorded_material_sha256")
                                     .and_then(Value::as_str)
                                     .map(str::to_owned);
                             }
@@ -967,14 +967,15 @@ pub fn settle(
                         }
                     }
                 }
-                // IP-1 / AN-C1: automatic registration occurs ONLY for the material an accepted
-                // criterion decision measured, never on a plain receipt. A comparison names no one
+                // IP-1 / AN-C1: automatic registration occurs ONLY for material that
+                // RealityTrace recorded under an accepted criterion decision, never on a plain
+                // receipt or on a digest only the caller names. A comparison names no one
                 // measured artifact, so an operator registers its result explicitly.
                 if let Some(registration) = artifact_registration {
                     let Some(accepted_sha256) = accepted_material else {
                         response["artifact_registration_refused"] = refusal(
                             "artifact_registration_requires_accepted_disposition",
-                            "artifact registration requires an accepted criterion decision (IP-1)",
+                            "artifact registration requires an accepted criterion decision whose measured material RealityTrace recorded (IP-1)",
                         );
                         return response;
                     };
@@ -1033,14 +1034,15 @@ fn record_criterion_decision(
     // recorded producer standing and its correlation to the admitted invocation, attempt, criterion
     // and instrument BEFORE any decision is written. The caller's claims are moved out of the trust
     // path: a merely-claimed, unqualified or non-correlating observation refuses the decision.
-    if let Some(rt) = realitytrace {
-        verify_recorded_observation(
+    let recorded_material = match realitytrace {
+        Some(rt) => verify_recorded_observation(
             &crate::realitytrace_source::RealityTraceSource::new(rt.clone()),
             &admitted,
             &chain,
         )
-        .map_err(|why| refusal("criterion_settlement_refused", why))?;
-    }
+        .map_err(|why| refusal("criterion_settlement_refused", why))?,
+        None => None,
+    };
     match sea_forge_settlement::settle_criterion(
         root,
         "sea-forge-criterion-settler",
@@ -1055,7 +1057,9 @@ fn record_criterion_decision(
             "attempt_id": decision.attempt_id,
             "operation_receipts": decision.operation_receipts,
             "observation": decision.observation,
-            "measured_material": decision.measured_material,
+            // Present only when RealityTrace itself recorded this digest for the decided material.
+            "recorded_material_sha256": recorded_material
+                .filter(|sha256| *sha256 == decision.measured_material.digest.sha256),
         })),
         Err(e) => Err(refusal("criterion_settlement_refused", e)),
     }
@@ -1072,7 +1076,7 @@ fn verify_recorded_observation(
     source: &crate::realitytrace_source::RealityTraceSource,
     admitted: &sea_forge_authority::evidence_chain::AdmissionBinding,
     chain: &sea_forge_settlement::CriterionEvidenceChain,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if chain.observation.owner != "realitytrace" {
         return Err(format!(
             "the presented observation is not a RealityTrace observation (owner {:?})",
@@ -1124,7 +1128,16 @@ fn verify_recorded_observation(
             ));
         }
     }
-    Ok(())
+    // The digest of the measured bytes, when RealityTrace recorded one. A chain that
+    // names other bytes than the recorded ones is refused.
+    let material = field("measured_material_sha256");
+    if material.is_some_and(|sha256| sha256 != chain.measured_material.digest.sha256) {
+        return Err(format!(
+            "the RealityTrace observation {} measured other material than the evidence names",
+            recorded.observation_id
+        ));
+    }
+    Ok(material.map(str::to_owned))
 }
 
 /// Record a loss of qualification for evidence a governed decision later relies on (#223, Q44/Q48):

@@ -1084,6 +1084,36 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
     .unwrap();
     let bin = cli_bin();
     environment(&root, &bin, true);
+    // An evaluator command the policy escalates cannot be parked: resume could not commit
+    // the transition. The request is refused, with no approval left waiting.
+    let escalating = temp.path().join("escalating.yaml");
+    let policy_text = fs::read_to_string(&policy_path).unwrap();
+    let escalating_text = policy_text.replace(
+        "- name: evaluate\n    verdict: allow",
+        "- name: evaluate\n    verdict: escalate",
+    );
+    assert_ne!(escalating_text, policy_text);
+    fs::write(&escalating, escalating_text).unwrap();
+    {
+        let _server = TestServer::start(&root, &escalating);
+        let refused = Command::new(&bin)
+            .args([
+                "artifact",
+                "--root",
+                root.to_str().unwrap(),
+                "synthesize",
+                input_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("escalates the transition"), "{stderr}");
+        assert!(sea_forge_core::approvals::pending(&root)
+            .unwrap()
+            .is_empty());
+    }
+    let refused_cases = fs::read_dir(root.join("cases")).map_or(0, Iterator::count);
     let _server = TestServer::start(&root, &policy_path);
     let unauthorized = Command::new(&bin)
         .args([
@@ -1117,6 +1147,23 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
     assert!(fs::read_to_string(root.join("ledgers/ifl/entries.jsonl"))
         .unwrap()
         .contains("artifact_identity_attestation"));
+    let verified = Command::new(&bin)
+        .args([
+            "artifact",
+            "--root",
+            root.to_str().unwrap(),
+            "verify",
+            "--artifact-id",
+            &registration.artifact_id,
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&verified.stdout);
+    assert!(
+        stdout.contains("\"identity_status\": \"attested\""),
+        "{stdout}{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
     let allowed = Command::new(&bin)
         .args([
             "artifact",
@@ -1133,7 +1180,7 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
         String::from_utf8_lossy(&allowed.stderr)
     );
     let cases = fs::read_dir(root.join("cases")).unwrap().count();
-    assert_eq!(cases, 1);
+    assert_eq!(cases, refused_cases + 1);
     let artifact_ledger =
         fs::read_to_string(root.join("ledgers/artifact-ip/entries.jsonl")).unwrap();
     let transition_entry = artifact_ledger
