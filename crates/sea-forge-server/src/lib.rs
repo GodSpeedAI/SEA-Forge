@@ -151,6 +151,7 @@ use sfwp::events::EventFrame;
 /// below the 64-connection transport cap without serializing read-only views.
 const REQUEST_ADMISSION_WAIT_QUEUE_CAPACITY: usize = 8;
 
+mod acp_observation;
 mod active_policy;
 pub mod agent_probe;
 mod artifact_ip;

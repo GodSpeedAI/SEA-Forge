@@ -244,12 +244,37 @@ async fn t13_delegation_denied_secret_access_no_credential_read() {
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 }
 
+/// Read one request, headers and declared body.
+async fn read_http_request(stream: &mut tokio::net::TcpStream) {
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_ne!(read, 0, "client closed before sending its request");
+        request.extend_from_slice(&buffer[..read]);
+        let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        let body = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+        if request.len() >= end + 4 + body {
+            return;
+        }
+    }
+}
+
 #[tokio::test]
 async fn t13_endpoint_error_settles_rejected_with_transcript() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         if let Ok((mut stream, _)) = listener.accept().await {
+            // Read the whole request first: closing a socket with unread input resets the
+            // connection, and the client then sees a transport error instead of the 503.
+            read_http_request(&mut stream).await;
             let body = b"Service Unavailable";
             let header = format!(
                 "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1139,6 +1164,14 @@ async fn t13_2_server_semaphore_caps_concurrent_delegations() {
             handlers.push(tokio::spawn(async move {
                 let c = cur.fetch_add(1, Ordering::SeqCst) + 1;
                 max.fetch_max(c, Ordering::SeqCst);
+                // Hold until two connections overlap, however slow the machine, then long
+                // enough for a third to show that the cap does not hold.
+                for _ in 0..500 {
+                    if max.load(Ordering::SeqCst) >= 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 tokio::time::sleep(Duration::from_millis(80)).await;
                 let mut req = vec![0_u8; 4096];
                 let _ = stream.read(&mut req).await;
