@@ -263,15 +263,17 @@ pub(crate) fn register(
     register_evidence(root, caller, registration)
 }
 
-/// Registration on an accepted criterion decision (IP-1). The settling service
-/// need not be an operator, so the evidence must be the very bytes the accepted
-/// observation measured: one acceptance cannot register another operation's work.
+/// Registration on an accepted criterion decision (IP-1). Settling is no artifact
+/// authority: the name, rights and lineage are an operator's decision here too. The
+/// evidence must be the very bytes the accepted observation measured, so one
+/// acceptance cannot register another operation's work.
 pub(crate) fn register_accepted(
     root: &Path,
     caller: &Actor,
     registration: &Value,
     accepted_sha256: &str,
 ) -> Result<Value, ForgeError> {
+    require_operator(caller)?;
     let evidence_id = registration.get("evidence_id").and_then(Value::as_str);
     let evidence_sha256 = evidence_content_sha256(root, evidence_id.unwrap_or_default())?;
     if bare_sha256(&evidence_sha256) != bare_sha256(accepted_sha256) {
@@ -718,6 +720,21 @@ pub(crate) fn transition_artifact(
         });
     }
 
+    // Only the transition's own approval gate can be parked and resumed. An evaluator
+    // command that itself needs approval would park a case with no transition to resume.
+    if approval_authority.is_none()
+        && op_decisions
+            .iter()
+            .any(|(decision, _)| decision.verdict == Verdict::Escalate)
+    {
+        return Err(ForgeError::Plan {
+            class: "artifact_transition_authority_error",
+            message: "the policy escalates the transition's evaluator command; allow the command, \
+                      or use a gate profile that requires approval"
+                .into(),
+        });
+    }
+
     let now = sea_forge_core::timefmt::now();
     let now_rfc = sea_forge_core::timefmt::to_rfc3339(now);
     let expires_at = sea_forge_core::timefmt::to_rfc3339(now + time::Duration::hours(24));
@@ -744,21 +761,6 @@ pub(crate) fn transition_artifact(
         None,
         json!({"case_id": case_id}),
     )?;
-
-    // Only the transition's own approval gate can be parked and resumed. An evaluator
-    // command that itself needs approval would park a case with no transition to resume.
-    if approval_authority.is_none()
-        && op_decisions
-            .iter()
-            .any(|(decision, _)| decision.verdict == Verdict::Escalate)
-    {
-        return Err(ForgeError::Plan {
-            class: "artifact_transition_authority_error",
-            message: "the policy escalates the transition's evaluator command; allow the command, \
-                      or use a gate profile that requires approval"
-                .into(),
-        });
-    }
 
     let escalated_decision_id = approval_authority
         .as_ref()

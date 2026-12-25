@@ -4182,3 +4182,63 @@ fn two_retired_artifacts_each_keep_their_own_decision() {
     );
     rebuild_materialized_views(root, "operator").unwrap();
 }
+
+#[test]
+fn a_retired_artifact_cannot_be_pinned() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ledgered_chain_through_product(root, "art_retired_pin");
+    let pin = |operation_id: &str, expected_digest: Option<&str>| {
+        pin_artifact_cas(
+            root,
+            "operator",
+            ArtifactPinInput {
+                artifact_id: "art_retired_pin".into(),
+                expected_digest: expected_digest.map(Into::into),
+                new_digest: format!("sha256:{operation_id}"),
+                case_id: "case_pin".into(),
+                run_id: "run_pin".into(),
+                operation_id: operation_id.into(),
+                pinned_at: None,
+            },
+        )
+    };
+    pin("op_active", None).unwrap();
+    retire_artifact(root, "art_retired_pin");
+    let refused = pin("op_retired", Some("sha256:op_active")).unwrap_err();
+    assert!(refused.to_string().contains("not active"), "{refused}");
+}
+
+/// Evidence IDs restart in each run: registration must not take another run's record.
+#[test]
+fn an_evidence_id_that_names_two_records_registers_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut evidence =
+        commit_artifact_evidence(root, "operator", descriptor("art_shared_id", "one"));
+    evidence.run_id = "run_other".into();
+    LedgerStream::open(root, "artifact-ip", "operator")
+        .unwrap()
+        .commit_typed(
+            "artifact_evidence",
+            vec![evidence.evidence_id.clone()],
+            &evidence,
+            vec![],
+        )
+        .unwrap();
+    let refused = append_registration(
+        root,
+        "operator",
+        &evidence.evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: "shared.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
+            case_id: "case_shared".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("more than one"), "{refused}");
+}

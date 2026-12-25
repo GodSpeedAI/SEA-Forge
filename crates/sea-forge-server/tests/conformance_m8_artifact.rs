@@ -1112,6 +1112,11 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
         assert!(sea_forge_core::approvals::pending(&root)
             .unwrap()
             .is_empty());
+        let opened = fs::read_dir(root.join("cases"))
+            .into_iter()
+            .flatten()
+            .any(|case| case.unwrap().path().join("case.json").exists());
+        assert!(!opened, "a refused transition must not open a case");
     }
     let refused_cases = fs::read_dir(root.join("cases")).map_or(0, Iterator::count);
     let _server = TestServer::start(&root, &policy_path);

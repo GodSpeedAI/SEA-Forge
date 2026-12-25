@@ -690,16 +690,27 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     };
     use std::collections::BTreeMap;
 
+    // The file's own digest. The chain's material digest is another value: it covers the
+    // material's identity and revision.
+    let content = "e".repeat(64);
+    assert_ne!(content, MATERIAL_DIGEST);
     let (root, mut config) = fixture();
     let mut rt = authenticated::RealityTrace::new();
     let mut row = observation_row("op-ip1-ok", "interaction:ip1", "verified");
     row["payload"]["extensions"]["sxr.observation_qualification"]["references"]
-        ["measured_material_sha256"] = json!(MATERIAL_DIGEST);
+        ["measured_content_sha256"] = json!(content);
     rt.place_row(row);
+    // Settling needs its own policy grant, for an operator too.
+    std::fs::write(
+        root.path().join("sea-forge-policy.yaml"),
+        format!("{POLICY}  - name: operator-settles\n    verdict: allow\n    actor_role: operator\n    operation_kind: settlement_declaration\n"),
+    )
+    .unwrap();
     config.cep_authority.realitytrace = Some(rt.config());
     let mut cell = Cell::start(config).await;
     let world = world_ref();
     let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let operator = authenticated::principal("op-alice", ActorRole::Operator);
 
     let commit_art_ev = |id: &str, ev_id: &str, content: &str| {
         let desc = ArtifactDescriptor {
@@ -742,7 +753,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     };
 
     // 1) Plain receipt settlement (no criterion/comparison acceptance) refuses registration (AN-C1 / IP-1).
-    commit_art_ev("art_plain_refused", "evi_plain_refused", MATERIAL_DIGEST);
+    commit_art_ev("art_plain_refused", "evi_plain_refused", &content);
     let apr_plain = approve_one(&mut cell, &world, "op-ip1-plain-apr").await;
     admit_with_criterion(
         &mut cell,
@@ -784,12 +795,13 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     );
     assert!(plain_res.get("artifact_registration").is_none());
 
-    // 2) Accepted criterion disposition registers the artifact with its rights profile (IP-1).
-    commit_art_ev("art_settled_ok", "evi_settled_ok", MATERIAL_DIGEST);
+    // 2) An accepted criterion decision registers the artifact with its rights profile (IP-1),
+    // when an operator settles it. The service may settle, but not choose the artifact terms.
+    commit_art_ev("art_settled_ok", "evi_settled_ok", &content);
     let apr_ok = approve_one(&mut cell, &world, "op-ip1-ok-apr").await;
     admit_with_criterion(&mut cell, &world, "op-ip1-ok", &apr_ok, "op-ip1-ok-apr").await;
     submit_evidence(&mut cell, &world, "op-ip1-ok").await;
-    let accepted_res = cell
+    let by_service = cell
         .call_for(
             &service,
             as_actor(
@@ -813,6 +825,34 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
             ),
         )
         .await;
+    assert_eq!(
+        by_service["artifact_registration_refused"]["error_class"], "artifact_operator_required",
+        "{by_service}"
+    );
+    let accepted_res = cell
+        .call_for(
+            &operator,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-ip1-ok",
+                    "request_id": "settle-op-ip1-ok",
+                    "criterion_evidence": evidence_chain_pointing_at("op-ip1-ok", "interaction:ip1"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_settled_ok",
+                        "name": "accepted.sea",
+                        "version": "1",
+                        "rights_profile_ref": "rights@1",
+                        "case_id": "case_accepted",
+                        "derived_from": [],
+                        "created_at": "now"
+                    }
+                }),
+                "op-alice",
+                "operator",
+            ),
+        )
+        .await;
     assert_eq!(accepted_res["ok"], true, "{accepted_res}");
     assert_eq!(
         accepted_res["criterion_decision"]["outcome"], "accepted",
@@ -827,7 +867,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     commit_art_ev("art_other", "evi_other", &"d".repeat(64));
     let other = cell
         .call_for(
-            &service,
+            &operator,
             as_actor(
                 json!({
                     "verb": "authority_settle",
@@ -842,8 +882,8 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
                         "case_id": "case_accepted"
                     }
                 }),
-                "cognate-service",
-                "service",
+                "op-alice",
+                "operator",
             ),
         )
         .await;

@@ -116,6 +116,21 @@ pub fn pin_artifact_cas(
             format!("artifact {} is not registered", input.artifact_id),
         ));
     }
+    let mut status = LifecycleStatus::Active;
+    for entry in entries.iter() {
+        if entry.record_kind == "artifact_lifecycle" {
+            let change: ArtifactLifecycleRecord = serde_json::from_value(entry.payload.clone())?;
+            if change.artifact_id == input.artifact_id {
+                status = change.new_status;
+            }
+        }
+    }
+    if status != LifecycleStatus::Active {
+        return Err(m8_error(
+            "artifact_pin_conflict",
+            format!("artifact {} is not active", input.artifact_id),
+        ));
+    }
     let mut current_digest: Option<String> = None;
     for entry in entries.iter() {
         if entry.record_kind != "artifact_activation_pin" {
@@ -1663,10 +1678,37 @@ pub fn register_verified(
     })
 }
 
+/// The one ledgered evidence record an ID names. Evidence IDs restart in each run, so an
+/// ID that names different records is refused: the first match could be another run's.
+fn registrable_evidence<'a>(
+    facts: &'a LedgerFacts,
+    evidence_id: &str,
+) -> Result<&'a Value, ForgeError> {
+    let mut named = facts
+        .by_kind
+        .get("artifact_evidence")
+        .into_iter()
+        .flatten()
+        .filter(|record| record.get("evidence_id").and_then(Value::as_str) == Some(evidence_id));
+    let first = named.next().ok_or_else(|| {
+        m8_error(
+            "artifact_registration_error",
+            format!("verified artifact evidence {evidence_id} is not ledgered"),
+        )
+    })?;
+    if named.any(|other| other != first) {
+        return Err(m8_error(
+            "artifact_registration_error",
+            format!("evidence ID {evidence_id} names more than one ledgered record"),
+        ));
+    }
+    Ok(first)
+}
+
 /// The content digest of one ledgered artifact evidence record.
 pub fn evidence_content_sha256(root: &Path, evidence_id: &str) -> Result<String, ForgeError> {
     let facts = verified_ledger_facts(root)?;
-    let evidence = require_record(&facts, "artifact_evidence", "evidence_id", evidence_id)?;
+    let evidence = registrable_evidence(&facts, evidence_id)?;
     evidence
         .get("metadata")
         .and_then(|metadata| metadata.get("artifact"))
@@ -1695,14 +1737,7 @@ pub fn append_registration(
     // run/case ledger. The caller may not supply or commit evidence here;
     // the pipeline is the sole producer of artifact_evidence.
     let facts = verified_ledger_facts(root)?;
-    let evidence_value = facts
-        .find("artifact_evidence", "evidence_id", evidence_id)
-        .ok_or_else(|| {
-            m8_error(
-                "artifact_registration_error",
-                format!("verified artifact evidence {evidence_id} is not ledgered"),
-            )
-        })?;
+    let evidence_value = registrable_evidence(&facts, evidence_id)?;
     let evidence: EvidenceRecord =
         serde_json::from_value(evidence_value.clone()).map_err(|error| {
             m8_error(
