@@ -703,7 +703,7 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
     // Settling needs its own policy grant, for an operator too.
     std::fs::write(
         root.path().join("sea-forge-policy.yaml"),
-        format!("{POLICY}  - name: operator-settles\n    verdict: allow\n    actor_role: operator\n    operation_kind: settlement_declaration\n"),
+        format!("{POLICY}  - name: operator-settles\n    verdict: allow\n    actor_role: operator\n    operation_kind: settlement_declaration\n  - name: operator-registers\n    verdict: allow\n    actor_role: operator\n    operation_kind: artifact_lifecycle\n"),
     )
     .unwrap();
     config.cep_authority.realitytrace = Some(rt.config());
@@ -908,6 +908,40 @@ async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
             refused["error_class"], "artifact_operator_required",
             "{refused}"
         );
+    }
+
+    // 5) An operator is still bound by the cell policy: without an `artifact_lifecycle` rule,
+    // registering and pinning are denied before anything is recorded.
+    let policy_path = root.path().join("sea-forge-policy.yaml");
+    let granted = std::fs::read_to_string(&policy_path).unwrap();
+    let ungranted = granted.replace("artifact_lifecycle", "review_artifact_rights");
+    assert_ne!(granted, ungranted);
+    for (policy, allowed) in [(&ungranted, false), (&granted, true)] {
+        std::fs::write(&policy_path, policy).unwrap();
+        let _ = std::fs::remove_file(
+            root.path()
+                .join(sea_forge_authority::active_policy::ACTIVE_POLICY),
+        );
+        let pin = json!({"verb": "artifact_pin", "request_id": format!("pin-{allowed}"), "pin": {
+            "artifact_id": "art_settled_ok", "new_digest": content, "case_id": "c",
+            "run_id": "r", "operation_id": "o"}});
+        let response = cell
+            .call_for(&operator, as_actor(pin, "op-alice", "operator"))
+            .await;
+        assert_eq!(response["ok"] == true, allowed, "{response}");
+        let pinned = sea_forge_artifact_ip::current_artifact_pin(root.path(), "art_settled_ok")
+            .unwrap()
+            .is_some();
+        assert_eq!(pinned, allowed, "{response}");
+        if !allowed {
+            let register = json!({"verb": "artifact_register", "request_id": "no-rule",
+                "registration": {"evidence_id": "evi_other", "name": "other.sea", "version": "1",
+                    "rights_profile_ref": "rights@1", "case_id": "case_accepted"}});
+            let denied = cell
+                .call_for(&operator, as_actor(register, "op-alice", "operator"))
+                .await;
+            assert_ne!(denied["ok"], true, "{denied}");
+        }
     }
 
     let (registrations, _) =

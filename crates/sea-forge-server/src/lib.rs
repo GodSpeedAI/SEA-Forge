@@ -5145,7 +5145,7 @@ pub async fn handle_request_as(
                         };
                         let root = state.root.clone();
                         match tokio::task::spawn_blocking(move || {
-                            artifact_ip::register(&root, &caller, &registration)
+                            artifact_ip::register(&config, &root, &caller, &registration)
                         })
                         .await
                         {
@@ -5307,7 +5307,7 @@ pub async fn handle_request_as(
                         };
                         let root = state.root.clone();
                         match tokio::task::spawn_blocking(move || {
-                            artifact_ip::pin_cas(&root, &caller, &pin)
+                            artifact_ip::pin_cas(&config, &root, &caller, &pin)
                         })
                         .await
                         {

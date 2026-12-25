@@ -255,12 +255,13 @@ fn require_operator(caller: &Actor) -> Result<(), ForgeError> {
 /// SFWP `artifact_register`: an operator registers an artifact from ledgered
 /// evidence with a mandatory rights profile (IP-2, IP-5, IP-6).
 pub(crate) fn register(
+    config: &ServerConfig,
     root: &Path,
     caller: &Actor,
     registration: &Value,
 ) -> Result<Value, ForgeError> {
     require_operator(caller)?;
-    register_evidence(root, caller, registration)
+    register_evidence(config, root, caller, registration)
 }
 
 /// Registration on an accepted criterion decision (IP-1). Settling is no artifact
@@ -268,6 +269,7 @@ pub(crate) fn register(
 /// evidence must be the very bytes the accepted observation measured, so one
 /// acceptance cannot register another operation's work.
 pub(crate) fn register_accepted(
+    config: &ServerConfig,
     root: &Path,
     caller: &Actor,
     registration: &Value,
@@ -283,7 +285,30 @@ pub(crate) fn register_accepted(
                 .into(),
         });
     }
-    register_evidence(root, caller, registration)
+    register_evidence(config, root, caller, registration)
+}
+
+/// Registering and pinning change governed artifact state, so the cell policy decides
+/// them like every other effect: with no `artifact_lifecycle` rule they are denied.
+fn authorize_lifecycle(
+    config: &ServerConfig,
+    root: &Path,
+    caller: &Actor,
+    operation: &str,
+    resource_id: &str,
+    request: &Value,
+) -> Result<(), ForgeError> {
+    let policy_path = resolve_cell_policy(config, root)?;
+    mediation::authorize_action(
+        root,
+        &policy_path,
+        &caller.actor_id,
+        &AuthorityAction::Reserved {
+            resource_type: "artifact_lifecycle".into(),
+            resource_id: resource_id.into(),
+            parameters: json!({"operation": operation, "request": request}),
+        },
+    )
 }
 
 fn bare_sha256(digest: &str) -> &str {
@@ -291,12 +316,21 @@ fn bare_sha256(digest: &str) -> &str {
 }
 
 fn register_evidence(
+    config: &ServerConfig,
     root: &Path,
     caller: &Actor,
     registration: &Value,
 ) -> Result<Value, ForgeError> {
     let payload: ArtifactRegisterPayload = serde_json::from_value(registration.clone())
         .map_err(|error| ForgeError::Input(format!("invalid artifact_register input: {error}")))?;
+    authorize_lifecycle(
+        config,
+        root,
+        caller,
+        "register",
+        &payload.evidence_id,
+        registration,
+    )?;
     let record = append_registration(
         root,
         &caller.actor_id,
@@ -319,10 +353,16 @@ fn register_evidence(
 }
 
 /// SFWP `artifact_pin`: per-artifact compare-and-swap activation pin (X11).
-pub(crate) fn pin_cas(root: &Path, caller: &Actor, pin: &Value) -> Result<Value, ForgeError> {
+pub(crate) fn pin_cas(
+    config: &ServerConfig,
+    root: &Path,
+    caller: &Actor,
+    pin: &Value,
+) -> Result<Value, ForgeError> {
     require_operator(caller)?;
     let input: ArtifactPinInput = serde_json::from_value(pin.clone())
         .map_err(|error| ForgeError::Input(format!("invalid artifact_pin input: {error}")))?;
+    authorize_lifecycle(config, root, caller, "pin", &input.artifact_id, pin)?;
     let record = pin_artifact_cas(root, &caller.actor_id, input)?;
     Ok(json!({
         "ok": true,
@@ -722,15 +762,14 @@ pub(crate) fn transition_artifact(
 
     // Only the transition's own approval gate can be parked and resumed. An evaluator
     // command that itself needs approval would park a case with no transition to resume.
-    if approval_authority.is_none()
-        && op_decisions
-            .iter()
-            .any(|(decision, _)| decision.verdict == Verdict::Escalate)
+    // Approving the transition would not approve the command either.
+    if op_decisions
+        .iter()
+        .any(|(decision, _)| decision.verdict == Verdict::Escalate)
     {
         return Err(ForgeError::Plan {
             class: "artifact_transition_authority_error",
-            message: "the policy escalates the transition's evaluator command; allow the command, \
-                      or use a gate profile that requires approval"
+            message: "the policy escalates the transition's evaluator command; allow or deny it"
                 .into(),
         });
     }
@@ -765,13 +804,7 @@ pub(crate) fn transition_artifact(
     let escalated_decision_id = approval_authority
         .as_ref()
         .filter(|(decision, _)| decision.verdict == Verdict::Escalate)
-        .map(|(decision, _)| decision.decision_id.clone())
-        .or_else(|| {
-            op_decisions
-                .iter()
-                .find(|(decision, _)| decision.verdict == Verdict::Escalate)
-                .map(|(decision, _)| decision.decision_id.clone())
-        });
+        .map(|(decision, _)| decision.decision_id.clone());
 
     if let Some(decision_id) = escalated_decision_id {
         let approval = ApprovalRequest {
@@ -956,6 +989,27 @@ pub(crate) fn transition_artifact(
         vec![],
     )?;
     write_json(&run_dir.join("settlement.json"), &settlement)?;
+    // The case horizon reads an item's standing from its events.
+    append_case_event(
+        root,
+        &case_id,
+        &caller.actor_id,
+        TraceKind::SettlementRecorded,
+        Some(&item.plan_item_id),
+        json!({"run_id": run_id, "status": settlement.status}),
+    )?;
+    append_case_event(
+        root,
+        &case_id,
+        &caller.actor_id,
+        if settlement.status == SettlementStatus::Accepted {
+            TraceKind::ItemCompleted
+        } else {
+            TraceKind::ItemFailed
+        },
+        Some(&item.plan_item_id),
+        json!({"run_id": run_id, "settlement": settlement.status}),
+    )?;
     case.run_ids.push(run_id.clone());
     case.state = if settlement.status == SettlementStatus::Accepted {
         CaseState::Completed

@@ -1537,6 +1537,46 @@ fn conformance_m8_promote_derive_product_capital_and_rebuild_are_governed() {
         ArtifactStage::Capital
     );
 
+    // A derivation cannot overwrite the stage of an artifact that already has one.
+    let established = transition(input(
+        "tok_established",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &product,
+        &product.artifact_id,
+        product.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let error = rebuild(
+        &[cognitive.clone(), product.clone()],
+        &[
+            product_token.clone(),
+            intellectual.clone(),
+            established.clone(),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("must not already have"),
+        "{error}"
+    );
+
+    // Naming a parent twice does not make a different set of parents.
+    let mut twice = input(
+        "tok_product_again",
+        TransitionKind::Productize,
+        TransitionMode::Derive,
+        &cognitive,
+        &product.artifact_id,
+        product.content_identity.clone(),
+        vec!["tok_int".into(), "tok_int".into()],
+    );
+    let error = transition(twice.clone()).unwrap_err();
+    assert!(error.to_string().contains("more than once"), "{error}");
+    twice.parent_transition_token_ids.pop();
+    transition(twice).unwrap();
+
     let mut intellectual_input = input(
         "tok_int",
         TransitionKind::Synthesize,

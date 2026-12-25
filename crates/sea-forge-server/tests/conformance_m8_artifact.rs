@@ -276,6 +276,10 @@ rules:
     operation_kind: execute_command
     argv0: sea-forge
     environment: transition_env@0.1.0
+  - name: lifecycle
+    verdict: allow
+    actor_role: operator
+    operation_kind: artifact_lifecycle
   - name: attest
     verdict: allow
     actor_role: operator
@@ -1118,6 +1122,60 @@ fn conformance_m8_cli_transition_uses_completed_case_and_rejects_teleport_withou
             .any(|case| case.unwrap().path().join("case.json").exists());
         assert!(!opened, "a refused transition must not open a case");
     }
+    // The same holds when the transition itself needs approval: approving it would not
+    // approve the command.
+    {
+        let root = temp.path().join("gated-state");
+        let registration = append_registration(
+            &root,
+            "operator_local",
+            &commit_evidence(&root).clone(),
+            VerifiedArtifactRegistrationInput {
+                name: "model.sea".into(),
+                version: "1".into(),
+                rights_profile_ref: Some("rights@1".into()),
+                case_id: "case_source".into(),
+                derived_from: vec![],
+                created_at: "now".into(),
+            },
+        )
+        .unwrap();
+        environment(&root, &bin, true);
+        let mut gate = profile();
+        gate.requires_approval = true;
+        let hash = store_gate_profile(&root, &gate).unwrap();
+        let gated_input = temp.path().join("gated.json");
+        fs::write(
+            &gated_input,
+            serde_json::to_vec(&proposal(&registration, hash, TransitionKind::Synthesize)).unwrap(),
+        )
+        .unwrap();
+        let gated_policy = temp.path().join("gated.yaml");
+        fs::write(
+            &gated_policy,
+            fs::read_to_string(&escalating)
+                .unwrap()
+                .replace("requires_approval: false", "requires_approval: true"),
+        )
+        .unwrap();
+        let _server = TestServer::start(&root, &gated_policy);
+        let refused = Command::new(&bin)
+            .args([
+                "artifact",
+                "--root",
+                root.to_str().unwrap(),
+                "synthesize",
+                gated_input.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success());
+        assert!(stderr.contains("escalates the transition"), "{stderr}");
+        assert!(sea_forge_core::approvals::pending(&root)
+            .unwrap()
+            .is_empty());
+    }
     let refused_cases = fs::read_dir(root.join("cases")).map_or(0, Iterator::count);
     let _server = TestServer::start(&root, &policy_path);
     let unauthorized = Command::new(&bin)
@@ -1299,6 +1357,23 @@ fn conformance_m8_cli_profile_evaluator_controls_token_commit() {
             .unwrap()
             .unwrap()
             .path();
+        let events = fs::read_to_string(case_dir.join("case-events.jsonl")).unwrap();
+        let item_events: Vec<(String, serde_json::Value)> = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["plan_item_id"].is_string())
+            .map(|event| {
+                (
+                    event["kind"].as_str().unwrap().to_owned(),
+                    event["payload"].clone(),
+                )
+            })
+            .collect();
+        // The check ran to completion either way, so its settlement is accepted and carries
+        // the score. The profile threshold is what withholds the token, asserted above.
+        assert_eq!(item_events[0].0, "settlement_recorded");
+        assert_eq!(item_events[0].1["status"], "accepted");
+        assert_eq!(item_events[1].0, "item_completed");
         let plan: serde_json::Value =
             serde_json::from_slice(&fs::read(case_dir.join("plan.json")).unwrap()).unwrap();
         assert_eq!(plan["items"][0]["operations"], serde_json::json!([]));

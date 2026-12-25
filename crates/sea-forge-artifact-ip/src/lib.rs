@@ -1882,6 +1882,15 @@ fn token_hash(token: &TransitionToken) -> Result<String, ForgeError> {
     hash_canonical(&payload)
 }
 
+/// A derivation creates its result. Deriving into an artifact that already has a stage
+/// would overwrite that stage without citing the transition that set it.
+fn derived_result_not_new() -> ForgeError {
+    m8_error(
+        "artifact_lineage_error",
+        "a derived artifact must not already have a transition",
+    )
+}
+
 fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> {
     if !is_valid_transition_edge(&input.transition_kind, &input.from_stage, &input.to_stage) {
         return Err(m8_error(
@@ -1903,6 +1912,13 @@ fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> 
         return Err(m8_error(
             "artifact_transition_error",
             "governed transition references are required",
+        ));
+    }
+    let parents: BTreeSet<&String> = input.parent_transition_token_ids.iter().collect();
+    if parents.len() != input.parent_transition_token_ids.len() {
+        return Err(m8_error(
+            "artifact_transition_error",
+            "a parent transition is named more than once",
         ));
     }
     match &input.mode {
@@ -2068,6 +2084,16 @@ where
         }
     }
     let (states, stage_heads) = rebuild_with_heads(registrations, tokens)?;
+    // A replay of a committed derivation finds its own result; any other must be new.
+    let replay = tokens
+        .iter()
+        .any(|existing| existing.transition_token_id == input.transition_token_id);
+    if input.mode == TransitionMode::Derive
+        && !replay
+        && stage_heads.contains_key(&input.result_artifact_id)
+    {
+        return Err(derived_result_not_new());
+    }
     for (index, source_id) in input.source_artifact_ids.iter().enumerate() {
         let registration = registrations
             .iter()
@@ -3156,6 +3182,7 @@ fn validate_candidate_transition_against_ledger(
     if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
         let mut candidate_parents = token.parent_transition_token_ids.clone();
         candidate_parents.sort();
+        candidate_parents.dedup();
         for existing in ledger_transitions {
             let existing_id = existing.get("transition_token_id").and_then(Value::as_str);
             if existing_id == Some(token.transition_token_id.as_str()) {
@@ -3199,6 +3226,7 @@ fn validate_candidate_transition_against_ledger(
                     })
                     .unwrap_or_default();
                 existing_parents.sort();
+                existing_parents.dedup();
                 if existing_parents == candidate_parents {
                     return Err(m8_error(
                         "artifact_lineage_error",
@@ -4296,11 +4324,17 @@ fn rebuild_with_heads(
             }
             let mut sorted_parents = token.parent_transition_token_ids.clone();
             sorted_parents.sort();
+            sorted_parents.dedup();
             if !seen_results.insert((token.result_artifact_id.clone(), sorted_parents)) {
                 return Err(m8_error(
                     "artifact_lineage_error",
                     "conflicting transition fork",
                 ));
+            }
+            if token.mode == TransitionMode::Derive
+                && stage_heads.contains_key(&token.result_artifact_id)
+            {
+                return Err(derived_result_not_new());
             }
             for (index, source) in token.source_artifact_ids.iter().enumerate() {
                 let state = states.get(source).ok_or_else(|| {

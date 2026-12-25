@@ -1,25 +1,20 @@
 # Current status
 
-**Status revision:** 608
+**Status revision:** 609
 
-**Stage:** PR #292: third review findings fixed; only an operator changes artifact state
+**Stage:** Artifact-IP (#176, #287, #288, #289)
 
-**Summary:** Registration on an accepted criterion decision needs a verified operator, as every other artifact change does; a settling service cannot choose an artifact's name, rights or lineage. The registered bytes must match measured_content_sha256 as RealityTrace recorded it, which is separate from the chain's identity-and-revision digest. An escalated evaluator command is refused before a case is opened. An evidence ID that names two records registers nothing. A retired artifact cannot be pinned.
+**Summary:** PR #292: six CodeRabbit findings fixed. Registering and pinning an artifact now need an artifact_lifecycle policy rule; a derivation cannot overwrite an artifact that already has a stage; a parent named twice is refused; an evaluator command the policy escalates is refused before a case is parked; transition cases record item and settlement events; crate-test builds the CLI for server tests.
 
 **Verified:**
 
-- clippy -D warnings on sea-forge-artifact-ip and sea-forge-server tests: clean (WSL2)
-- conformance_m8 59 passed, conformance_m8_artifact 9 passed, convergence_t10_criterion_settlement 12 passed (WSL2)
-- Third review (claude-sonnet-5-6, fresh read-only session; Codex out of quota) on a4a22ce0: earlier findings fixed, no high, four medium; HOLD
+- cargo test: artifact-ip conformance_m8 59, server conformance_m8_artifact 9, cli conformance_m8_artifact 2, convergence_t10 12, all passed
+- cargo clippy --all-targets -D warnings on the three crates: clean
+- CI on the previous head 7c0a7e8f: passed, macOS and Windows included
 
 **Limits:**
 
-- The fixes for the third review have not been reviewed again
-- Registration on acceptance does nothing until a producer records measured_content_sha256 (#293)
-- Pins evaluate no policy rule: a verified operator may pin any digest for an active artifact
-- Prime ACP (#121) is unqualified on main
-- OQ1 cross-OS tailscale serve WebAuthn rpId and __Host- cookie checks remain NOT_RUN (require real tailnet and multi-OS browsers)
-- A cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
-- No separate sxr binary is published by RealityTrace (realitytrace CLI is installed; gap line notes the naming difference)
+- These six fixes had no further independent model review; the three-review limit was already reached.
+- A cell policy without an artifact_lifecycle rule now denies register and pin.
 
-**Next:** CI on PR #292, then merge and close #176, #287, #288, #289 and #158.
+**Next:** Add #121 and the dependency updates to the same PR, then merge on green CI.

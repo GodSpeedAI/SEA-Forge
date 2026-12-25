@@ -980,6 +980,7 @@ pub fn settle(
                         return response;
                     };
                     match crate::artifact_ip::register_accepted(
+                        config,
                         root,
                         caller,
                         registration,
