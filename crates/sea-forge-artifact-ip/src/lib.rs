@@ -7,15 +7,17 @@ use sea_forge_capability::promotion::{declaration_qualifies, default_v02_policy}
 use sea_forge_core::{errors::ForgeError, types::*};
 use sea_forge_ledger::{
     types::{hash_canonical, payload_hash},
-    CommittedRecordRef, LedgerManager, LedgerStream,
+    CommittedRecordRef, Entries, LedgerManager, LedgerStream,
 };
 use sea_forge_settlement::{append_declaration_ledgered_once, SettlementAuthority};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::Path,
+    sync::Arc,
 };
 
 /// Per-artifact compare-and-swap activation pin input (X11).
@@ -1626,6 +1628,7 @@ fn m8_error(class: &'static str, message: impl Into<String>) -> ForgeError {
 /// Register only the descriptor captured inside verified artifact evidence.
 /// The caller supplies the verified ledger/evidence record, never a path or
 /// narrative reference, so stdout and stderr cannot enter the catalog.
+/// Work that belongs to no case is filed under the run or submission that made it.
 pub fn register_verified(
     evidence: &EvidenceRecord,
     name: String,
@@ -1635,6 +1638,48 @@ pub fn register_verified(
     derived_from: Vec<String>,
     created_at: String,
 ) -> Result<ArtifactRegistrationRecord, ForgeError> {
+    let descriptor = artifact_descriptor(evidence)?;
+    register(ArtifactRegistrationInput {
+        descriptor,
+        name,
+        version,
+        rights_profile_ref,
+        source_evidence_refs: vec![evidence.evidence_id.clone()],
+        source_run_ids: vec![evidence.run_id.clone()],
+        case_id: if case_id.trim().is_empty() {
+            evidence.run_id.clone()
+        } else {
+            case_id
+        },
+        derived_from,
+        created_at,
+    })
+}
+
+/// Record one captured work product where registration can find it.
+///
+/// Evidence IDs restart in each run, and a ledgered ID may name only one record, so the
+/// ledgered copy carries its run: `evi_0004@run_…`. Everything else is the run's own record.
+/// Recording it claims nothing about value: it says these bytes exist and who produced them.
+pub fn append_artifact_evidence(
+    stream: &LedgerStream,
+    evidence: &EvidenceRecord,
+) -> Result<EvidenceRecord, ForgeError> {
+    let mut ledgered = evidence.clone();
+    ledgered.evidence_id = format!("{}@{}", evidence.evidence_id, evidence.run_id);
+    artifact_descriptor(&ledgered)?;
+    stream.commit_typed(
+        "artifact_evidence",
+        vec![ledgered.evidence_id.clone()],
+        &ledgered,
+        vec![],
+    )?;
+    Ok(ledgered)
+}
+
+/// The descriptor of evidence that may be registered. Refuses anything that is only a
+/// narrative reference, or whose descriptor names another run or other bytes.
+fn artifact_descriptor(evidence: &EvidenceRecord) -> Result<ArtifactDescriptor, ForgeError> {
     if evidence.kind != EvidenceKind::Artifact
         || !evidence.uri.starts_with("artifacts/")
         || evidence.sha256.is_none()
@@ -1665,17 +1710,58 @@ pub fn register_verified(
             "evidence and descriptor do not agree",
         ));
     }
-    register(ArtifactRegistrationInput {
-        descriptor,
-        name,
-        version,
-        rights_profile_ref,
-        source_evidence_refs: vec![evidence.evidence_id.clone()],
-        source_run_ids: vec![evidence.run_id.clone()],
-        case_id,
-        derived_from,
-        created_at,
-    })
+    Ok(descriptor)
+}
+
+/// One work product that could be registered, and what is already known about it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ArtifactCandidate {
+    pub evidence_id: String,
+    pub run_id: String,
+    pub name: String,
+    pub content_sha256: String,
+    pub descriptor: ArtifactDescriptor,
+    /// Set when this evidence is already registered.
+    pub artifact_id: Option<String>,
+}
+
+/// Everything an operator can choose from when registering: ledgered work products, newest
+/// last, and the rights profiles this cell already uses. Read only.
+pub fn registrable_artifacts(
+    root: &Path,
+) -> Result<(Vec<ArtifactCandidate>, Vec<String>), ForgeError> {
+    let facts = verified_ledger_facts(root)?;
+    let records = |kind: &str| facts.all(kind);
+    let mut registered = BTreeMap::new();
+    let mut rights = BTreeSet::new();
+    for value in records("artifact_registration") {
+        let record: ArtifactRegistrationRecord = serde_json::from_value(value.clone())?;
+        rights.extend(record.rights_profile_ref.clone());
+        for evidence_ref in &record.source_evidence_refs {
+            registered.insert(evidence_ref.clone(), record.artifact_id.clone());
+            // A run names its evidence by an ID that repeats in every run; the ledger adds the run to it.
+            for run_id in &record.source_run_ids {
+                registered.insert(
+                    format!("{evidence_ref}@{run_id}"),
+                    record.artifact_id.clone(),
+                );
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for value in records("artifact_evidence") {
+        let evidence: EvidenceRecord = serde_json::from_value(value.clone())?;
+        let descriptor = artifact_descriptor(&evidence)?;
+        candidates.push(ArtifactCandidate {
+            name: evidence.uri.trim_start_matches("artifacts/").into(),
+            artifact_id: registered.get(&evidence.evidence_id).cloned(),
+            content_sha256: descriptor.content_sha256.clone(),
+            run_id: evidence.run_id,
+            evidence_id: evidence.evidence_id,
+            descriptor,
+        });
+    }
+    Ok((candidates, rights.into_iter().collect()))
 }
 
 /// The one ledgered evidence record an ID names. Evidence IDs restart in each run, so an
@@ -1685,10 +1771,7 @@ fn registrable_evidence<'a>(
     evidence_id: &str,
 ) -> Result<&'a Value, ForgeError> {
     let mut named = facts
-        .by_kind
-        .get("artifact_evidence")
-        .into_iter()
-        .flatten()
+        .all("artifact_evidence")
         .filter(|record| record.get("evidence_id").and_then(Value::as_str) == Some(evidence_id));
     let first = named.next().ok_or_else(|| {
         m8_error(
@@ -2447,8 +2530,7 @@ fn append_transition_inner(
     validate_before_transform(&input, registrations, tokens, profile, || Ok(()))?;
     let token = transition(input)?;
     validate_ledger_references(
-        &authorization.root,
-        &authorization.actor,
+        &verified_ledger_facts(&authorization.root)?,
         registrations,
         tokens,
         &token,
@@ -2672,11 +2754,8 @@ pub fn append_domain_model_ref(
     let facts = verified_ledger_facts(root)?;
     for source in &model_ref.source_refs {
         let committed = facts
-            .by_kind
-            .get("artifact_evidence")
-            .into_iter()
-            .flatten()
-            .chain(facts.by_kind.get("run_evidence").into_iter().flatten())
+            .all("artifact_evidence")
+            .chain(facts.all("run_evidence"))
             .any(|record| {
                 record.get("sha256").and_then(Value::as_str) == Some(source.sha256.as_str())
             });
@@ -2699,32 +2778,67 @@ pub fn append_domain_model_ref(
     Ok(())
 }
 
+/// Where a record is: its stream, and its place in that stream.
+type Place = (usize, usize);
+
+/// One verified reading of the ledger. It points into the entries the ledger keeps, and copies none of them.
 #[derive(Default)]
 struct LedgerFacts {
-    by_kind: BTreeMap<String, Vec<Value>>,
-    by_kind_and_stream: BTreeMap<String, Vec<(String, Value)>>,
-    attestations: BTreeMap<String, Value>,
+    streams: Vec<(String, Arc<Entries>)>,
+    by_kind: BTreeMap<String, Vec<Place>>,
+    attestations: BTreeMap<String, Place>,
+    /// Decisions by ID and hash, worked out once however many records name one.
+    decisions: OnceCell<HashMap<(String, String), Place>>,
 }
 
 impl LedgerFacts {
-    fn find(&self, kind: &str, id_field: &str, id: &str) -> Option<&Value> {
+    fn at(&self, (stream, entry): Place) -> &Value {
+        &self.streams[stream].1[entry].payload
+    }
+
+    /// Every record of a kind, in the order of the ledger.
+    fn all<'f>(&'f self, kind: &str) -> impl Iterator<Item = &'f Value> + 'f {
+        self.all_in_streams(kind).map(|(_, record)| record)
+    }
+
+    /// Every record of a kind, each with the stream it is in.
+    fn all_in_streams<'f>(&'f self, kind: &str) -> impl Iterator<Item = (&'f str, &'f Value)> + 'f {
         self.by_kind
-            .get(kind)?
-            .iter()
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .map(|place| (self.streams[place.0].0.as_str(), self.at(*place)))
+    }
+
+    fn attestation(&self, token: &str) -> Option<&Value> {
+        self.attestations.get(token).map(|place| self.at(*place))
+    }
+
+    fn find(&self, kind: &str, id_field: &str, id: &str) -> Option<&Value> {
+        self.all(kind)
             .find(|record| record.get(id_field).and_then(Value::as_str) == Some(id))
     }
 
     /// The authority decision a record names. Decision IDs (`auth_01`, ...) repeat
     /// across runs, so the hash the record carries says which one it is.
     fn decision(&self, id: &str, hash: &str) -> Result<Option<&Value>, ForgeError> {
-        for record in self.by_kind.get("authority_decision").into_iter().flatten() {
-            if record.get("decision_id").and_then(Value::as_str) == Some(id)
-                && payload_hash(record)? == hash
-            {
-                return Ok(Some(record));
+        if self.decisions.get().is_none() {
+            let mut known = HashMap::new();
+            for place in self.by_kind.get("authority_decision").into_iter().flatten() {
+                let record = self.at(*place);
+                if let Some(id) = record.get("decision_id").and_then(Value::as_str) {
+                    known
+                        .entry((id.to_owned(), payload_hash(record)?))
+                        .or_insert(*place);
+                }
             }
+            let _ = self.decisions.set(known);
         }
-        Ok(None)
+        Ok(self
+            .decisions
+            .get()
+            .and_then(|known| known.get(&(id.to_owned(), hash.to_owned())))
+            .map(|place| self.at(*place)))
     }
 
     fn find_in_stream(
@@ -2734,40 +2848,37 @@ impl LedgerFacts {
         id_field: &str,
         id: &str,
     ) -> Option<&Value> {
-        self.by_kind_and_stream
-            .get(kind)?
-            .iter()
-            .find_map(|(stream, record)| {
-                (stream == stream_id && record.get(id_field).and_then(Value::as_str) == Some(id))
-                    .then_some(record)
-            })
+        self.all_in_streams(kind).find_map(|(stream, record)| {
+            (stream == stream_id && record.get(id_field).and_then(Value::as_str) == Some(id))
+                .then_some(record)
+        })
     }
 }
 
 fn verified_ledger_facts(root: &Path) -> Result<LedgerFacts, ForgeError> {
     let manager = LedgerManager::new(root)?;
     let mut facts = LedgerFacts::default();
-    for stream_id in manager.list_stream_ids()? {
+    // A request's admission stream holds its one claim and never an artifact fact. There is one for every request
+    // ever made, so walking them would make each reading slower than the last.
+    for stream_id in manager.list_decision_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "artifact-ip-rebuild")?;
         stream.verify()?;
-        for entry in stream.read_entries()?.iter() {
+        let entries = stream.read_entries()?;
+        let at = facts.streams.len();
+        for (n, entry) in entries.iter().enumerate() {
             if entry.record_kind == "artifact_identity_attestation" {
                 facts.attestations.insert(
                     format!("ifl:token:{}:{}", entry.ledger_id, entry.append_ordinal),
-                    entry.payload.clone(),
+                    (at, n),
                 );
             }
             facts
                 .by_kind
                 .entry(entry.record_kind.clone())
                 .or_default()
-                .push(entry.payload.clone());
-            facts
-                .by_kind_and_stream
-                .entry(entry.record_kind.clone())
-                .or_default()
-                .push((stream_id.clone(), entry.payload.clone()));
+                .push((at, n));
         }
+        facts.streams.push((stream_id, entries));
     }
     Ok(facts)
 }
@@ -2820,12 +2931,9 @@ fn validate_value_evidence_source(
         }
     }
     let settlement = facts
-        .by_kind_and_stream
-        .get("settlement_event")
-        .into_iter()
-        .flatten()
+        .all_in_streams("settlement_event")
         .find_map(|(stream, settlement)| {
-            (stream == &stream_id
+            (stream == stream_id
                 && settlement.get("settlement_id").and_then(Value::as_str)
                     == Some(record.settlement_ref.as_str())
                 && settlement.get("run_id").and_then(Value::as_str)
@@ -3179,7 +3287,8 @@ fn validate_candidate_transition_against_ledger(
     replay_allowed: bool,
 ) -> Result<(), ForgeError> {
     let facts = verified_ledger_facts(root)?;
-    if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
+    {
+        let ledger_transitions = facts.all("artifact_transition");
         let mut candidate_parents = token.parent_transition_token_ids.clone();
         candidate_parents.sort();
         candidate_parents.dedup();
@@ -3240,17 +3349,15 @@ fn validate_candidate_transition_against_ledger(
 }
 
 fn validate_ledger_references(
-    root: &Path,
-    _actor: &str,
+    facts: &LedgerFacts,
     registrations: &[ArtifactRegistrationRecord],
     existing_tokens: &[TransitionToken],
     token: &TransitionToken,
     profile: &ArtifactGateProfile,
 ) -> Result<(), ForgeError> {
-    let facts = verified_ledger_facts(root)?;
     for registration in registrations {
         let ledgered = require_record(
-            &facts,
+            facts,
             "artifact_registration",
             "artifact_id",
             &registration.artifact_id,
@@ -3264,8 +3371,7 @@ fn validate_ledger_references(
             ));
         }
         for evidence_ref in &registration.source_evidence_refs {
-            let evidence =
-                require_record(&facts, "artifact_evidence", "evidence_id", evidence_ref)?;
+            let evidence = require_record(facts, "artifact_evidence", "evidence_id", evidence_ref)?;
             let descriptor = evidence
                 .get("metadata")
                 .and_then(|metadata| metadata.get("artifact"))
@@ -3287,11 +3393,10 @@ fn validate_ledger_references(
         }
     }
     for source in &token.source_artifact_ids {
-        require_record(&facts, "artifact_registration", "artifact_id", source)?;
+        require_record(facts, "artifact_registration", "artifact_id", source)?;
     }
     for parent in &token.parent_transition_token_ids {
-        let ledgered =
-            require_record(&facts, "artifact_transition", "transition_token_id", parent)?;
+        let ledgered = require_record(facts, "artifact_transition", "transition_token_id", parent)?;
         let known = existing_tokens
             .iter()
             .find(|candidate| candidate.transition_token_id == *parent)
@@ -3311,7 +3416,7 @@ fn validate_ledger_references(
         }
     }
     let gate = require_record(
-        &facts,
+        facts,
         "artifact_gate_profile",
         "profile_ref",
         &token.gate_profile_ref,
@@ -3350,15 +3455,10 @@ fn validate_ledger_references(
     let mut escalated_decision_ref = None;
     for decision_ref in &token.authority_decision_refs {
         let decision_value = facts
-            .by_kind
-            .get("authority_decision")
-            .and_then(|records| {
-                records.iter().find(|decision| {
-                    decision.get("decision_id").and_then(Value::as_str)
-                        == Some(decision_ref.as_str())
-                        && decision.get("run_id").and_then(Value::as_str)
-                            == Some(token.run_id.as_str())
-                })
+            .all("authority_decision")
+            .find(|decision| {
+                decision.get("decision_id").and_then(Value::as_str) == Some(decision_ref.as_str())
+                    && decision.get("run_id").and_then(Value::as_str) == Some(token.run_id.as_str())
             })
             .ok_or_else(|| {
                 m8_error(
@@ -3410,7 +3510,7 @@ fn validate_ledger_references(
         }
     }
     let criteria = require_record(
-        &facts,
+        facts,
         "settlement_criteria",
         "criteria_id",
         &token.criteria_ref,
@@ -3437,7 +3537,7 @@ fn validate_ledger_references(
             )
         })?;
         let approval: ApprovalRequest = serde_json::from_value(
-            require_record(&facts, "approval_resolution", "approval_id", approval_ref)?.clone(),
+            require_record(facts, "approval_resolution", "approval_id", approval_ref)?.clone(),
         )
         .map_err(|error| {
             m8_error(
@@ -3467,10 +3567,7 @@ fn validate_ledger_references(
         }
     }
     let settlement = facts
-        .by_kind
-        .get("settlement_event")
-        .into_iter()
-        .flatten()
+        .all("settlement_event")
         .find(|settlement| {
             settlement.get("settlement_id").and_then(Value::as_str)
                 == Some(token.settlement_ref.as_str())
@@ -3529,7 +3626,7 @@ fn validate_ledger_references(
         }
     }
     for evidence_ref in &token.evidence_refs {
-        require_record(&facts, "artifact_evidence", "evidence_id", evidence_ref)?;
+        require_record(facts, "artifact_evidence", "evidence_id", evidence_ref)?;
     }
     let result_registration = registrations
         .iter()
@@ -3549,8 +3646,8 @@ fn validate_ledger_references(
             "gate profile does not cover result artifact type",
         ));
     }
-    validate_required_metadata(&facts, result_registration, profile)?;
-    validate_semantic_anchors(&facts, token, profile)?;
+    validate_required_metadata(facts, result_registration, profile)?;
+    validate_semantic_anchors(facts, token, profile)?;
     if profile.required_settlement_strength.as_deref() == Some("strong")
         && token.strong_declaration_refs.is_empty()
     {
@@ -3586,13 +3683,13 @@ fn validate_ledger_references(
                 "attested token has no attestation reference",
             )
         })?;
-        let attestation = facts.attestations.get(attestation_ref).ok_or_else(|| {
+        let attestation = facts.attestation(attestation_ref).ok_or_else(|| {
             m8_error(
                 "artifact_attestation_error",
                 "attestation ledger entry is missing",
             )
         })?;
-        validate_attestation_authority(&facts, attestation)?;
+        validate_attestation_authority(facts, attestation)?;
         if attestation.get("artifact_id").and_then(Value::as_str)
             != Some(result_registration.artifact_id.as_str())
             || attestation.get("content_identity").and_then(Value::as_str)
@@ -3608,7 +3705,7 @@ fn validate_ledger_references(
     }
     for declaration_ref in &token.strong_declaration_refs {
         let declaration_value = require_record(
-            &facts,
+            facts,
             "settlement_declaration",
             "declaration_id",
             declaration_ref,
@@ -3682,7 +3779,7 @@ fn validate_ledger_references(
             )
         })?;
         let approval: ApprovalRequest = serde_json::from_value(
-            require_record(&facts, "approval_resolution", "approval_id", approval_ref)?.clone(),
+            require_record(facts, "approval_resolution", "approval_id", approval_ref)?.clone(),
         )
         .map_err(|error| {
             m8_error(
@@ -3721,7 +3818,7 @@ fn validate_ledger_references(
             )
         })?;
         let rights = require_record(
-            &facts,
+            facts,
             "artifact_rights_profile",
             "rights_profile_id",
             rights_ref,
@@ -3765,14 +3862,7 @@ fn validate_ledger_references(
             })?;
         let rights_decision: AuthorityDecision = serde_json::from_value(
             facts
-                .by_kind
-                .get("authority_decision")
-                .into_iter()
-                .flatten()
-                .find(|decision| {
-                    decision.get("decision_id").and_then(Value::as_str) == Some(rights_decision_ref)
-                        && payload_hash(decision).ok().as_deref() == Some(rights_decision_hash)
-                })
+                .decision(rights_decision_ref, rights_decision_hash)?
                 .ok_or_else(|| {
                     m8_error(
                         "artifact_reference_error",
@@ -3808,7 +3898,7 @@ fn validate_ledger_references(
         }
         for value_ref in &token.value_evidence_refs {
             let value = require_record(
-                &facts,
+                facts,
                 "artifact_value_evidence",
                 "value_evidence_id",
                 value_ref,
@@ -3822,7 +3912,7 @@ fn validate_ledger_references(
                 .filter_map(Value::as_str)
             {
                 let evidence = require_record(
-                    &facts,
+                    facts,
                     "artifact_value_source_evidence",
                     "evidence_id",
                     evidence_ref,
@@ -3835,7 +3925,7 @@ fn validate_ledger_references(
                             format!("value evidence source is invalid: {error}"),
                         )
                     })?;
-                validate_value_evidence_source(&facts, &source, &token.case_id)?;
+                validate_value_evidence_source(facts, &source, &token.case_id)?;
                 if evidence.get("kind").and_then(Value::as_str)
                     != value.get("kind").and_then(Value::as_str)
                     || evidence.get("case_id").and_then(Value::as_str)
@@ -3909,6 +3999,49 @@ fn gate_profile_path(root: &Path, profile_ref: &str) -> Result<std::path::PathBu
     Ok(root
         .join("artifacts/gate-profiles")
         .join(format!("{profile_ref}.json")))
+}
+
+/// More than any gate needs; a larger file is not one.
+const MAX_GATE_PROFILE_BYTES: u64 = 256 * 1024;
+
+/// Every gate profile this cell holds, with the hash a transition must name. Read only.
+pub fn stored_gate_profiles(root: &Path) -> Result<Vec<(ArtifactGateProfile, String)>, ForgeError> {
+    let folder = root.join("artifacts/gate-profiles");
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ForgeError::io("read gate profiles", error)),
+    };
+    let mut profiles = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| ForgeError::io("read gate profiles", error))?
+            .path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let found = fs::symlink_metadata(&path)
+            .map_err(|error| ForgeError::io("inspect gate profile", error))?;
+        if !found.is_file() || found.len() > MAX_GATE_PROFILE_BYTES {
+            return Err(m8_error(
+                "artifact_gate_error",
+                format!("{} is not a gate profile", path.display()),
+            ));
+        }
+        let bytes = fs::read(&path).map_err(|error| ForgeError::io("read gate profile", error))?;
+        let profile: ArtifactGateProfile = serde_json::from_slice(&bytes)?;
+        // A gate is looked up by its name, so a file that calls itself something else is never offered.
+        if gate_profile_path(root, &profile.profile_ref)? != path {
+            return Err(m8_error(
+                "artifact_gate_error",
+                format!("{} names another gate", path.display()),
+            ));
+        }
+        let hash = hash_canonical(&profile)?;
+        profiles.push((profile, hash));
+    }
+    profiles.sort_by(|(a, _), (b, _)| a.profile_ref.cmp(&b.profile_ref));
+    Ok(profiles)
 }
 
 /// Verify the immutable gate snapshot and ledger it once, before authorizing a
@@ -4474,13 +4607,13 @@ pub fn verified_artifacts(root: &Path, actor: &str) -> Result<VerifiedArtifacts,
             &token.gate_profile_ref,
         )?;
         let profile: ArtifactGateProfile = serde_json::from_value(profile_value.clone())?;
-        validate_ledger_references(root, actor, &registrations, &tokens, token, &profile)?;
+        validate_ledger_references(&facts, &registrations, &tokens, token, &profile)?;
     }
     for record in &lifecycle {
         validate_lifecycle_authority(&facts, record)?;
     }
     let mut states = rebuild_with_lifecycle(&registrations, &tokens, &lifecycle)?;
-    for attestation in facts.attestations.values() {
+    for attestation in facts.attestations.values().map(|place| facts.at(*place)) {
         validate_attestation_authority(&facts, attestation)?;
         let artifact_id = attestation.get("artifact_id").and_then(Value::as_str);
         let matches = artifact_id
@@ -4552,6 +4685,56 @@ pub fn rebuild_materialized_views(
             .map_err(|error| ForgeError::io("write capital projection", error))?;
     }
     Ok(states)
+}
+
+/// Where a run keeps the registered bytes a gate will judge once its approval is given.
+pub const HELD_SOURCES: &str = "sources";
+
+/// Put the exact registered bytes a gate judges in `folder`, as `1`, `2` and so on, in the order the
+/// transition names them. Without them an evaluator could only ever judge its own command.
+///
+/// `read` says where the bytes come from; this checks each against the digest the ledger registered, so no
+/// source is trusted. Whatever was at `folder` is removed first, so nothing else can be judged in their stead.
+pub fn place_sources(
+    folder: &Path,
+    registrations: &[ArtifactRegistrationRecord],
+    sources: &[String],
+    mut read: impl FnMut(usize, &ArtifactRegistrationRecord) -> Result<Vec<u8>, ForgeError>,
+) -> Result<(), ForgeError> {
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ForgeError::io("inspect artifact folder", error)),
+        Ok(found) if found.is_dir() => fs::remove_dir_all(folder)
+            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
+        Ok(_) => fs::remove_file(folder)
+            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
+    }
+    for (index, source) in sources.iter().enumerate() {
+        let registration = registrations
+            .iter()
+            .find(|r| r.artifact_id == *source)
+            .ok_or_else(|| ForgeError::Plan {
+                class: "artifact_reference_error",
+                message: format!("artifact {source} is not registered"),
+            })?;
+        let bytes = read(index, registration)?;
+        let digest = &registration.content_sha256;
+        if sea_forge_evidence::sha256_bytes(&bytes) != digest.trim_start_matches("sha256:") {
+            return Err(ForgeError::Internal(format!(
+                "artifact_integrity_error: the content held for {source} is not what was registered"
+            )));
+        }
+        fs::create_dir_all(folder)
+            .map_err(|error| ForgeError::io("create artifact folder", error))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.join((index + 1).to_string()))
+            .map_err(|error| ForgeError::io("place artifact", error))?;
+        std::io::Write::write_all(&mut file, &bytes)
+            .map_err(|error| ForgeError::io("place artifact", error))?;
+    }
+    Ok(())
 }
 
 pub fn load_ledger_records(

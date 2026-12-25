@@ -1082,6 +1082,7 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::ItemExecute { .. }
         | Request::AssignmentDelegateAdmit { .. }
         | Request::HumanTaskComplete { .. }
+        | Request::ArtifactSubmit { .. }
         | Request::ArtifactRegister { .. }
         | Request::ArtifactTransition { .. }
         | Request::ArtifactAttest { .. }
@@ -1119,6 +1120,7 @@ pub fn is_protected(request: &Request) -> bool {
         // Content-addressed read over already-committed evidence records, plus
         // read-only artifact-IP ledger verification.
         | Request::ArtifactGet { .. }
+        | Request::ArtifactCandidates
         | Request::ArtifactVerify { .. }
         | Request::ArtifactPinGet { .. } => false,
     }

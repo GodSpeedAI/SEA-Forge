@@ -914,6 +914,17 @@ fn resume_artifact_transition(
     let environment = crate::pipeline::load_item_environment(&root, item)?
         .ok_or_else(|| ForgeError::Input("transition evaluator environment is missing".into()))?;
     sea_forge_sandbox::environment::materialize_base(&environment, &workspace)?;
+    let (registrations, _) = sea_forge_artifact_ip::load_ledger_records(&root, &options.entity)?;
+    let held = run_dir.join(sea_forge_artifact_ip::HELD_SOURCES);
+    sea_forge_artifact_ip::place_sources(
+        &workspace.join("artifact"),
+        &registrations,
+        &pending.proposal.source_artifact_ids,
+        |index, _| {
+            fs::read(held.join((index + 1).to_string()))
+                .map_err(|error| ForgeError::io("read the content set aside for this gate", error))
+        },
+    )?;
     let (verifier_ref, evaluator) =
         crate::pipeline::resolve_item_evaluator(item, Some(&environment))?
             .ok_or_else(|| ForgeError::Input("transition evaluator is missing".into()))?;

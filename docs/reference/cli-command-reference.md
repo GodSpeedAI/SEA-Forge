@@ -307,8 +307,8 @@ All artifact commands accept `--root` and `--actor`. There is no `--policy` opti
 |---|---|
 | `synthesize`, `productize`, `capitalize`, `demote` | Operator, and a `transition_artifact_stage` rule |
 | `attest` | Operator, and an `attest_artifact_identity` rule |
-| `register`, and the server's `artifact_pin` request | Operator, and an `artifact_lifecycle` rule |
-| `verify`, and the server's `artifact_pin_get` request | Read only; no policy decision |
+| `register`, and the server's `artifact_submit` and `artifact_pin` requests | Operator, and an `artifact_lifecycle` rule |
+| `verify`, and the server's `artifact_candidates` and `artifact_pin_get` requests | Read only; no policy decision |
 
 With no matching rule, the policy denies the change.
 
@@ -351,7 +351,7 @@ These commands exist for self-checks and tests. They are hidden from `--help` an
 
 | Command | Purpose |
 |---|---|
-| `validate <FILE>` | Config-free `.sea` model shape check; prints valid/invalid and returns `0`/`1` |
+| `validate <FILE>` | Config-free `.sea` model check: DomainForge must accept the text (a JSON object is checked against the stub shape instead); prints valid/invalid and returns `0`/`1` |
 | `stage-check <FILE> <SHA256>` | Config-free stage acceptance gate; compares SHA-256 and returns `0`/`1` |
 | `internal-test-sleep <SECONDS>` | Deterministic test delay |
 | `internal-test-swe-seed` | Test settlement-attestation seam, reading a bounded JSON request from stdin |

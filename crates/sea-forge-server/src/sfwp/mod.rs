@@ -296,6 +296,14 @@ pub const IMPLEMENTED_METHODS: &[MethodDescriptor] = &[
     },
     // --- Artifact-IP governed verbs (IP-2) ---
     MethodDescriptor {
+        method: "artifact.candidates",
+        class: InteractionClass::Inspect,
+    },
+    MethodDescriptor {
+        method: "artifact.submit",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
         method: "artifact.register",
         class: InteractionClass::Command,
     },

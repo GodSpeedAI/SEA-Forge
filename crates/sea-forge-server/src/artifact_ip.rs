@@ -1,5 +1,5 @@
 //! Governed SFWP handlers for the artifact-IP pipeline (IP-2):
-//! `artifact_register`, `artifact_transition`, `artifact_verify`, and
+//! `artifact_submit`, `artifact_register`, `artifact_transition`, `artifact_verify`, and
 //! `artifact_attest`.
 //!
 //! All mutating verbs require a verified socket identity and evaluate authority
@@ -8,14 +8,15 @@
 
 use crate::config::ServerConfig;
 use sea_forge_artifact_ip::{
-    append_registration, append_transition, attest, authorize_attestation, authorize_transition,
-    canonical_transition_action, commit_pending_transition, current_artifact_pin,
-    evidence_content_sha256, load_ledger_records, pin_artifact_cas, read_gate_profile,
-    resolve_gate_profile, seal_pending_transition, validate_proposal_before_transform,
-    verified_artifacts, ArtifactGateProfile, ArtifactPinInput, AttestationPolicy,
-    DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput, TransitionKind,
-    TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput, VerifiedArtifacts,
-    M8_RECORD_VERSION,
+    append_artifact_evidence, append_registration, append_transition, attest,
+    authorize_attestation, authorize_transition, canonical_transition_action,
+    commit_pending_transition, current_artifact_pin, evidence_content_sha256, load_ledger_records,
+    pin_artifact_cas, read_gate_profile, registrable_artifacts, resolve_gate_profile,
+    seal_pending_transition, stored_gate_profiles, validate_proposal_before_transform,
+    verified_artifacts, ArtifactCandidate, ArtifactGateProfile, ArtifactPinInput,
+    AttestationPolicy, DefaultArtifactAttestor, PendingArtifactTransition, TransitionInput,
+    TransitionKind, TransitionProposal, TransitionToken, VerifiedArtifactRegistrationInput,
+    VerifiedArtifacts, M8_RECORD_VERSION,
 };
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_case_runner::{
@@ -29,9 +30,10 @@ use sea_forge_core::{
     errors::ForgeError,
     ids,
     types::{
-        Actor, ActorRole, ApprovalRequest, ApprovalStatus, AuthorityAction, Case, CasePlan,
-        CaseState, ExecutionRequest, ExecutionResult, ExecutionStatus, Intent, ItemKind,
-        ItemMarkers, LifecycleContainment, Operation, OriginRefKind, PlanItem, SettlementClaim,
+        Actor, ActorRole, ApprovalRequest, ApprovalStatus, ArtifactDescriptor, ArtifactProducer,
+        ArtifactStage, ArtifactType, AuthorityAction, Case, CasePlan, CaseState, EvidenceKind,
+        ExecutionRequest, ExecutionResult, ExecutionStatus, Intent, ItemKind, ItemMarkers,
+        LifecycleContainment, Operation, OriginRefKind, PlanItem, ReviewStatus, SettlementClaim,
         SettlementCriteria, SettlementStatus, TraceKind, Verdict,
     },
     RECORD_VERSION,
@@ -55,11 +57,31 @@ struct ArtifactRegisterPayload {
     version: String,
     #[serde(default)]
     rights_profile_ref: Option<String>,
+    /// The case the work belongs to. Left out, it is the run or submission that made it.
+    #[serde(default)]
     case_id: String,
     #[serde(default)]
     derived_from: Vec<String>,
     #[serde(default)]
     created_at: Option<String>,
+}
+
+/// Where work an operator submitted is kept, one folder per submission. It is not a run:
+/// nothing was executed, and no reader may take it for one.
+pub(crate) const SUBMISSIONS: &str = "submissions";
+/// The same ceiling `artifact_get` reads back.
+const MAX_SUBMISSION_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactSubmitPayload {
+    name: String,
+    artifact_type: ArtifactType,
+    content: String,
+    license: String,
+    /// What the work was made from: file revisions, page addresses, record IDs.
+    #[serde(default)]
+    source_refs: Vec<String>,
 }
 
 pub(crate) struct AttestParams {
@@ -264,6 +286,202 @@ pub(crate) fn register(
     register_evidence(config, root, caller, registration)
 }
 
+/// SFWP `artifact_submit`: an operator hands over work they made, so that it can be
+/// registered. It becomes evidence that these bytes exist and who submitted them. It is
+/// not a run, a settlement or a verification, and its review status is `draft`.
+pub(crate) fn submit(
+    config: &ServerConfig,
+    root: &Path,
+    caller: &Actor,
+    submission: &Value,
+) -> Result<Value, ForgeError> {
+    require_operator(caller)?;
+    let payload: ArtifactSubmitPayload = serde_json::from_value(submission.clone())
+        .map_err(|error| ForgeError::Input(format!("invalid artifact_submit input: {error}")))?;
+    let safe_name = !payload.name.starts_with('.')
+        && payload.name.len() <= 120
+        && !payload.name.is_empty()
+        && payload
+            .name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'));
+    if !safe_name {
+        return Err(ForgeError::Input(
+            "artifact name must be a plain file name of at most 120 characters".into(),
+        ));
+    }
+    if payload.content.is_empty() || payload.content.len() > MAX_SUBMISSION_BYTES {
+        return Err(ForgeError::Input(format!(
+            "artifact content must be between 1 and {MAX_SUBMISSION_BYTES} bytes"
+        )));
+    }
+    if payload.license.trim().is_empty() {
+        return Err(ForgeError::Input("a license is required".into()));
+    }
+    // The evidence journal is read back only up to a cap, so what goes in it beside the digest is short.
+    if payload.license.len() > 200
+        || payload.source_refs.len() > 200
+        || payload.source_refs.iter().any(|source| source.len() > 2000)
+    {
+        return Err(ForgeError::Input(
+            "a license is at most 200 characters, and there are at most 200 sources of 2000 characters each"
+                .into(),
+        ));
+    }
+    match payload.artifact_type {
+        ArtifactType::Other => {
+            return Err(ForgeError::Plan {
+                class: "artifact_registration_error",
+                message: "ArtifactType::Other is refused at registration (IP-5)".into(),
+            })
+        }
+        // A model that DomainForge cannot read is not a model.
+        ArtifactType::SeaModel => {
+            sea_forge_domainforge::load_validate(&sea_forge_domainforge::SeaSourceSet {
+                entry_uri: payload.name.clone(),
+                files: vec![sea_forge_domainforge::SourceFile {
+                    uri: payload.name.clone(),
+                    sha256: sea_forge_evidence::sha256_bytes(payload.content.as_bytes()),
+                    content: payload.content.clone(),
+                }],
+            })?;
+        }
+        ArtifactType::GeneratedContract | ArtifactType::EvidenceFile => {}
+    }
+    let digest = sea_forge_evidence::sha256_bytes(payload.content.as_bytes());
+    // The policy decides on what is submitted, not on a copy of its text.
+    authorize_lifecycle(
+        config,
+        root,
+        caller,
+        "submit",
+        &payload.name,
+        &json!({
+            "name": payload.name,
+            "artifact_type": payload.artifact_type,
+            "license": payload.license,
+            "content_sha256": digest,
+            "source_refs": payload.source_refs,
+        }),
+    )?;
+    // Work is found again by a path this cell can always read, whatever letters its own name uses.
+    let stored: String = payload
+        .name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+            _ => '-',
+        })
+        .collect();
+    let stream = LedgerStream::open(root, "artifact-ip", &caller.actor_id)?;
+    // Hold from the lookup to the append, so a repeated submission answers with the first.
+    let _hold = stream.hold()?;
+    if let Some(existing) = registrable_artifacts(root)?
+        .0
+        .into_iter()
+        .find(|candidate| {
+            candidate.content_sha256 == digest
+                && candidate.name == stored
+                && candidate.descriptor.owner == caller.actor_id
+                && candidate.descriptor.license == payload.license
+                && candidate.descriptor.artifact_type == payload.artifact_type
+                && candidate.descriptor.source_refs == payload.source_refs
+        })
+    {
+        return Ok(json!({"ok": true, "candidate": existing, "repeated": true}));
+    }
+    let submission_id = ids::random_id("sub")?;
+    let folder = root.join(SUBMISSIONS).join(&submission_id);
+    let artifacts = folder.join("artifacts");
+    fs::create_dir_all(&artifacts)
+        .map_err(|error| ForgeError::io("create submission folder", error))?;
+    sea_forge_sandbox::safe_write_within(
+        &artifacts,
+        &artifacts.join(&stored),
+        payload.content.as_bytes(),
+    )
+    .map_err(|error| ForgeError::Internal(format!("write submission: {error}")))?;
+    let descriptor = ArtifactDescriptor {
+        artifact_id: ids::random_id("art")?,
+        artifact_type: payload.artifact_type.clone(),
+        stage: Some(ArtifactStage::Cognitive),
+        producer: ArtifactProducer {
+            entity_id: caller.actor_id.clone(),
+            process_id: "artifact_submit".into(),
+            run_id: submission_id.clone(),
+            plan_item_id: "submission".into(),
+        },
+        owner: caller.actor_id.clone(),
+        license: payload.license.clone(),
+        review_status: ReviewStatus::Draft,
+        source_refs: payload.source_refs,
+        content_sha256: digest.clone(),
+        pre_mint_identity: format!(
+            "ifl:hash:{}",
+            bare_sha256(&sea_forge_evidence::hash_canonical(&json!({
+                "artifact_type": payload.artifact_type,
+                "stage": "cognitive",
+                "owner": caller.actor_id,
+                "license": payload.license,
+                "content_sha256": digest,
+            }))?)
+        ),
+    };
+    let record = sea_forge_evidence::JsonlEvidenceWriter::create(
+        &folder.join("evidence.jsonl"),
+        &submission_id,
+    )?
+    .append(
+        EvidenceKind::Artifact,
+        format!("artifacts/{stored}"),
+        Some(digest.clone()),
+        submission_id.clone(),
+        BTreeMap::from([("artifact".into(), serde_json::to_value(&descriptor)?)]),
+    )?;
+    let ledgered = append_artifact_evidence(&stream, &record)?;
+    Ok(json!({
+        "ok": true,
+        "candidate": ArtifactCandidate {
+            evidence_id: ledgered.evidence_id,
+            run_id: submission_id,
+            name: stored,
+            content_sha256: digest,
+            descriptor,
+            artifact_id: None,
+        },
+        "repeated": false,
+    }))
+}
+
+/// The registered bytes a gate judges, read from what this cell holds and put in `folder`.
+fn place_transition_sources(
+    root: &Path,
+    registrations: &[sea_forge_artifact_ip::ArtifactRegistrationRecord],
+    sources: &[String],
+    folder: &Path,
+) -> Result<(), ForgeError> {
+    sea_forge_artifact_ip::place_sources(folder, registrations, sources, |_, registration| {
+        let digest = bare_sha256(&registration.content_sha256);
+        Ok(crate::sfwp::case_mutations::artifact_content(root, digest)?.1)
+    })
+}
+
+/// SFWP `artifact_candidates`: read-only list of what an operator can choose from: the work
+/// products that can be registered, the rights profiles in use, and the gates that decide
+/// each stage change.
+pub(crate) fn candidates(root: &Path) -> Result<Value, ForgeError> {
+    let (candidates, rights_profiles) = registrable_artifacts(root)?;
+    Ok(json!({
+        "ok": true,
+        "candidates": candidates,
+        "rights_profiles": rights_profiles,
+        "gates": stored_gate_profiles(root)?
+            .into_iter()
+            .map(|(profile, hash)| json!({"profile": profile, "hash": hash}))
+            .collect::<Vec<_>>(),
+    }))
+}
+
 /// Registration on an accepted criterion decision (IP-1). Settling is no artifact
 /// authority: the name, rights and lineage are an operator's decision here too. The
 /// evidence must be the very bytes the accepted observation measured, so one
@@ -432,6 +650,8 @@ pub(crate) fn verify(root: &Path, artifact_id: Option<&str>) -> Result<Value, Fo
         "transition_count": tokens.len(),
         "lifecycle_count": lifecycle.len(),
         "states": states,
+        "registrations": registrations,
+        "transitions": tokens,
     }))
 }
 
@@ -595,14 +815,18 @@ pub(crate) fn transition_artifact(
 
     let intent = Intent {
         intent_id: ids::random_id("int")?,
+        // People meet this as the title of a case. The plan and the grant bind the exact terms.
         summary: format!(
-            "{:?} {:?} {:?} to {} under {} ({})",
-            input.transition_kind,
-            input.mode,
-            input.source_artifact_ids,
+            "Move {} ({}) to {}, judged by {}",
+            registrations
+                .iter()
+                .find(|registration| input
+                    .source_artifact_ids
+                    .contains(&registration.artifact_id))
+                .map_or("an artifact", |registration| registration.name.as_str()),
             input.result_artifact_id,
+            format!("{:?}", input.to_stage).to_lowercase(),
             input.gate_profile_ref,
-            input.gate_profile_hash,
         ),
         actor_id: caller.actor_id.clone(),
         process_id: "artifact_transition".into(),
@@ -807,6 +1031,14 @@ pub(crate) fn transition_artifact(
         .map(|(decision, _)| decision.decision_id.clone());
 
     if let Some(decision_id) = escalated_decision_id {
+        // The gate runs later, in another process. What it will judge is set aside now, so a change that
+        // could never be judged is refused before anyone is asked to approve it.
+        place_transition_sources(
+            root,
+            &registrations,
+            &input.source_artifact_ids,
+            &run_dir.join(sea_forge_artifact_ip::HELD_SOURCES),
+        )?;
         let approval = ApprovalRequest {
             version: RECORD_VERSION.into(),
             approval_id: ids::seq_id("apr", 4, 1),
@@ -892,6 +1124,12 @@ pub(crate) fn transition_artifact(
     if let Some(spec) = &env_spec {
         sea_forge_sandbox::environment::materialize_base(spec, &workspace)?;
     }
+    place_transition_sources(
+        root,
+        &registrations,
+        &input.source_artifact_ids,
+        &workspace.join("artifact"),
+    )?;
 
     let allowed = op_decisions
         .iter()
@@ -1022,9 +1260,11 @@ pub(crate) fn transition_artifact(
     write_json(&case_dir.join("case.json"), &case)?;
 
     if settlement.status != SettlementStatus::Accepted {
-        return Err(ForgeError::Input(
-            "artifact_transition_error: governed transition settlement was not accepted".into(),
-        ));
+        // The basis is SEA-Forge's own reason codes, so the person learns what stood in the way.
+        return Err(ForgeError::Input(format!(
+            "artifact_transition_error: governed transition settlement was not accepted ({})",
+            settlement.basis.join(", ")
+        )));
     }
 
     input.case_id = case_id;
@@ -1071,4 +1311,23 @@ pub(crate) fn transition_artifact(
         "token": token,
         "exit_code": 0,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gate judges registered work or does not run: an unknown source stops it, and a file an environment
+    /// brought to that place is never left there to be judged instead.
+    #[test]
+    fn a_gate_is_never_given_other_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let shadow = workspace.join("artifact").join("1");
+        fs::create_dir_all(shadow.parent().unwrap()).unwrap();
+        fs::write(&shadow, "a model nobody registered").unwrap();
+        let unknown = ["art_unknown".to_string()];
+        assert!(place_transition_sources(root.path(), &[], &unknown, &workspace).is_err());
+        assert!(!shadow.exists());
+    }
 }

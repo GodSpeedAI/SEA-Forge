@@ -1476,6 +1476,17 @@ pub enum Request {
     ArtifactGet {
         digest: String,
     },
+    /// Hand over work an operator made, so that it can be registered. Records evidence of
+    /// the bytes and their submitter; claims no run, verification or settlement.
+    ArtifactSubmit {
+        submission: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        require_hardened: bool,
+    },
+    /// Read-only list of the work products that can be registered.
+    ArtifactCandidates,
     /// Register a verified artifact with a mandatory rights profile (IP-2, IP-6).
     ArtifactRegister {
         registration: serde_json::Value,
@@ -2427,6 +2438,7 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::ItemExecute { request_id, .. }
         | Request::AssignmentDelegateAdmit { request_id, .. }
         | Request::HumanTaskComplete { request_id, .. }
+        | Request::ArtifactSubmit { request_id, .. }
         | Request::ArtifactRegister { request_id, .. }
         | Request::ArtifactTransition { request_id, .. }
         | Request::ArtifactAttest { request_id, .. }
@@ -2466,6 +2478,7 @@ fn scope_request_id(request: &mut Request, actor_id: &str) {
         | Request::ItemExecute { request_id, .. }
         | Request::AssignmentDelegateAdmit { request_id, .. }
         | Request::HumanTaskComplete { request_id, .. }
+        | Request::ArtifactSubmit { request_id, .. }
         | Request::ArtifactRegister { request_id, .. }
         | Request::ArtifactTransition { request_id, .. }
         | Request::ArtifactAttest { request_id, .. }
@@ -2517,6 +2530,7 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::ItemExecute { .. }
             | Request::AssignmentDelegateAdmit { .. }
             | Request::HumanTaskComplete { .. }
+            | Request::ArtifactSubmit { .. }
             | Request::ArtifactRegister { .. }
             | Request::ArtifactTransition { .. }
             | Request::ArtifactAttest { .. }
@@ -5121,6 +5135,59 @@ pub async fn handle_request_as(
                 Ok(Err(error)) => forge_error_response(&error),
                 Err(error) => serde_json::json!({
                     "error": format!("artifact fetch task panic: {error}"),
+                    "error_class": "internal_error",
+                }),
+            }
+        }
+        Request::ArtifactSubmit {
+            submission,
+            request_id,
+            require_hardened,
+        } => {
+            record_pending(state, request_id.as_deref(), "artifact.submit");
+            let response = match verified {
+                Some(actor) => {
+                    let config = state.config();
+                    if let Some(refusal) = require_hardened
+                        .then(|| cep_authority::require_hardened_profile(&config))
+                        .flatten()
+                    {
+                        refusal
+                    } else {
+                        let caller = sea_forge_core::types::Actor {
+                            actor_id: actor.actor_id().to_string(),
+                            role: verified_role.clone(),
+                        };
+                        let root = state.root.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            artifact_ip::submit(&config, &root, &caller, &submission)
+                        })
+                        .await
+                        {
+                            Ok(Ok(value)) => value,
+                            Ok(Err(error)) => forge_error_response(&error),
+                            Err(error) => serde_json::json!({
+                                "error": format!("artifact submit task panic: {error}"),
+                                "error_class": "internal_error",
+                            }),
+                        }
+                    }
+                }
+                None => serde_json::json!({
+                    "error": "artifact_submit requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(state, request_id.as_deref(), "artifact.submit", &response);
+            response
+        }
+        Request::ArtifactCandidates => {
+            let root = state.root.clone();
+            match tokio::task::spawn_blocking(move || artifact_ip::candidates(&root)).await {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => forge_error_response(&error),
+                Err(error) => serde_json::json!({
+                    "error": format!("artifact candidates task panic: {error}"),
                     "error_class": "internal_error",
                 }),
             }

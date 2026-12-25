@@ -1998,6 +1998,14 @@ impl LedgerStream {
         authority_refs: Vec<String>,
     ) -> Result<LedgerEntry, ForgeError> {
         check_redaction(&payload)?;
+        // Readings of the ledger pass these streams by, so nothing but the claim itself may be written there.
+        if self.ledger_id.starts_with(REQUEST_ADMISSION_STREAM_PREFIX)
+            && record_kind != REQUEST_ADMITTED_KIND
+        {
+            return Err(ForgeError::Input(format!(
+                "a request admission stream holds no {record_kind}"
+            )));
+        }
         let last = self.read_last_entry()?;
         // F-25.q: refuse to chain onto an unverified predecessor. Recompute
         // the tail's content hash and require it to equal the stored
@@ -2637,6 +2645,8 @@ fn hash_entry(entry: &LedgerEntry) -> String {
 
 /// What the name of every request admission stream starts with.
 pub const REQUEST_ADMISSION_STREAM_PREFIX: &str = "request-admission-";
+/// The one kind of record such a stream holds.
+pub const REQUEST_ADMITTED_KIND: &str = "request_admitted";
 
 /// Manages multiple ledger streams and creates/verifies global checkpoints.
 pub struct LedgerManager {

@@ -775,6 +775,25 @@ pub(crate) async fn advance(
 /// store, no new truth. Read-only. The returned bytes are re-hashed and must
 /// equal the requested digest, or the read is an integrity error.
 pub(crate) fn artifact_get(root: &Path, digest: &str) -> Result<ArtifactView, ForgeError> {
+    let (record, bytes) = artifact_content(root, digest)?;
+    let size_bytes = bytes.len() as u64;
+    let (content, content_base64) = match String::from_utf8(bytes) {
+        Ok(text) => (Some(text), None),
+        Err(error) => (None, Some(base64_encode(error.as_bytes()))),
+    };
+    Ok(ArtifactView {
+        digest: digest.to_string(),
+        run_id: record.run_id,
+        evidence_id: record.evidence_id,
+        uri: record.uri,
+        size_bytes,
+        content,
+        content_base64,
+    })
+}
+
+/// The evidence record that carries a digest, and its bytes, re-hashed before they are returned.
+pub(crate) fn artifact_content(root: &Path, digest: &str) -> Result<ArtifactContent, ForgeError> {
     if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(ForgeError::Input(format!(
             "malformed artifact digest {digest:?}: expected a 64-character hex sha256"
@@ -801,7 +820,9 @@ pub(crate) fn artifact_get(root: &Path, digest: &str) -> Result<ArtifactView, Fo
     )))
 }
 
-fn find_artifact(dirs: Vec<PathBuf>, digest: &str) -> Result<Option<ArtifactView>, ForgeError> {
+type ArtifactContent = (sea_forge_core::types::EvidenceRecord, Vec<u8>);
+
+fn find_artifact(dirs: Vec<PathBuf>, digest: &str) -> Result<Option<ArtifactContent>, ForgeError> {
     for run_dir in dirs {
         let evidence_path = run_dir.join("evidence.jsonl");
         if !crate::sfwp::size_within_cap(&evidence_path, crate::sfwp::MAX_JOURNAL_BYTES) {
@@ -839,19 +860,7 @@ fn find_artifact(dirs: Vec<PathBuf>, digest: &str) -> Result<Option<ArtifactView
                     record.uri
                 )));
             }
-            let (content, content_base64) = match String::from_utf8(bytes.clone()) {
-                Ok(text) => (Some(text), None),
-                Err(_) => (None, Some(base64_encode(&bytes))),
-            };
-            return Ok(Some(ArtifactView {
-                digest: digest.to_string(),
-                run_id: record.run_id,
-                evidence_id: record.evidence_id,
-                uri: record.uri,
-                size_bytes: metadata.len(),
-                content,
-                content_base64,
-            }));
+            return Ok(Some((record, bytes)));
         }
     }
     Ok(None)
@@ -881,6 +890,7 @@ fn candidate_run_dirs(
     let mut dirs = Vec::new();
     let mut histories = Vec::new();
     collect_run_dirs(&root.join("runs"), &mut dirs);
+    collect_run_dirs(&root.join(crate::artifact_ip::SUBMISSIONS), &mut dirs);
     let mut cases = match sea_forge_case_runner::case_ops::case_ids(root) {
         Ok(cases) => cases,
         Err(error) => return (dirs, histories, Some(error)),
