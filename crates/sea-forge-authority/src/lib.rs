@@ -507,7 +507,7 @@ pub struct SodRule {
     #[serde(default)]
     pub operation_kind: Option<String>,
     /// When set, scopes a transition SOD rule to one edge
-    /// (`synthesize` | `productize` | `capitalize`). Required for
+    /// (`synthesize` | `productize` | `capitalize` | `demote`). Required for
     /// `operation_kind: transition_artifact_stage`; forbidden otherwise.
     /// Absent on non-transition rules so canonical serialization and policy
     /// hashes stay unchanged.
@@ -1175,7 +1175,7 @@ impl AuthorityPolicyBundle {
             ) {
                 (
                     Some("transition_artifact_stage"),
-                    Some("synthesize" | "productize" | "capitalize"),
+                    Some("synthesize" | "productize" | "capitalize" | "demote"),
                 ) => {}
                 (Some("transition_artifact_stage"), Some(_)) => {
                     return Err(schema(
@@ -1472,6 +1472,17 @@ impl AuthorityPolicyBundle {
                     (Some("synthesize"), Some("cognitive"), Some("intellectual"))
                         | (Some("productize"), Some("intellectual"), Some("product"))
                         | (Some("capitalize"), Some("product"), Some("capital"))
+                        | (Some("demote"), Some("intellectual"), Some("cognitive"))
+                        | (
+                            Some("demote"),
+                            Some("product"),
+                            Some("intellectual" | "cognitive")
+                        )
+                        | (
+                            Some("demote"),
+                            Some("capital"),
+                            Some("product" | "intellectual" | "cognitive")
+                        )
                 );
                 let modes = rule.modes.as_deref().unwrap_or_default();
                 let evidence = rule
@@ -1490,6 +1501,7 @@ impl AuthorityPolicyBundle {
                         .is_none_or(|strength| !matches!(strength, "local" | "strong"))
                     || rule.qualifying_value_evidence_kinds.is_none()
                     || rule.requires_approval.is_none()
+                    || (transition == Some("demote") && modes != ["promote"])
                     || (transition == Some("capitalize")
                         && (rule.requires_approval != Some(true)
                             || modes != ["promote"]
@@ -2879,7 +2891,28 @@ fn untrusted_executable(action: &AuthorityAction) -> bool {
     let Ok(expected) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return true;
     };
-    std::fs::canonicalize(executable).map_or(true, |actual| actual != expected)
+    let Ok(actual) = std::fs::canonicalize(executable) else {
+        return true;
+    };
+    if actual == expected {
+        return false;
+    }
+    // When `sea-forge-server` runs a governed local `sea-forge` evaluator
+    // command, accept only the canonical sibling `sea-forge` binary installed
+    // in the same directory as `sea-forge-server`.
+    if expected.file_stem().and_then(|s| s.to_str()) == Some("sea-forge-server") {
+        let sibling_name = if cfg!(windows) {
+            "sea-forge.exe"
+        } else {
+            "sea-forge"
+        };
+        if let Ok(sibling) = std::fs::canonicalize(expected.with_file_name(sibling_name)) {
+            if actual == sibling {
+                return false;
+            }
+        }
+    }
+    true
 }
 /// Canonical SOD match: requester role, operation kind, and optional
 /// transition_kind selector. Never treats a configured selector as a wildcard

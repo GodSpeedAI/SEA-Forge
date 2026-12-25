@@ -2,7 +2,6 @@
 
 pub mod case_ops;
 pub mod cell_episode;
-pub mod promotion;
 
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::{errors::ForgeError, ids, types::*, RECORD_VERSION};

@@ -681,3 +681,314 @@ async fn an_observation_for_another_operation_refuses_even_when_row_and_chain_ag
 
     cell.shutdown().await;
 }
+
+#[tokio::test]
+async fn ip1_settle_registers_artifact_only_on_accepted_disposition() {
+    use sea_forge_core::types::{
+        ArtifactDescriptor, ArtifactProducer, ArtifactStage, ArtifactType, EvidenceKind,
+        EvidenceRecord, ReviewStatus,
+    };
+    use std::collections::BTreeMap;
+
+    // The file's own digest. The chain's material digest is another value: it covers the
+    // material's identity and revision.
+    let content = "e".repeat(64);
+    assert_ne!(content, MATERIAL_DIGEST);
+    let (root, mut config) = fixture();
+    let mut rt = authenticated::RealityTrace::new();
+    let mut row = observation_row("op-ip1-ok", "interaction:ip1", "verified");
+    row["payload"]["extensions"]["sxr.observation_qualification"]["references"]
+        ["measured_content_sha256"] = json!(content);
+    rt.place_row(row);
+    // Settling needs its own policy grant, for an operator too.
+    std::fs::write(
+        root.path().join("sea-forge-policy.yaml"),
+        format!("{POLICY}  - name: operator-settles\n    verdict: allow\n    actor_role: operator\n    operation_kind: settlement_declaration\n  - name: operator-registers\n    verdict: allow\n    actor_role: operator\n    operation_kind: artifact_lifecycle\n"),
+    )
+    .unwrap();
+    config.cep_authority.realitytrace = Some(rt.config());
+    let mut cell = Cell::start(config).await;
+    let world = world_ref();
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let operator = authenticated::principal("op-alice", ActorRole::Operator);
+
+    let commit_art_ev = |id: &str, ev_id: &str, content: &str| {
+        let desc = ArtifactDescriptor {
+            artifact_id: id.into(),
+            artifact_type: ArtifactType::SeaModel,
+            stage: Some(ArtifactStage::Intellectual),
+            producer: ArtifactProducer {
+                entity_id: "cognate-service".into(),
+                process_id: "settlement".into(),
+                run_id: "run_src".into(),
+                plan_item_id: "item".into(),
+            },
+            owner: "cognate-service".into(),
+            license: "internal".into(),
+            review_status: ReviewStatus::Approved,
+            source_refs: vec![],
+            content_sha256: content.into(),
+            pre_mint_identity: "ifl:hash:legacy".into(),
+        };
+        let ev = EvidenceRecord {
+            version: "0.2".into(),
+            evidence_id: ev_id.into(),
+            run_id: "run_src".into(),
+            kind: EvidenceKind::Artifact,
+            uri: "artifacts/model.sea".into(),
+            sha256: Some(content.into()),
+            source_event_id: "evt".into(),
+            metadata: BTreeMap::from([("artifact".into(), serde_json::to_value(desc).unwrap())]),
+            cell_id: None,
+        };
+        sea_forge_ledger::LedgerStream::open(root.path(), "artifact-ip", "cognate-service")
+            .unwrap()
+            .commit_typed(
+                "artifact_evidence",
+                vec![ev.evidence_id.clone()],
+                &ev,
+                vec![],
+            )
+            .unwrap();
+    };
+
+    // 1) Plain receipt settlement (no criterion/comparison acceptance) refuses registration (AN-C1 / IP-1).
+    commit_art_ev("art_plain_refused", "evi_plain_refused", &content);
+    let apr_plain = approve_one(&mut cell, &world, "op-ip1-plain-apr").await;
+    admit_with_criterion(
+        &mut cell,
+        &world,
+        "op-ip1-plain",
+        &apr_plain,
+        "op-ip1-plain-apr",
+    )
+    .await;
+    submit_evidence(&mut cell, &world, "op-ip1-plain").await;
+    let plain_res = cell
+        .call_for(
+            &service,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-ip1-plain",
+                    "request_id": "settle-op-ip1-plain",
+                    "artifact_registration": {
+                        "evidence_id": "evi_plain_refused",
+                        "name": "plain.sea",
+                        "version": "1",
+                        "rights_profile_ref": "rights@1",
+                        "case_id": "case_plain",
+                        "derived_from": [],
+                        "created_at": "now"
+                    }
+                }),
+                "cognate-service",
+                "service",
+            ),
+        )
+        .await;
+    assert_eq!(plain_res["ok"], true, "{plain_res}");
+    assert_eq!(
+        plain_res["artifact_registration_refused"]["error_class"],
+        "artifact_registration_requires_accepted_disposition",
+        "{plain_res}"
+    );
+    assert!(plain_res.get("artifact_registration").is_none());
+
+    // 2) An accepted criterion decision registers the artifact with its rights profile (IP-1),
+    // when an operator settles it. The service may settle, but not choose the artifact terms.
+    commit_art_ev("art_settled_ok", "evi_settled_ok", &content);
+    let apr_ok = approve_one(&mut cell, &world, "op-ip1-ok-apr").await;
+    admit_with_criterion(&mut cell, &world, "op-ip1-ok", &apr_ok, "op-ip1-ok-apr").await;
+    submit_evidence(&mut cell, &world, "op-ip1-ok").await;
+    let by_service = cell
+        .call_for(
+            &service,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-ip1-ok",
+                    "request_id": "settle-op-ip1-ok",
+                    "criterion_evidence": evidence_chain_pointing_at("op-ip1-ok", "interaction:ip1"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_settled_ok",
+                        "name": "accepted.sea",
+                        "version": "1",
+                        "rights_profile_ref": "rights@1",
+                        "case_id": "case_accepted",
+                        "derived_from": [],
+                        "created_at": "now"
+                    }
+                }),
+                "cognate-service",
+                "service",
+            ),
+        )
+        .await;
+    assert_eq!(
+        by_service["artifact_registration_refused"]["error_class"], "artifact_operator_required",
+        "{by_service}"
+    );
+    let accepted_res = cell
+        .call_for(
+            &operator,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-ip1-ok",
+                    "request_id": "settle-op-ip1-ok",
+                    "criterion_evidence": evidence_chain_pointing_at("op-ip1-ok", "interaction:ip1"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_settled_ok",
+                        "name": "accepted.sea",
+                        "version": "1",
+                        "rights_profile_ref": "rights@1",
+                        "case_id": "case_accepted",
+                        "derived_from": [],
+                        "created_at": "now"
+                    }
+                }),
+                "op-alice",
+                "operator",
+            ),
+        )
+        .await;
+    assert_eq!(accepted_res["ok"], true, "{accepted_res}");
+    assert_eq!(
+        accepted_res["criterion_decision"]["outcome"], "accepted",
+        "{accepted_res}"
+    );
+    assert_eq!(
+        accepted_res["artifact_registration"]["artifact_id"], "art_settled_ok",
+        "{accepted_res}"
+    );
+
+    // 3) The same acceptance cannot register material it did not measure.
+    commit_art_ev("art_other", "evi_other", &"d".repeat(64));
+    let other = cell
+        .call_for(
+            &operator,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-ip1-ok",
+                    "request_id": "settle-op-ip1-other",
+                    "criterion_evidence": evidence_chain_pointing_at("op-ip1-ok", "interaction:ip1"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_other",
+                        "name": "other.sea",
+                        "version": "1",
+                        "rights_profile_ref": "rights@1",
+                        "case_id": "case_accepted"
+                    }
+                }),
+                "op-alice",
+                "operator",
+            ),
+        )
+        .await;
+    assert_eq!(
+        other["artifact_registration_refused"]["error_class"], "artifact_not_the_accepted_material",
+        "{other}"
+    );
+
+    // 4) A service cannot change artifact state through the operator's verbs.
+    for request in [
+        json!({"verb": "artifact_register", "request_id": "svc-register", "registration": {
+            "evidence_id": "evi_other", "name": "other.sea", "version": "1",
+            "rights_profile_ref": "rights@1", "case_id": "case_accepted"}}),
+        json!({"verb": "artifact_pin", "request_id": "svc-pin", "pin": {
+            "artifact_id": "art_settled_ok", "new_digest": "x", "case_id": "c",
+            "run_id": "r", "operation_id": "o"}}),
+    ] {
+        let refused = cell
+            .call_for(&service, as_actor(request, "cognate-service", "service"))
+            .await;
+        assert_eq!(
+            refused["error_class"], "artifact_operator_required",
+            "{refused}"
+        );
+    }
+
+    // 5) An operator is still bound by the cell policy: without an `artifact_lifecycle` rule,
+    // registering and pinning are denied before anything is recorded.
+    let policy_path = root.path().join("sea-forge-policy.yaml");
+    let granted = std::fs::read_to_string(&policy_path).unwrap();
+    let ungranted = granted.replace("artifact_lifecycle", "review_artifact_rights");
+    assert_ne!(granted, ungranted);
+    for (policy, allowed) in [(&ungranted, false), (&granted, true)] {
+        std::fs::write(&policy_path, policy).unwrap();
+        let _ = std::fs::remove_file(
+            root.path()
+                .join(sea_forge_authority::active_policy::ACTIVE_POLICY),
+        );
+        let pin = json!({"verb": "artifact_pin", "request_id": format!("pin-{allowed}"), "pin": {
+            "artifact_id": "art_settled_ok", "new_digest": content, "case_id": "c",
+            "run_id": "r", "operation_id": "o"}});
+        let response = cell
+            .call_for(&operator, as_actor(pin, "op-alice", "operator"))
+            .await;
+        assert_eq!(response["ok"] == true, allowed, "{response}");
+        let pinned = sea_forge_artifact_ip::current_artifact_pin(root.path(), "art_settled_ok")
+            .unwrap()
+            .is_some();
+        assert_eq!(pinned, allowed, "{response}");
+        if !allowed {
+            let register = json!({"verb": "artifact_register", "request_id": "no-rule",
+                "registration": {"evidence_id": "evi_other", "name": "other.sea", "version": "1",
+                    "rights_profile_ref": "rights@1", "case_id": "case_accepted"}});
+            let denied = cell
+                .call_for(&operator, as_actor(register, "op-alice", "operator"))
+                .await;
+            assert_ne!(denied["ok"], true, "{denied}");
+        }
+    }
+
+    let (registrations, _) =
+        sea_forge_artifact_ip::load_ledger_records(root.path(), "test").unwrap();
+    assert_eq!(registrations.len(), 1);
+    assert_eq!(registrations[0].artifact_id, "art_settled_ok");
+
+    cell.shutdown().await;
+}
+
+/// A digest only the settling service names is not enough to register an artifact.
+#[tokio::test]
+async fn ip1_accepted_material_that_realitytrace_did_not_record_registers_nothing() {
+    let (root, _rt, mut cell) =
+        settlement_with_realitytrace("op-unrecorded", "interaction:unrec", "verified").await;
+    let service = authenticated::principal("cognate-service", ActorRole::Service);
+    let settled = cell
+        .call_for(
+            &service,
+            as_actor(
+                json!({
+                    "verb": "authority_settle",
+                    "operation_id": "op-unrecorded",
+                    "request_id": "settle-op-unrecorded",
+                    "criterion_evidence":
+                        evidence_chain_pointing_at("op-unrecorded", "interaction:unrec"),
+                    "artifact_registration": {
+                        "evidence_id": "evi_any", "name": "any.sea", "version": "1",
+                        "rights_profile_ref": "rights@1", "case_id": "case_any"
+                    }
+                }),
+                "cognate-service",
+                "service",
+            ),
+        )
+        .await;
+    assert_eq!(
+        settled["criterion_decision"]["outcome"], "accepted",
+        "{settled}"
+    );
+    assert_eq!(
+        settled["artifact_registration_refused"]["error_class"],
+        "artifact_registration_requires_accepted_disposition",
+        "{settled}"
+    );
+    let (registrations, _) =
+        sea_forge_artifact_ip::load_ledger_records(root.path(), "test").unwrap();
+    assert!(registrations.is_empty());
+    cell.shutdown().await;
+}

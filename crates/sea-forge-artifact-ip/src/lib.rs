@@ -18,7 +18,207 @@ use std::{
     path::Path,
 };
 
+/// Per-artifact compare-and-swap activation pin input (X11).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactPinInput {
+    pub artifact_id: String,
+    #[serde(default)]
+    pub expected_digest: Option<String>,
+    pub new_digest: String,
+    pub case_id: String,
+    pub run_id: String,
+    pub operation_id: String,
+    #[serde(default)]
+    pub pinned_at: Option<String>,
+}
+
+/// Persisted per-artifact compare-and-swap activation pin record (X11).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactActivationPin {
+    pub version: String,
+    pub artifact_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_digest: Option<String>,
+    pub active_digest: String,
+    pub actor_id: String,
+    pub case_id: String,
+    pub run_id: String,
+    pub operation_id: String,
+    pub pinned_at: String,
+    pub pin_hash: String,
+}
+
+fn pin_record_hash(pin: &ArtifactActivationPin) -> Result<String, ForgeError> {
+    let mut value = serde_json::to_value(pin)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("pin_hash");
+    }
+    hash_canonical(&value)
+}
+
+/// Read the latest verified compare-and-swap activation pin for `artifact_id` (X11).
+pub fn current_artifact_pin(
+    root: &Path,
+    artifact_id: &str,
+) -> Result<Option<ArtifactActivationPin>, ForgeError> {
+    let stream = LedgerStream::open(root, "artifact-ip", "artifact-pin-reader")?;
+    stream.verify()?;
+    let mut latest = None;
+    for entry in stream.read_entries()?.iter() {
+        if entry.record_kind != "artifact_activation_pin" {
+            continue;
+        }
+        let pin: ArtifactActivationPin = serde_json::from_value(entry.payload.clone())?;
+        if pin.pin_hash != pin_record_hash(&pin)? {
+            return Err(m8_error(
+                "artifact_pin_error",
+                "tampered artifact activation pin record",
+            ));
+        }
+        if pin.artifact_id == artifact_id {
+            latest = Some(pin);
+        }
+    }
+    Ok(latest)
+}
+
+/// Atomically advance a registered artifact's activation pin using compare-and-swap
+/// over `expected_digest -> new_digest`, refusing any mismatch before persistence (X11).
+pub fn pin_artifact_cas(
+    root: &Path,
+    actor: &str,
+    input: ArtifactPinInput,
+) -> Result<ArtifactActivationPin, ForgeError> {
+    if input.artifact_id.trim().is_empty()
+        || input.new_digest.trim().is_empty()
+        || input.case_id.trim().is_empty()
+        || input.run_id.trim().is_empty()
+        || input.operation_id.trim().is_empty()
+    {
+        return Err(m8_error(
+            "artifact_pin_error",
+            "artifact_id, new_digest, case_id, run_id, and operation_id are required (X11)",
+        ));
+    }
+    let stream = LedgerStream::open(root, "artifact-ip", actor)?;
+    // Compare and swap are one step: no other pin can land between them.
+    let _hold = stream.hold()?;
+    stream.verify()?;
+    let entries = stream.read_entries()?;
+    let registered = entries.iter().any(|entry| {
+        entry.record_kind == "artifact_registration"
+            && entry.payload.get("artifact_id").and_then(Value::as_str)
+                == Some(input.artifact_id.as_str())
+    });
+    if !registered {
+        return Err(m8_error(
+            "artifact_reference_error",
+            format!("artifact {} is not registered", input.artifact_id),
+        ));
+    }
+    let mut status = LifecycleStatus::Active;
+    for entry in entries.iter() {
+        if entry.record_kind == "artifact_lifecycle" {
+            let change: ArtifactLifecycleRecord = serde_json::from_value(entry.payload.clone())?;
+            if change.artifact_id == input.artifact_id {
+                status = change.new_status;
+            }
+        }
+    }
+    if status != LifecycleStatus::Active {
+        return Err(m8_error(
+            "artifact_pin_conflict",
+            format!("artifact {} is not active", input.artifact_id),
+        ));
+    }
+    let mut current_digest: Option<String> = None;
+    for entry in entries.iter() {
+        if entry.record_kind != "artifact_activation_pin" {
+            continue;
+        }
+        let pin: ArtifactActivationPin = serde_json::from_value(entry.payload.clone())?;
+        if pin.pin_hash != pin_record_hash(&pin)? {
+            return Err(m8_error(
+                "artifact_pin_error",
+                "tampered artifact activation pin record",
+            ));
+        }
+        if pin.operation_id == input.operation_id {
+            return Err(m8_error(
+                "artifact_pin_conflict",
+                format!(
+                    "pin operation_id {} was already used (X11/IP-3)",
+                    input.operation_id
+                ),
+            ));
+        }
+        if pin.artifact_id == input.artifact_id {
+            current_digest = Some(pin.active_digest);
+        }
+    }
+    if current_digest != input.expected_digest {
+        return Err(m8_error(
+            "artifact_pin_conflict",
+            format!(
+                "compare-and-swap pin mismatch for {}: expected {:?}, current {:?} (X11)",
+                input.artifact_id, input.expected_digest, current_digest
+            ),
+        ));
+    }
+    let mut record = ArtifactActivationPin {
+        version: M8_RECORD_VERSION.into(),
+        artifact_id: input.artifact_id,
+        expected_digest: input.expected_digest,
+        active_digest: input.new_digest,
+        actor_id: actor.into(),
+        case_id: input.case_id,
+        run_id: input.run_id,
+        operation_id: input.operation_id,
+        pinned_at: input
+            .pinned_at
+            .unwrap_or_else(sea_forge_core::timefmt::now_rfc3339),
+        pin_hash: String::new(),
+    };
+    record.pin_hash = pin_record_hash(&record)?;
+    stream.commit_typed(
+        "artifact_activation_pin",
+        vec![record.artifact_id.clone(), record.operation_id.clone()],
+        &record,
+        vec![],
+    )?;
+    Ok(record)
+}
+
 pub const M8_RECORD_VERSION: &str = "0.2";
+
+/// External evaluation/learning gate ledger prefixes that may enter SEA-Forge
+/// ONLY as evidence — never as authority decisions, approvals, settlements, or
+/// strong declarations (IP-9).
+pub const FORBIDDEN_EXTERNAL_DECISION_PREFIXES: &[&str] = &[
+    "gauntlet:promoted",
+    "gauntlet_promoted",
+    "gauntlet_promotion_ledger",
+    "swe_seed:promoted",
+    "swe_seed_promoted",
+];
+
+/// Refuse any attempt to present Gauntlet's `Promoted` ledger or SWE_SEED's
+/// internal promotion decisions as SEA-Forge authority or settlement (IP-9).
+pub fn reject_external_decision_authority(reference: &str, field: &str) -> Result<(), ForgeError> {
+    let normalized = reference.trim().to_ascii_lowercase();
+    if FORBIDDEN_EXTERNAL_DECISION_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    {
+        return Err(m8_error(
+            "artifact_authority_error",
+            format!(
+                "external gate ledger {reference} may enter SEA-Forge as evidence only, never as {field} (IP-9)"
+            ),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +233,35 @@ pub enum TransitionKind {
     Synthesize,
     Productize,
     Capitalize,
+    Demote,
+}
+
+fn stage_rank(stage: &ArtifactStage) -> u8 {
+    match stage {
+        ArtifactStage::Cognitive => 0,
+        ArtifactStage::Intellectual => 1,
+        ArtifactStage::Product => 2,
+        ArtifactStage::Capital => 3,
+    }
+}
+
+fn is_valid_transition_edge(
+    kind: &TransitionKind,
+    from: &ArtifactStage,
+    to: &ArtifactStage,
+) -> bool {
+    match kind {
+        TransitionKind::Synthesize => {
+            *from == ArtifactStage::Cognitive && *to == ArtifactStage::Intellectual
+        }
+        TransitionKind::Productize => {
+            *from == ArtifactStage::Intellectual && *to == ArtifactStage::Product
+        }
+        TransitionKind::Capitalize => {
+            *from == ArtifactStage::Product && *to == ArtifactStage::Capital
+        }
+        TransitionKind::Demote => stage_rank(from) > stage_rank(to),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -111,6 +340,8 @@ pub struct ArtifactRegistrationRecord {
     pub legacy_pre_mint_identity: String,
     pub owner: String,
     pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rights_profile_ref: Option<String>,
     pub review_status: ReviewStatus,
     pub source_evidence_refs: Vec<String>,
     pub source_run_ids: Vec<String>,
@@ -130,6 +361,7 @@ pub struct ArtifactRegistrationInput {
     pub descriptor: ArtifactDescriptor,
     pub name: String,
     pub version: String,
+    pub rights_profile_ref: Option<String>,
     pub source_evidence_refs: Vec<String>,
     pub source_run_ids: Vec<String>,
     pub case_id: String,
@@ -141,6 +373,7 @@ pub struct ArtifactRegistrationInput {
 pub struct VerifiedArtifactRegistrationInput {
     pub name: String,
     pub version: String,
+    pub rights_profile_ref: Option<String>,
     pub case_id: String,
     pub derived_from: Vec<String>,
     pub created_at: String,
@@ -311,6 +544,8 @@ pub struct TransitionToken {
     pub degraded_controls: Vec<String>,
     pub case_id: String,
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     #[serde(default = "default_plan_item_id")]
     pub plan_item_id: String,
     pub created_at: String,
@@ -354,6 +589,8 @@ pub struct TransitionInput {
     pub degraded_controls: Vec<String>,
     pub case_id: String,
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     #[serde(default = "default_plan_item_id")]
     pub plan_item_id: String,
     pub created_at: String,
@@ -459,6 +696,7 @@ impl TransitionProposal {
             degraded_controls: self.degraded_controls,
             case_id: String::new(),
             run_id: String::new(),
+            operation_id: None,
             plan_item_id: default_plan_item_id(),
             created_at,
         }
@@ -1234,6 +1472,14 @@ pub fn resume_pending_transition(
     input.strong_declaration_refs = vec![declaration.declaration_id.clone()];
     input.case_id = pending.case_id.clone();
     input.run_id = pending.run_id.clone();
+    if input
+        .operation_id
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        input.operation_id = Some(format!("op:{}", pending.pending_key));
+    }
     let action = canonical_transition_action(&input, &source_licenses, &profile);
     let authorization = authorize_transition_in_workspace(
         grant,
@@ -1318,6 +1564,22 @@ pub fn register(
             "artifact_id must be a safe single-segment filename",
         ));
     }
+    if input.descriptor.artifact_type == ArtifactType::Other {
+        return Err(m8_error(
+            "artifact_registration_error",
+            "ArtifactType::Other is refused at registration (IP-5)",
+        ));
+    }
+    let rights_profile_ref = input
+        .rights_profile_ref
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            m8_error(
+                "artifact_registration_error",
+                "rights_profile_ref is required at registration (IP-6)",
+            )
+        })?;
     if input.source_evidence_refs.is_empty() || input.source_run_ids.is_empty() {
         return Err(m8_error(
             "artifact_registration_error",
@@ -1344,6 +1606,7 @@ pub fn register(
         legacy_pre_mint_identity: input.descriptor.pre_mint_identity,
         owner: input.descriptor.owner,
         license: input.descriptor.license,
+        rights_profile_ref: Some(rights_profile_ref),
         review_status: input.descriptor.review_status,
         source_evidence_refs: input.source_evidence_refs,
         source_run_ids: input.source_run_ids,
@@ -1367,6 +1630,7 @@ pub fn register_verified(
     evidence: &EvidenceRecord,
     name: String,
     version: String,
+    rights_profile_ref: Option<String>,
     case_id: String,
     derived_from: Vec<String>,
     created_at: String,
@@ -1405,12 +1669,58 @@ pub fn register_verified(
         descriptor,
         name,
         version,
+        rights_profile_ref,
         source_evidence_refs: vec![evidence.evidence_id.clone()],
         source_run_ids: vec![evidence.run_id.clone()],
         case_id,
         derived_from,
         created_at,
     })
+}
+
+/// The one ledgered evidence record an ID names. Evidence IDs restart in each run, so an
+/// ID that names different records is refused: the first match could be another run's.
+fn registrable_evidence<'a>(
+    facts: &'a LedgerFacts,
+    evidence_id: &str,
+) -> Result<&'a Value, ForgeError> {
+    let mut named = facts
+        .by_kind
+        .get("artifact_evidence")
+        .into_iter()
+        .flatten()
+        .filter(|record| record.get("evidence_id").and_then(Value::as_str) == Some(evidence_id));
+    let first = named.next().ok_or_else(|| {
+        m8_error(
+            "artifact_registration_error",
+            format!("verified artifact evidence {evidence_id} is not ledgered"),
+        )
+    })?;
+    if named.any(|other| other != first) {
+        return Err(m8_error(
+            "artifact_registration_error",
+            format!("evidence ID {evidence_id} names more than one ledgered record"),
+        ));
+    }
+    Ok(first)
+}
+
+/// The content digest of one ledgered artifact evidence record.
+pub fn evidence_content_sha256(root: &Path, evidence_id: &str) -> Result<String, ForgeError> {
+    let facts = verified_ledger_facts(root)?;
+    let evidence = registrable_evidence(&facts, evidence_id)?;
+    evidence
+        .get("metadata")
+        .and_then(|metadata| metadata.get("artifact"))
+        .and_then(|artifact| artifact.get("content_sha256"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            m8_error(
+                "artifact_registration_error",
+                format!("artifact evidence {evidence_id} has no content digest"),
+            )
+        })
 }
 
 pub fn append_registration(
@@ -1420,19 +1730,14 @@ pub fn append_registration(
     input: VerifiedArtifactRegistrationInput,
 ) -> Result<ArtifactRegistrationRecord, ForgeError> {
     let stream = LedgerStream::open(root, "artifact-ip", actor)?;
+    // One registration per artifact: hold from the lookup to the append.
+    let _hold = stream.hold()?;
     stream.verify()?;
     // Resolve the EvidenceRecord by evidence_id from a verified existing
     // run/case ledger. The caller may not supply or commit evidence here;
     // the pipeline is the sole producer of artifact_evidence.
     let facts = verified_ledger_facts(root)?;
-    let evidence_value = facts
-        .find("artifact_evidence", "evidence_id", evidence_id)
-        .ok_or_else(|| {
-            m8_error(
-                "artifact_registration_error",
-                format!("verified artifact evidence {evidence_id} is not ledgered"),
-            )
-        })?;
+    let evidence_value = registrable_evidence(&facts, evidence_id)?;
     let evidence: EvidenceRecord =
         serde_json::from_value(evidence_value.clone()).map_err(|error| {
             m8_error(
@@ -1444,6 +1749,7 @@ pub fn append_registration(
         &evidence,
         input.name,
         input.version,
+        input.rights_profile_ref,
         input.case_id,
         input.derived_from,
         input.created_at,
@@ -1483,6 +1789,29 @@ pub fn append_registration(
             .into_iter()
             .next()
             .ok_or_else(|| m8_error("artifact_lineage_error", "derived lineage is missing"))?;
+    }
+    // A second record for one artifact would break every later rebuild. A repeat of the
+    // same registration answers with the first one; a different one is refused.
+    for entry in stream.read_entries()?.iter() {
+        if entry.record_kind != "artifact_registration" {
+            continue;
+        }
+        let existing: ArtifactRegistrationRecord = serde_json::from_value(entry.payload.clone())?;
+        if existing.artifact_id != record.artifact_id {
+            continue;
+        }
+        let mut repeated = record.clone();
+        repeated.created_at.clone_from(&existing.created_at);
+        if serde_json::to_value(&repeated)? == serde_json::to_value(&existing)? {
+            return Ok(existing);
+        }
+        return Err(m8_error(
+            "artifact_registration_error",
+            format!(
+                "artifact {} is already registered with other terms",
+                record.artifact_id
+            ),
+        ));
     }
     stream.commit_typed(
         "artifact_registration",
@@ -1538,6 +1867,7 @@ pub fn transition(mut input: TransitionInput) -> Result<TransitionToken, ForgeEr
         degraded_controls: input.degraded_controls,
         case_id: input.case_id,
         run_id: input.run_id,
+        operation_id: input.operation_id,
         plan_item_id: input.plan_item_id,
         created_at: input.created_at,
         transition_hash: String::new(),
@@ -1552,16 +1882,26 @@ fn token_hash(token: &TransitionToken) -> Result<String, ForgeError> {
     hash_canonical(&payload)
 }
 
+/// A derivation creates its result. Deriving into an artifact that already has a stage
+/// would overwrite that stage without citing the transition that set it.
+fn derived_result_not_new() -> ForgeError {
+    m8_error(
+        "artifact_lineage_error",
+        "a derived artifact must not already have a transition",
+    )
+}
+
 fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> {
-    let expected = match &input.transition_kind {
-        TransitionKind::Synthesize => (ArtifactStage::Cognitive, ArtifactStage::Intellectual),
-        TransitionKind::Productize => (ArtifactStage::Intellectual, ArtifactStage::Product),
-        TransitionKind::Capitalize => (ArtifactStage::Product, ArtifactStage::Capital),
-    };
-    if (input.from_stage.clone(), input.to_stage.clone()) != expected {
+    if !is_valid_transition_edge(&input.transition_kind, &input.from_stage, &input.to_stage) {
         return Err(m8_error(
             "artifact_transition_error",
             "illegal maturity edge",
+        ));
+    }
+    if input.transition_kind == TransitionKind::Demote && input.mode != TransitionMode::Promote {
+        return Err(m8_error(
+            "artifact_transition_error",
+            "demotion must be a forward promote transition preserving artifact identity (IP-4)",
         ));
     }
     if input.source_artifact_ids.is_empty()
@@ -1572,6 +1912,13 @@ fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> 
         return Err(m8_error(
             "artifact_transition_error",
             "governed transition references are required",
+        ));
+    }
+    let parents: BTreeSet<&String> = input.parent_transition_token_ids.iter().collect();
+    if parents.len() != input.parent_transition_token_ids.len() {
+        return Err(m8_error(
+            "artifact_transition_error",
+            "a parent transition is named more than once",
         ));
     }
     match &input.mode {
@@ -1628,6 +1975,28 @@ fn validate_transition_shape(input: &TransitionInput) -> Result<(), ForgeError> 
 
 fn validate_transition(input: &TransitionInput) -> Result<(), ForgeError> {
     validate_transition_shape(input)?;
+    if input.run_id.trim().is_empty()
+        || input
+            .operation_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    {
+        return Err(m8_error(
+            "artifact_transition_error",
+            "per-transition run_id and operation_id are required (IP-3)",
+        ));
+    }
+    for decision_ref in &input.authority_decision_refs {
+        reject_external_decision_authority(decision_ref, "authority_decision_refs")?;
+    }
+    for decl_ref in &input.strong_declaration_refs {
+        reject_external_decision_authority(decl_ref, "strong_declaration_refs")?;
+    }
+    reject_external_decision_authority(&input.settlement_ref, "settlement_ref")?;
+    if let Some(approval_ref) = input.approval_ref.as_deref() {
+        reject_external_decision_authority(approval_ref, "approval_ref")?;
+    }
     if input.authority_decision_refs.is_empty()
         || input.criteria_ref.is_empty()
         || input.settlement_ref.is_empty()
@@ -1692,7 +2061,39 @@ where
             "profile and transition kind differ",
         ));
     }
-    let states = rebuild(registrations, tokens)?;
+    for existing in tokens {
+        if existing.transition_token_id == input.transition_token_id {
+            continue;
+        }
+        if !input.run_id.trim().is_empty() && existing.run_id == input.run_id {
+            return Err(m8_error(
+                "artifact_transition_error",
+                "transition run_id must be unique per transition (IP-3)",
+            ));
+        }
+        if let (Some(op), Some(existing_op)) = (
+            input.operation_id.as_deref(),
+            existing.operation_id.as_deref(),
+        ) {
+            if !op.trim().is_empty() && op == existing_op {
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition operation_id must be unique per transition (IP-3)",
+                ));
+            }
+        }
+    }
+    let (states, stage_heads) = rebuild_with_heads(registrations, tokens)?;
+    // A replay of a committed derivation finds its own result; any other must be new.
+    let replay = tokens
+        .iter()
+        .any(|existing| existing.transition_token_id == input.transition_token_id);
+    if input.mode == TransitionMode::Derive
+        && !replay
+        && stage_heads.contains_key(&input.result_artifact_id)
+    {
+        return Err(derived_result_not_new());
+    }
     for (index, source_id) in input.source_artifact_ids.iter().enumerate() {
         let registration = registrations
             .iter()
@@ -1733,22 +2134,23 @@ where
             "capitalization value evidence is not qualifying",
         ));
     }
-    if input.from_stage != ArtifactStage::Cognitive {
-        for source in &input.source_artifact_ids {
-            let has_parent = input.parent_transition_token_ids.iter().any(|parent_id| {
-                tokens
-                    .iter()
-                    .find(|token| token.transition_token_id == *parent_id)
-                    .is_some_and(|parent| {
-                        parent.to_stage == input.from_stage && parent.result_artifact_id == *source
-                    })
-            });
-            if !has_parent {
+    for source in &input.source_artifact_ids {
+        if let Some(current_head) = stage_heads.get(source) {
+            if !input
+                .parent_transition_token_ids
+                .iter()
+                .any(|parent_id| parent_id == current_head)
+            {
                 return Err(m8_error(
                     "artifact_lineage_error",
-                    "non-cognitive source lacks an accepted parent token",
+                    "transition must cite the current stage parent token",
                 ));
             }
+        } else if input.from_stage != ArtifactStage::Cognitive {
+            return Err(m8_error(
+                "artifact_lineage_error",
+                "non-cognitive source lacks an accepted parent token",
+            ));
         }
     }
     transform()
@@ -2052,7 +2454,52 @@ fn append_transition_inner(
         &token,
         profile,
     )?;
+    // Keep the stream from the uniqueness check to the append: two writers that
+    // both checked first could otherwise both commit the same operation_id, run_id
+    // or fork.
     let stream = LedgerStream::open(&authorization.root, "artifact-ip", &authorization.actor)?;
+    let _hold = stream.hold()?;
+    validate_candidate_transition_against_ledger(
+        &authorization.root,
+        &token,
+        idempotency_key.is_some(),
+    )?;
+    // Verify the candidate together with existing history before persisting so a
+    // conflicting fork or stale parent can never poison ledger rebuilds. The
+    // caller's `tokens` predate the hold, so add what was committed since.
+    let mut candidate_tokens = tokens.to_vec();
+    let mut candidate_registrations = registrations.to_vec();
+    for entry in stream.read_entries()?.iter() {
+        match entry.record_kind.as_str() {
+            "artifact_transition" => {
+                let committed: TransitionToken = serde_json::from_value(entry.payload.clone())?;
+                if !candidate_tokens
+                    .iter()
+                    .any(|known| known.transition_token_id == committed.transition_token_id)
+                {
+                    candidate_tokens.push(committed);
+                }
+            }
+            "artifact_registration" => {
+                let committed: ArtifactRegistrationRecord =
+                    serde_json::from_value(entry.payload.clone())?;
+                if !candidate_registrations
+                    .iter()
+                    .any(|known| known.artifact_id == committed.artifact_id)
+                {
+                    candidate_registrations.push(committed);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !candidate_tokens
+        .iter()
+        .any(|existing| existing.transition_token_id == token.transition_token_id)
+    {
+        candidate_tokens.push(token.clone());
+    }
+    rebuild_with_heads(&candidate_registrations, &candidate_tokens)?;
     if let Some(idempotency_key) = idempotency_key {
         stream.commit_typed_once(
             "artifact_transition",
@@ -2175,6 +2622,7 @@ pub fn append_rights_profile(
                     legacy_pre_mint_identity: String::new(),
                     owner: String::new(),
                     license: authorization.license.clone(),
+                    rights_profile_ref: Some(record.rights_profile_id.clone()),
                     review_status: record.review_status.clone(),
                     source_evidence_refs: vec![],
                     source_run_ids: vec![],
@@ -2264,6 +2712,19 @@ impl LedgerFacts {
             .get(kind)?
             .iter()
             .find(|record| record.get(id_field).and_then(Value::as_str) == Some(id))
+    }
+
+    /// The authority decision a record names. Decision IDs (`auth_01`, ...) repeat
+    /// across runs, so the hash the record carries says which one it is.
+    fn decision(&self, id: &str, hash: &str) -> Result<Option<&Value>, ForgeError> {
+        for record in self.by_kind.get("authority_decision").into_iter().flatten() {
+            if record.get("decision_id").and_then(Value::as_str) == Some(id)
+                && payload_hash(record)? == hash
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
     }
 
     fn find_in_stream(
@@ -2556,7 +3017,7 @@ fn validate_lifecycle_authority(
     let decision_ref = &record.authority_decision_refs[0];
     let decision: AuthorityDecision = serde_json::from_value(
         facts
-            .find("authority_decision", "decision_id", decision_ref)
+            .decision(decision_ref, &record.authority_decision_hash)?
             .ok_or_else(|| {
                 m8_error(
                     "artifact_lifecycle_error",
@@ -2659,8 +3120,20 @@ fn validate_attestation_authority(
             })?,
     )?;
     let action_hash = hash_canonical(&action)?;
+    let decision_hash = attestation
+        .get("authority_decision_hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let decision: AuthorityDecision = serde_json::from_value(
-        require_record(facts, "authority_decision", "decision_id", decision_ref)?.clone(),
+        facts
+            .decision(decision_ref, decision_hash)?
+            .ok_or_else(|| {
+                m8_error(
+                    "artifact_attestation_error",
+                    "attestation authority does not bind the exact action",
+                )
+            })?
+            .clone(),
     )?;
     let exact_action = matches!(
         &action,
@@ -2696,6 +3169,72 @@ fn validate_attestation_authority(
             "artifact_attestation_error",
             "attestation authority does not bind the exact action",
         ));
+    }
+    Ok(())
+}
+
+fn validate_candidate_transition_against_ledger(
+    root: &Path,
+    token: &TransitionToken,
+    replay_allowed: bool,
+) -> Result<(), ForgeError> {
+    let facts = verified_ledger_facts(root)?;
+    if let Some(ledger_transitions) = facts.by_kind.get("artifact_transition") {
+        let mut candidate_parents = token.parent_transition_token_ids.clone();
+        candidate_parents.sort();
+        candidate_parents.dedup();
+        for existing in ledger_transitions {
+            let existing_id = existing.get("transition_token_id").and_then(Value::as_str);
+            if existing_id == Some(token.transition_token_id.as_str()) {
+                if replay_allowed && *existing == serde_json::to_value(token)? {
+                    continue;
+                }
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition_token_id already names a committed transition",
+                ));
+            }
+            if existing.get("run_id").and_then(Value::as_str) == Some(token.run_id.as_str()) {
+                return Err(m8_error(
+                    "artifact_transition_error",
+                    "transition run_id must be unique per transition (IP-3)",
+                ));
+            }
+            if let (Some(op), Some(existing_op)) = (
+                token.operation_id.as_deref(),
+                existing.get("operation_id").and_then(Value::as_str),
+            ) {
+                if !op.trim().is_empty() && op == existing_op {
+                    return Err(m8_error(
+                        "artifact_transition_error",
+                        "transition operation_id must be unique per transition (IP-3)",
+                    ));
+                }
+            }
+            if existing.get("result_artifact_id").and_then(Value::as_str)
+                == Some(token.result_artifact_id.as_str())
+            {
+                let mut existing_parents: Vec<String> = existing
+                    .get("parent_transition_token_ids")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                existing_parents.sort();
+                existing_parents.dedup();
+                if existing_parents == candidate_parents {
+                    return Err(m8_error(
+                        "artifact_lineage_error",
+                        "conflicting transition fork",
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -3584,10 +4123,19 @@ pub struct ArtifactState {
     pub identity_status: IdentityStatus,
     pub lifecycle_status: LifecycleStatus,
 }
+type RebuiltArtifacts = (BTreeMap<String, ArtifactState>, BTreeMap<String, String>);
+
 pub fn rebuild(
     registrations: &[ArtifactRegistrationRecord],
     tokens: &[TransitionToken],
 ) -> Result<BTreeMap<String, ArtifactState>, ForgeError> {
+    rebuild_with_heads(registrations, tokens).map(|(states, _)| states)
+}
+
+fn rebuild_with_heads(
+    registrations: &[ArtifactRegistrationRecord],
+    tokens: &[TransitionToken],
+) -> Result<RebuiltArtifacts, ForgeError> {
     let registrations_by_id: BTreeMap<&str, &ArtifactRegistrationRecord> = registrations
         .iter()
         .map(|registration| (registration.artifact_id.as_str(), registration))
@@ -3660,7 +4208,7 @@ pub fn rebuild(
             })?;
         validate_transition_shape(&transition_input)?;
         let requires_parent = token.from_stage != ArtifactStage::Cognitive;
-        if requires_parent == token.parent_transition_token_ids.is_empty() {
+        if requires_parent && token.parent_transition_token_ids.is_empty() {
             return Err(m8_error(
                 "artifact_lineage_error",
                 "incomplete transition parents",
@@ -3737,7 +4285,8 @@ pub fn rebuild(
             )
         })
         .collect();
-    let mut seen_results = BTreeSet::new();
+    let mut seen_results: BTreeSet<(String, Vec<String>)> = BTreeSet::new();
+    let mut stage_heads: BTreeMap<String, String> = BTreeMap::new();
     let mut remaining: BTreeMap<&str, &TransitionToken> = token_by_id;
     while !remaining.is_empty() {
         let ready: Vec<&str> = remaining
@@ -3766,24 +4315,26 @@ pub fn rebuild(
                     "tampered transition token",
                 ));
             }
-            let expected_edge = match token.transition_kind {
-                TransitionKind::Synthesize => {
-                    (ArtifactStage::Cognitive, ArtifactStage::Intellectual)
-                }
-                TransitionKind::Productize => (ArtifactStage::Intellectual, ArtifactStage::Product),
-                TransitionKind::Capitalize => (ArtifactStage::Product, ArtifactStage::Capital),
-            };
-            if (token.from_stage.clone(), token.to_stage.clone()) != expected_edge {
+            if !is_valid_transition_edge(&token.transition_kind, &token.from_stage, &token.to_stage)
+            {
                 return Err(m8_error(
                     "artifact_lineage_error",
                     "transition has an illegal maturity edge",
                 ));
             }
-            if !seen_results.insert(format!("{}:{:?}", token.result_artifact_id, token.to_stage)) {
+            let mut sorted_parents = token.parent_transition_token_ids.clone();
+            sorted_parents.sort();
+            sorted_parents.dedup();
+            if !seen_results.insert((token.result_artifact_id.clone(), sorted_parents)) {
                 return Err(m8_error(
                     "artifact_lineage_error",
                     "conflicting transition fork",
                 ));
+            }
+            if token.mode == TransitionMode::Derive
+                && stage_heads.contains_key(&token.result_artifact_id)
+            {
+                return Err(derived_result_not_new());
             }
             for (index, source) in token.source_artifact_ids.iter().enumerate() {
                 let state = states.get(source).ok_or_else(|| {
@@ -3803,6 +4354,18 @@ pub fn rebuild(
                         "artifact_lineage_error",
                         "incomplete or stale transition chain",
                     ));
+                }
+                if let Some(current_head) = stage_heads.get(source) {
+                    if !token
+                        .parent_transition_token_ids
+                        .iter()
+                        .any(|parent| parent == current_head)
+                    {
+                        return Err(m8_error(
+                            "artifact_lineage_error",
+                            "transition must cite the current stage parent token",
+                        ));
+                    }
                 }
             }
             let result_registration = registrations_by_id
@@ -3835,9 +4398,13 @@ pub fn rebuild(
                 .ok_or_else(|| m8_error("artifact_reference_error", "missing result state"))?;
             result.recognized_stage = token.to_stage.clone();
             result.identity_status = token.identity_status_after.clone();
+            stage_heads.insert(
+                token.result_artifact_id.clone(),
+                token.transition_token_id.clone(),
+            );
         }
     }
-    Ok(states)
+    Ok((states, stage_heads))
 }
 
 pub fn rebuild_with_lifecycle(
@@ -3871,10 +4438,17 @@ pub fn rebuild_with_lifecycle(
 
 /// Rebuild every M8 materialized view from committed ledger payloads. Existing
 /// files are overwritten deliberately; they never participate in reconstruction.
-pub fn rebuild_materialized_views(
-    root: &Path,
-    actor: &str,
-) -> Result<BTreeMap<String, ArtifactState>, ForgeError> {
+/// The verified state of every registered artifact, with the records it came from.
+pub struct VerifiedArtifacts {
+    pub registrations: Vec<ArtifactRegistrationRecord>,
+    pub tokens: Vec<TransitionToken>,
+    pub lifecycle: Vec<ArtifactLifecycleRecord>,
+    pub states: BTreeMap<String, ArtifactState>,
+}
+
+/// Verify the ledger and rebuild artifact state from it, attestations included.
+/// Read-only: [`rebuild_materialized_views`] writes the views from the same state.
+pub fn verified_artifacts(root: &Path, actor: &str) -> Result<VerifiedArtifacts, ForgeError> {
     let stream = LedgerStream::open(root, "artifact-ip", actor)?;
     stream.verify()?;
     let entries = stream.read_entries()?;
@@ -3927,6 +4501,19 @@ pub fn rebuild_materialized_views(
             state.identity_status = IdentityStatus::Attested;
         }
     }
+    Ok(VerifiedArtifacts {
+        registrations,
+        tokens,
+        lifecycle,
+        states,
+    })
+}
+
+pub fn rebuild_materialized_views(
+    root: &Path,
+    actor: &str,
+) -> Result<BTreeMap<String, ArtifactState>, ForgeError> {
+    let states = verified_artifacts(root, actor)?.states;
     let mut catalog = Vec::new();
     for state in states.values() {
         serde_json::to_writer(&mut catalog, state)?;

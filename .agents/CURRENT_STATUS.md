@@ -1,24 +1,19 @@
 # Current status
 
-**Status revision:** 593
+**Status revision:** 611
 
-**Stage:** PR #284: a CLI run no longer replaces the cell's active policy
+**Stage:** Artifact-IP and Prime over ACP: PR #292 review comments
 
-**Summary:** sea-forge run wrote its --policy bundle over authority/active-policy.json, so later approvals and unattended passes in the cell were decided by it. The CLI and the server now share one rule (sea-forge-authority active_policy): a run fills the file in only while the cell has none, and `sea-forge policy install` replaces it.
+**Summary:** Four minor CodeRabbit findings fixed: transition case events carry their real run ID, the recorded executable follows the last PATH entry like the launcher, a claim on the workspace itself covers the changes in it, and the semaphore test can no longer pass through a client timeout.
 
 **Verified:**
 
-- Remote build worker 20261223-190353-3a0131: sea-forge-cli and sea-forge-authority all targets, 660 passed; the 2 failures were in the new test file and are fixed
-- Remote build worker 20261223-192507-27ecc4: sea-forge-authority and sea-forge-cli lib, active_policy_cli and conformance_m3, 77 passed, after the independent review's two findings (relative policy sources, a copy left by a failed install)
+- cargo test: case-runner 99 passed; server 886 passed, 2 failed on this WSL host only (t04_3, t12_6: a closed port times out here)
+- CI on the previous head 15a2527e: every check passed, those two tests and macOS included
+- cargo clippy --all-targets -D warnings on both crates: clean
 
 **Limits:**
 
-- The server's own tests of the shared rule run in CI, not yet locally
-- A cell whose policy an earlier CLI run replaced keeps that policy until an operator installs another
+- Prime is qualified only in the local posture: the user's own account, no sandbox, Jetson models.
 
-**Next:** CI and review of the pull request, then merge.
-
-**Evidence:**
-
-- crates/sea-forge-cli/tests/active_policy_cli.rs
-- crates/sea-forge-authority/src/active_policy.rs
+**Next:** Merge PR #292 on green CI. #149 and #135 wait for the owner's Tailscale passkey test; #293 is the cross-repository follow-up.

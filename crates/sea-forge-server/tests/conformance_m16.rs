@@ -304,6 +304,27 @@ fn acp_fixture_child() {
                         }
                     }
                 }));
+                if mode == "claims" {
+                    std::fs::write("actual.txt", "changed").unwrap();
+                    std::fs::write("silent.txt", "changed").unwrap();
+                    // Ledger records refuse text like this; an agent must not use it to
+                    // make an episode lose its evidence.
+                    std::fs::write("password=hunter2.txt", "changed").unwrap();
+                    write_rpc(json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {"sessionId": session_id, "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "tool-1",
+                            "status": "completed",
+                            "locations": [
+                                {"path": "actual.txt"},
+                                {"path": "claimed.txt"},
+                                {"path": "password=hunter2.txt"}
+                            ]
+                        }}
+                    }));
+                }
                 write_rpc(json!({
                     "jsonrpc": "2.0",
                     "id": 900,
@@ -543,6 +564,89 @@ async fn t16_1_portable_acp_session_commits_transcript_evidence() {
         .iter()
         .any(|e| e.record_kind == "agent_task_evidence"));
     assert!(records.iter().any(|e| e.record_kind == "acp_session"));
+}
+
+/// #121: an agent that is not installed is a typed refusal, not a settled run, and it
+/// leaves the cell able to run the next agent.
+#[tokio::test]
+async fn t16_1_a_missing_agent_executable_is_refused_and_the_cell_still_works() {
+    let root = tempfile::tempdir().unwrap();
+    write_policy(root.path(), true);
+    let mut config = server_config(root.path(), "read", "normal");
+    let installed = std::mem::replace(
+        &mut config.agent.endpoints[0].argv,
+        vec![root.path().join("not-installed").display().to_string()],
+    );
+    let (case, run) = (case_id().unwrap(), run_id().unwrap());
+    let refused = delegation::execute_with_control(
+        &config,
+        DelegationRequest {
+            endpoint_id: ENDPOINT,
+            instruction: "portable ACP task",
+            model: None,
+            max_turns: 8,
+            token_budget: None,
+            criteria: SettlementCriteria::default(),
+            policy_path: "policy.yaml",
+            entity: "operator_local",
+            process: "conformance_m16",
+            ..Default::default()
+        },
+        &EnvironmentCredentialResolver,
+        DelegationEpisodeContext::planned(&case, "item_acp", &run),
+        || false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.class(), "agent_endpoint_error", "{refused}");
+
+    config.agent.endpoints[0].argv = installed;
+    let (_, result) = execute_fixture(&config, &case_id().unwrap()).await;
+    assert_eq!(result.settlement, SettlementStatus::Accepted, "{result:?}");
+}
+
+/// #121: ACP events are claims. The host records what really changed and which
+/// executable ran, and lists every difference.
+#[tokio::test]
+async fn t16_1_acp_file_claims_are_checked_against_the_workspace() {
+    let (root, case, run, result) = run_fixture("edit", "claims", true).await;
+    assert_eq!(result.settlement, SettlementStatus::Accepted, "{result:?}");
+    let records = entries(root.path(), &case);
+    assert!(records
+        .iter()
+        .any(|entry| entry.record_kind == "agent_task_evidence"));
+    let record = &records
+        .iter()
+        .find(|entry| entry.record_kind == "acp_host_observation")
+        .expect("the host observation is ledgered")
+        .payload;
+    assert_eq!(record["complete"], true);
+    assert_eq!(record["changed_files"], 3);
+    assert_eq!(record["claimed_not_observed"], 1);
+    assert_eq!(record["observed_not_claimed"], 1);
+    let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert_eq!(
+        record["executable"]["sha256"],
+        sea_forge_evidence::sha256_file(&this).unwrap()
+    );
+
+    let details = std::fs::read(root.path().join(record["details_ref"].as_str().unwrap())).unwrap();
+    assert_eq!(
+        record["details_sha256"],
+        sea_forge_evidence::sha256_bytes(&details)
+    );
+    // Names pass the transcript's own redaction, which removes the marker word.
+    assert!(!String::from_utf8_lossy(&details).contains("password"));
+    let details: Value = serde_json::from_slice(&details).unwrap();
+    assert_eq!(
+        details["workspace"]["claimed_not_observed"],
+        json!(["claimed.txt"])
+    );
+    assert_eq!(
+        details["workspace"]["observed_not_claimed"],
+        json!(["silent.txt"])
+    );
+    assert_eq!(record["run_id"], run);
 }
 
 #[tokio::test]

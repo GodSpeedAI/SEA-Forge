@@ -208,6 +208,7 @@ fn input(
         TransitionKind::Synthesize => (ArtifactStage::Cognitive, ArtifactStage::Intellectual),
         TransitionKind::Productize => (ArtifactStage::Intellectual, ArtifactStage::Product),
         TransitionKind::Capitalize => (ArtifactStage::Product, ArtifactStage::Capital),
+        TransitionKind::Demote => (ArtifactStage::Product, ArtifactStage::Intellectual),
     };
     TransitionInput {
         transition_token_id: id.into(),
@@ -268,7 +269,8 @@ fn input(
         attestation_ref: None,
         degraded_controls: vec![],
         case_id: "case_source".into(),
-        run_id: "run_transition".into(),
+        run_id: format!("run_{id}"),
+        operation_id: Some(format!("op_{id}")),
         plan_item_id: "transition".into(),
         created_at: "2026-07-15T00:01:00Z".into(),
     }
@@ -623,6 +625,7 @@ fn authorized_transition(
         TransitionKind::Synthesize => "synthesize",
         TransitionKind::Productize => "productize",
         TransitionKind::Capitalize => "capitalize",
+        TransitionKind::Demote => "demote",
     };
     let from_stage = match input.from_stage {
         ArtifactStage::Cognitive => "cognitive",
@@ -753,6 +756,7 @@ fn authority_sequence(input: &TransitionInput) -> usize {
         TransitionKind::Synthesize => 1,
         TransitionKind::Productize => 2,
         TransitionKind::Capitalize => 3,
+        TransitionKind::Demote => 4,
     }
 }
 
@@ -768,6 +772,7 @@ fn ledgered_chain_through_product(
         VerifiedArtifactRegistrationInput {
             name: format!("{artifact_id}.sea"),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -870,6 +875,7 @@ fn attempt_synthesize_with_metadata(
         VerifiedArtifactRegistrationInput {
             name: "metadata.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -1151,6 +1157,7 @@ fn conformance_m8_pending_transition_is_idempotent_and_terminal_is_final() {
             &evidence(descriptor("art_pending", "pending")),
             "pending.sea".into(),
             "1".into(),
+            Some("rights@1".into()),
             "case_source".into(),
             vec![],
             "now".into(),
@@ -1220,6 +1227,7 @@ fn conformance_m8_registration_only_accepts_verified_descriptor_evidence() {
         &evidence(original.clone()),
         "model.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case_source".into(),
         vec![],
         "now".into(),
@@ -1245,6 +1253,7 @@ fn conformance_m8_registration_only_accepts_verified_descriptor_evidence() {
         &stdout,
         "x".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into()
@@ -1256,6 +1265,7 @@ fn conformance_m8_registration_only_accepts_verified_descriptor_evidence() {
         &arbitrary,
         "x".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into()
@@ -1268,6 +1278,7 @@ fn derive_input_with_two_sources() -> (TransitionInput, Vec<ArtifactRegistration
         &evidence(descriptor("art_derive_a", "derive-a")),
         "derive-a.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case_source".into(),
         vec![],
         "now".into(),
@@ -1277,6 +1288,7 @@ fn derive_input_with_two_sources() -> (TransitionInput, Vec<ArtifactRegistration
         &evidence(descriptor("art_derive_b", "derive-b")),
         "derive-b.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case_source".into(),
         vec![],
         "now".into(),
@@ -1324,6 +1336,7 @@ fn conformance_m8_registration_resolves_evidence_from_verified_ledger_not_caller
         VerifiedArtifactRegistrationInput {
             name: "unledgered.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -1457,6 +1470,7 @@ fn conformance_m8_promote_derive_product_capital_and_rebuild_are_governed() {
         VerifiedArtifactRegistrationInput {
             name: "model.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -1481,6 +1495,7 @@ fn conformance_m8_promote_derive_product_capital_and_rebuild_are_governed() {
         VerifiedArtifactRegistrationInput {
             name: "package".into(),
             version: "2".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![cognitive.artifact_id.clone()],
             created_at: "now".into(),
@@ -1521,6 +1536,46 @@ fn conformance_m8_promote_derive_product_capital_and_rebuild_are_governed() {
         state[&product.artifact_id].recognized_stage,
         ArtifactStage::Capital
     );
+
+    // A derivation cannot overwrite the stage of an artifact that already has one.
+    let established = transition(input(
+        "tok_established",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &product,
+        &product.artifact_id,
+        product.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let error = rebuild(
+        &[cognitive.clone(), product.clone()],
+        &[
+            product_token.clone(),
+            intellectual.clone(),
+            established.clone(),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("must not already have"),
+        "{error}"
+    );
+
+    // Naming a parent twice does not make a different set of parents.
+    let mut twice = input(
+        "tok_product_again",
+        TransitionKind::Productize,
+        TransitionMode::Derive,
+        &cognitive,
+        &product.artifact_id,
+        product.content_identity.clone(),
+        vec!["tok_int".into(), "tok_int".into()],
+    );
+    let error = transition(twice.clone()).unwrap_err();
+    assert!(error.to_string().contains("more than once"), "{error}");
+    twice.parent_transition_token_ids.pop();
+    transition(twice).unwrap();
 
     let mut intellectual_input = input(
         "tok_int",
@@ -1617,6 +1672,7 @@ fn conformance_m8_rejects_teleport_before_transform_and_dag_corruption() {
         &evidence(descriptor("art_model", "abc")),
         "model".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case_source".into(),
         vec![],
         "now".into(),
@@ -1780,6 +1836,7 @@ fn conformance_m8_attestation_required_and_degraded() {
         &evidence(descriptor("art_model", "abc")),
         "model".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -1828,6 +1885,7 @@ fn conformance_m8_degraded_attestation_never_invents_missing_controls() {
         &evidence(descriptor("art_degraded", "degraded")),
         "degraded.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -1848,6 +1906,7 @@ fn conformance_m8_forged_attestation_action_cannot_reach_backend() {
         &evidence(descriptor("art_forged", "forged")),
         "forged.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -1880,6 +1939,7 @@ fn conformance_m8_attested_cognitive_stays_cognitive_and_controls_are_explicit()
         &evidence(descriptor("art_cognitive", "cognitive")),
         "cognitive.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -1940,6 +2000,7 @@ fn conformance_m8_attested_token_resolves_ledger_record() {
         VerifiedArtifactRegistrationInput {
             name: "attested.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2001,6 +2062,7 @@ fn conformance_m8_pre_mint_token_requires_explicit_controls() {
         VerifiedArtifactRegistrationInput {
             name: "pre-mint.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2070,6 +2132,7 @@ fn conformance_m8_unresolved_governance_reference_rejects_transition() {
         VerifiedArtifactRegistrationInput {
             name: "hostile.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2120,6 +2183,7 @@ fn conformance_m8_rebuild_rejects_allow_for_substituted_transition_action() {
         VerifiedArtifactRegistrationInput {
             name: "substituted.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2170,6 +2234,7 @@ fn conformance_m8_value_evidence_acceptance_is_derived_from_sources() {
         VerifiedArtifactRegistrationInput {
             name: "root.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2188,6 +2253,7 @@ fn conformance_m8_value_evidence_acceptance_is_derived_from_sources() {
         VerifiedArtifactRegistrationInput {
             name: "product.sea".into(),
             version: "2".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![cognitive.artifact_id.clone()],
             created_at: "now".into(),
@@ -2339,6 +2405,7 @@ fn conformance_m8_rebuild_rejects_approval_for_unrelated_decision_and_criteria()
         VerifiedArtifactRegistrationInput {
             name: "approval-binding.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2542,6 +2609,7 @@ fn conformance_m8_non_cognitive_multi_source_requires_parent_for_each_source() {
         descriptor: descriptor("art_omitted_root", "omitted-root"),
         name: "root.sea".into(),
         version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
         source_evidence_refs: vec!["evi_root".into()],
         source_run_ids: vec!["run_root".into()],
         case_id: "case_source".into(),
@@ -2556,6 +2624,7 @@ fn conformance_m8_non_cognitive_multi_source_requires_parent_for_each_source() {
         descriptor: descriptor("art_omitted_a", "omitted-a"),
         name: "a.sea".into(),
         version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
         source_evidence_refs: vec!["evi_a".into()],
         source_run_ids: vec!["run_root".into()],
         case_id: "case_source".into(),
@@ -2568,6 +2637,7 @@ fn conformance_m8_non_cognitive_multi_source_requires_parent_for_each_source() {
         descriptor: descriptor("art_omitted_b", "omitted-b"),
         name: "b.sea".into(),
         version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
         source_evidence_refs: vec!["evi_b".into()],
         source_run_ids: vec!["run_root".into()],
         case_id: "case_source".into(),
@@ -2580,6 +2650,7 @@ fn conformance_m8_non_cognitive_multi_source_requires_parent_for_each_source() {
         descriptor: descriptor("art_omitted_result", "omitted-result"),
         name: "result.sea".into(),
         version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
         source_evidence_refs: vec!["evi_result".into()],
         source_run_ids: vec!["run_root".into()],
         case_id: "case_source".into(),
@@ -2670,6 +2741,7 @@ fn conformance_m8_rebuild_rejects_attestation_without_exact_authority_binding() 
         VerifiedArtifactRegistrationInput {
             name: "binding.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2788,6 +2860,7 @@ fn content_changing_capitalize_rejected() {
         &evidence(descriptor("art_change", "change")),
         "change.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -2828,6 +2901,7 @@ fn attestation_without_passed_maturity_gate_leaves_stage_unchanged() {
         &evidence(descriptor("art_identity_only", "identity")),
         "identity.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -2861,6 +2935,7 @@ fn exact_transition_grant_cannot_be_reused_for_substituted_input() {
         VerifiedArtifactRegistrationInput {
             name: "exact.sea".into(),
             version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
             case_id: "case_source".into(),
             derived_from: vec![],
             created_at: "now".into(),
@@ -2907,6 +2982,7 @@ fn all_source_licenses_must_match_transition_policy() {
         &evidence(descriptor("art_license_a", "a")),
         "a.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -2918,6 +2994,7 @@ fn all_source_licenses_must_match_transition_policy() {
         &evidence(second_descriptor),
         "b.sea".into(),
         "1".into(),
+        Some("rights@1".into()),
         "case".into(),
         vec![],
         "now".into(),
@@ -3128,4 +3205,1080 @@ fn value_source_record(kind: &str) -> ValueEvidenceSourceRecord {
         created_at: "now".into(),
         record_hash: String::new(),
     }
+}
+
+#[test]
+fn ip5_other_artifact_type_refused_at_registration_while_legacy_record_deserializes() {
+    let mut desc = descriptor("art_other", "other_seed");
+    desc.artifact_type = ArtifactType::Other;
+    let err = register(ArtifactRegistrationInput {
+        descriptor: desc,
+        name: "other.bin".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_1".into()],
+        source_run_ids: vec!["run_1".into()],
+        case_id: "case_1".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("IP-5"),
+        "expected IP-5 refusal for ArtifactType::Other, got: {err}"
+    );
+
+    // Stored legacy record with artifact_type="other" and no rights_profile_ref still deserializes.
+    let valid = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_legacy", "legacy_seed"),
+        name: "legacy.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_1".into()],
+        source_run_ids: vec!["run_1".into()],
+        case_id: "case_1".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let mut legacy_json = serde_json::to_value(&valid).unwrap();
+    legacy_json["artifact_type"] = serde_json::json!("other");
+    legacy_json
+        .as_object_mut()
+        .unwrap()
+        .remove("rights_profile_ref");
+    let decoded: ArtifactRegistrationRecord = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(decoded.artifact_type, ArtifactType::Other);
+    assert_eq!(decoded.rights_profile_ref, None);
+}
+
+#[test]
+fn ip6_registration_requires_non_empty_rights_profile_ref() {
+    for missing in [None, Some(String::new()), Some("   ".into())] {
+        let err = register(ArtifactRegistrationInput {
+            descriptor: descriptor("art_no_rights", "no_rights_seed"),
+            name: "no_rights.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: missing,
+            source_evidence_refs: vec!["evi_1".into()],
+            source_run_ids: vec!["run_1".into()],
+            case_id: "case_1".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("IP-6"),
+            "expected IP-6 refusal for missing rights_profile_ref, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn ip4_demote_lowers_stage_as_forward_transition_and_rejects_illegal_demote() {
+    let reg = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_demote", "demote_seed"),
+        name: "demote.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_1".into()],
+        source_run_ids: vec!["run_1".into()],
+        case_id: "case_1".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+
+    let t_syn = transition(input(
+        "tok_syn",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let t_prod = transition(input(
+        "tok_prod",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![t_syn.transition_token_id.clone()],
+    ))
+    .unwrap();
+
+    // Forward Demote: Product -> Intellectual
+    let mut demote_in = input(
+        "tok_demote_1",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![t_prod.transition_token_id.clone()],
+    );
+    demote_in.from_stage = ArtifactStage::Product;
+    demote_in.to_stage = ArtifactStage::Intellectual;
+    let t_demote_1 = transition(demote_in).unwrap();
+
+    let states = rebuild(
+        std::slice::from_ref(&reg),
+        &[t_syn.clone(), t_prod.clone(), t_demote_1.clone()],
+    )
+    .unwrap();
+    assert_eq!(
+        states[&reg.artifact_id].recognized_stage,
+        ArtifactStage::Intellectual
+    );
+
+    // Second forward Demote: Intellectual -> Cognitive
+    let mut demote_in_2 = input(
+        "tok_demote_2",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![t_demote_1.transition_token_id.clone()],
+    );
+    demote_in_2.from_stage = ArtifactStage::Intellectual;
+    demote_in_2.to_stage = ArtifactStage::Cognitive;
+    let t_demote_2 = transition(demote_in_2).unwrap();
+
+    let states_2 = rebuild(
+        std::slice::from_ref(&reg),
+        &[t_syn, t_prod.clone(), t_demote_1, t_demote_2],
+    )
+    .unwrap();
+    assert_eq!(
+        states_2[&reg.artifact_id].recognized_stage,
+        ArtifactStage::Cognitive
+    );
+
+    // Upward Demote (Intellectual -> Product) must be refused.
+    let mut bad_up = input(
+        "tok_demote_up",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![t_prod.transition_token_id.clone()],
+    );
+    bad_up.from_stage = ArtifactStage::Intellectual;
+    bad_up.to_stage = ArtifactStage::Product;
+    assert!(transition(bad_up).is_err());
+
+    // Derive-mode Demote must be refused.
+    let mut bad_derive = input(
+        "tok_demote_derive",
+        TransitionKind::Demote,
+        TransitionMode::Derive,
+        &reg,
+        "art_demote_copy",
+        "sha256:other".into(),
+        vec![t_prod.transition_token_id],
+    );
+    bad_derive.from_stage = ArtifactStage::Product;
+    bad_derive.to_stage = ArtifactStage::Intellectual;
+    assert!(transition(bad_derive).is_err());
+}
+
+#[test]
+fn ip3_per_transition_operation_id_and_run_id_enforced() {
+    let reg = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_ip3", "ip3_seed"),
+        name: "ip3.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_1".into()],
+        source_run_ids: vec!["run_1".into()],
+        case_id: "case_1".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+
+    // Missing operation_id is refused.
+    let mut missing_op = input(
+        "tok_ip3_missing",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    missing_op.operation_id = None;
+    assert!(transition(missing_op).is_err());
+
+    // Valid Synthesize establishes run_tok_ip3_1 / op_tok_ip3_1.
+    let t1 = transition(input(
+        "tok_ip3_1",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+
+    // Reusing run_id on a second transition is refused by validate_before_transform
+    // without invoking the transform closure.
+    let mut dup_run = input(
+        "tok_ip3_2",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![t1.transition_token_id.clone()],
+    );
+    dup_run.run_id = t1.run_id.clone();
+    let prod_profile = profile(TransitionKind::Productize);
+    let mut run_transform_called = false;
+    let err_run = validate_before_transform(
+        &dup_run,
+        std::slice::from_ref(&reg),
+        std::slice::from_ref(&t1),
+        &prod_profile,
+        || {
+            run_transform_called = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(
+        !run_transform_called,
+        "transform must not run on run_id reuse"
+    );
+    assert!(err_run.to_string().contains("IP-3"), "got: {err_run}");
+
+    // Reusing operation_id on a second transition is refused by validate_before_transform
+    // without invoking the transform closure.
+    let mut dup_op = input(
+        "tok_ip3_3",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![t1.transition_token_id.clone()],
+    );
+    dup_op.operation_id = t1.operation_id.clone();
+    let mut op_transform_called = false;
+    let err_op = validate_before_transform(&dup_op, &[reg], &[t1], &prod_profile, || {
+        op_transform_called = true;
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(
+        !op_transform_called,
+        "transform must not run on operation_id reuse"
+    );
+    assert!(err_op.to_string().contains("IP-3"), "got: {err_op}");
+}
+
+#[test]
+fn ip4_demote_enforces_current_parent_and_allows_authority_policy() {
+    // Authority policy accepts governed Demote rules and SOD rules.
+    let policy_yaml = r#"version: "0.1"
+rules:
+  - name: demote_product_to_intellectual
+    verdict: allow
+    actor_role: operator
+    operation_kind: transition_artifact_stage
+    transition_kind: demote
+    from_stage: product
+    to_stage: intellectual
+    modes: [promote]
+    gate_profile_ref: demote@1
+    required_settlement_strength: local
+    qualifying_value_evidence_kinds: []
+    requires_approval: false
+    license_allowlist: [internal]
+sod_rules:
+  - name: demote_sod
+    requester_role: operator
+    approver_role: R-SO
+    operation_kind: transition_artifact_stage
+    transition_kind: demote
+    allow_same_principal: false
+"#;
+    let bundle: sea_forge_authority::AuthorityPolicyBundle =
+        sea_forge_core::yaml::from_str(policy_yaml).expect("demote authority policy must parse");
+    let actor = sea_forge_core::types::Actor {
+        actor_id: "operator".into(),
+        role: sea_forge_core::types::ActorRole::Operator,
+    };
+    let binding = bundle.resolve_identity(&actor.actor_id, actor.role.clone());
+    let engine = sea_forge_authority::PolicyAuthorityEngine::new(bundle)
+        .expect("demote authority policy must validate");
+    let reg = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_demote_parent", "demote_parent_seed"),
+        name: "demote_parent.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_1".into()],
+        source_run_ids: vec!["run_1".into()],
+        case_id: "case_1".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let s1 = transition(input(
+        "tok_s1",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let p1 = transition(input(
+        "tok_p1",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![s1.transition_token_id.clone()],
+    ))
+    .unwrap();
+    let mut demote_in = input(
+        "tok_d1",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![p1.transition_token_id.clone()],
+    );
+    demote_in.from_stage = ArtifactStage::Product;
+    demote_in.to_stage = ArtifactStage::Intellectual;
+    let mut demote_profile = profile(TransitionKind::Demote);
+    demote_profile.profile_ref = "demote@1".into();
+    demote_profile.qualifying_value_evidence_kinds.clear();
+    demote_in.gate_profile_ref = demote_profile.profile_ref.clone();
+    demote_in.gate_profile_hash = sea_forge_ledger::types::hash_canonical(&demote_profile).unwrap();
+    let action = canonical_transition_action(
+        &demote_in,
+        std::slice::from_ref(&reg.license),
+        &demote_profile,
+    );
+    let decision = engine
+        .evaluate(sea_forge_authority::AuthorityEvaluation {
+            actor: &actor,
+            binding,
+            run_id: "run_20261224T200000Z_demote",
+            case_id: "case_demote",
+            plan_item_id: "transition",
+            sequence: 1,
+            action: &action,
+            workspace_root: std::path::Path::new("/tmp/workspace"),
+            evidence_refs: vec![],
+            artifacts_root: None,
+            timeout_secs: None,
+            env_keys: std::collections::BTreeSet::new(),
+            opa_candidate: None,
+            environment: None,
+        })
+        .expect("governed demote evaluation must succeed");
+    assert_eq!(decision.verdict, sea_forge_core::types::Verdict::Escalate);
+    let d1 = transition(demote_in).unwrap();
+
+    // Stale parent (s1 instead of d1) is refused BEFORE transform runs.
+    let stale_prod = input(
+        "tok_p_stale",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![s1.transition_token_id.clone()],
+    );
+    let prod_profile = profile(TransitionKind::Productize);
+    let history = vec![s1.clone(), p1.clone(), d1.clone()];
+    let mut stale_ran = false;
+    let err = validate_before_transform(
+        &stale_prod,
+        std::slice::from_ref(&reg),
+        &history,
+        &prod_profile,
+        || {
+            stale_ran = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(!stale_ran, "transform must not run for stale parent");
+    assert!(
+        err.to_string().contains("current stage parent"),
+        "got: {err}"
+    );
+
+    // Valid re-promotion citing d1 succeeds and rebuilds cleanly.
+    let valid_prod = input(
+        "tok_p2",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![d1.transition_token_id.clone()],
+    );
+    validate_before_transform(
+        &valid_prod,
+        std::slice::from_ref(&reg),
+        &history,
+        &prod_profile,
+        || Ok(()),
+    )
+    .unwrap();
+    let p2 = transition(valid_prod).unwrap();
+    let states = rebuild(
+        std::slice::from_ref(&reg),
+        &[s1.clone(), p1.clone(), d1.clone(), p2],
+    )
+    .unwrap();
+    assert_eq!(
+        states[&reg.artifact_id].recognized_stage,
+        ArtifactStage::Product
+    );
+
+    // Demoting to Cognitive requires re-Synthesize to cite the demotion parent, not empty parents.
+    let mut d0_in = input(
+        "tok_d0",
+        TransitionKind::Demote,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![d1.transition_token_id.clone()],
+    );
+    d0_in.from_stage = ArtifactStage::Intellectual;
+    d0_in.to_stage = ArtifactStage::Cognitive;
+    let d0 = transition(d0_in).unwrap();
+    let synth_profile = profile(TransitionKind::Synthesize);
+    let empty_resynth = input(
+        "tok_s_empty",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    let history_cog = vec![s1.clone(), p1.clone(), d1.clone(), d0.clone()];
+    let mut empty_resynth_ran = false;
+    assert!(validate_before_transform(
+        &empty_resynth,
+        std::slice::from_ref(&reg),
+        &history_cog,
+        &synth_profile,
+        || {
+            empty_resynth_ran = true;
+            Ok(())
+        },
+    )
+    .is_err());
+    assert!(
+        !empty_resynth_ran,
+        "transform must not run on rejected Cognitive re-synthesis"
+    );
+    let valid_resynth = input(
+        "tok_s2",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![d0.transition_token_id.clone()],
+    );
+    let s2 = transition(valid_resynth).unwrap();
+    let states = rebuild(std::slice::from_ref(&reg), &[s1, p1, d1, d0, s2]).unwrap();
+    assert_eq!(
+        states[&reg.artifact_id].recognized_stage,
+        ArtifactStage::Intellectual
+    );
+}
+
+#[test]
+fn rebuild_fork_key_preserves_artifact_and_parent_boundaries() {
+    let reg_ab = register(ArtifactRegistrationInput {
+        descriptor: descriptor("a:b", "ab_seed"),
+        name: "ab.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_ab".into()],
+        source_run_ids: vec!["run_ab".into()],
+        case_id: "case_ab".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let reg_a = register(ArtifactRegistrationInput {
+        descriptor: descriptor("a", "a_seed"),
+        name: "a.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec!["evi_a".into()],
+        source_run_ids: vec!["run_a".into()],
+        case_id: "case_a".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+    let s_ab = transition(input(
+        "c",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg_ab,
+        &reg_ab.artifact_id,
+        reg_ab.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let p_ab = transition(input(
+        "tok_p_ab",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg_ab,
+        &reg_ab.artifact_id,
+        reg_ab.content_identity.clone(),
+        vec!["c".into()],
+    ))
+    .unwrap();
+    let s_a = transition(input(
+        "b:c",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg_a,
+        &reg_a.artifact_id,
+        reg_a.content_identity.clone(),
+        vec![],
+    ))
+    .unwrap();
+    let p_a = transition(input(
+        "tok_p_a",
+        TransitionKind::Productize,
+        TransitionMode::Promote,
+        &reg_a,
+        &reg_a.artifact_id,
+        reg_a.content_identity.clone(),
+        vec!["b:c".into()],
+    ))
+    .unwrap();
+    let states = rebuild(&[reg_ab, reg_a], &[s_ab, p_ab, s_a, p_a]).unwrap();
+    assert_eq!(states["a:b"].recognized_stage, ArtifactStage::Product);
+    assert_eq!(states["a"].recognized_stage, ArtifactStage::Product);
+}
+
+#[test]
+fn ip9_external_gate_outputs_enter_as_evidence_only_never_as_authority() {
+    let reg = register(ArtifactRegistrationInput {
+        descriptor: descriptor("art_ip9", "ip9_seed"),
+        name: "ip9.sea".into(),
+        version: "1".into(),
+        rights_profile_ref: Some("rights@1".into()),
+        source_evidence_refs: vec![
+            "gauntlet:gate_eval:run_42".into(),
+            "swe_seed:learning_proposal:prop_7".into(),
+        ],
+        source_run_ids: vec!["run_ip9".into()],
+        case_id: "case_ip9".into(),
+        derived_from: vec![],
+        created_at: "now".into(),
+    })
+    .unwrap();
+
+    // External gate results may be cited in evidence_refs.
+    let mut as_evidence = input(
+        "tok_ip9_ok",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    as_evidence
+        .evidence_refs
+        .push("gauntlet:gate_eval:run_42".into());
+    as_evidence
+        .evidence_refs
+        .push("swe_seed:learning_proposal:prop_7".into());
+    assert!(transition(as_evidence).is_ok());
+
+    // Gauntlet's Promoted ledger is refused as authority_decision_refs.
+    let mut bad_auth = input(
+        "tok_ip9_bad_auth",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_auth.authority_decision_refs = vec!["gauntlet:promoted:rev_1".into()];
+    let err = transition(bad_auth).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+
+    // Gauntlet's Promoted ledger is refused as settlement_ref.
+    let mut bad_settle = input(
+        "tok_ip9_bad_settle",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_settle.settlement_ref = "gauntlet_promotion_ledger:entry_9".into();
+    let err = transition(bad_settle).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+
+    // SWE_SEED's internal promotion decision is refused as approval_ref and strong_declaration_refs.
+    let mut bad_decl = input(
+        "tok_ip9_bad_decl",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_decl.strong_declaration_refs = vec!["swe_seed_promoted:prop_7".into()];
+    let err = transition(bad_decl).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+
+    let mut bad_approval = input(
+        "tok_ip9_bad_approval",
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &reg,
+        &reg.artifact_id,
+        reg.content_identity.clone(),
+        vec![],
+    );
+    bad_approval.approval_ref = Some("gauntlet_promoted:rev_2".into());
+    let err = transition(bad_approval).unwrap_err();
+    assert!(err.to_string().contains("IP-9"), "got: {err}");
+}
+
+#[test]
+fn x11_per_artifact_cas_pin_enforces_expected_digest_and_uniqueness() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+
+    // Unregistered artifact is refused before writing any pin.
+    let err_unreg = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: "art_missing".into(),
+            expected_digest: None,
+            new_digest: "sha256:v1".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_0".into(),
+            operation_id: "op_pin_0".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_unreg.to_string().contains("not registered"),
+        "got: {err_unreg}"
+    );
+
+    let desc = descriptor("art_cas_pin", "seed_v1");
+    let ev = commit_artifact_evidence(root, "operator", desc);
+    let reg = append_registration(
+        root,
+        "operator",
+        &ev.evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: "cas.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
+            case_id: "case_pin".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        },
+    )
+    .unwrap();
+    assert!(current_artifact_pin(root, &reg.artifact_id)
+        .unwrap()
+        .is_none());
+
+    // Initial CAS pin with mismatched expected_digest is refused.
+    let err_init_mismatch = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:stale".into()),
+            new_digest: "sha256:v1".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_1".into(),
+            operation_id: "op_pin_1".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_init_mismatch.to_string().contains("X11"),
+        "got: {err_init_mismatch}"
+    );
+    assert!(current_artifact_pin(root, &reg.artifact_id)
+        .unwrap()
+        .is_none());
+
+    // Initial CAS pin with expected_digest: None succeeds.
+    let pin1 = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: None,
+            new_digest: "sha256:v1".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_1".into(),
+            operation_id: "op_pin_1".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(pin1.active_digest, "sha256:v1");
+    assert_eq!(
+        current_artifact_pin(root, &reg.artifact_id)
+            .unwrap()
+            .unwrap()
+            .active_digest,
+        "sha256:v1"
+    );
+
+    // Advancing with matching expected_digest succeeds.
+    let pin2 = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:v1".into()),
+            new_digest: "sha256:v2".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_2".into(),
+            operation_id: "op_pin_2".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(pin2.active_digest, "sha256:v2");
+
+    // Stale expected_digest ("sha256:v1" when current is "sha256:v2") refuses with zero write.
+    let err_stale = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:v1".into()),
+            new_digest: "sha256:v3".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_3".into(),
+            operation_id: "op_pin_3".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(err_stale.to_string().contains("X11"), "got: {err_stale}");
+    assert_eq!(
+        current_artifact_pin(root, &reg.artifact_id)
+            .unwrap()
+            .unwrap()
+            .active_digest,
+        "sha256:v2"
+    );
+
+    // Reusing an earlier operation_id is refused.
+    let err_dup_op = pin_artifact_cas(
+        root,
+        "operator",
+        ArtifactPinInput {
+            artifact_id: reg.artifact_id.clone(),
+            expected_digest: Some("sha256:v2".into()),
+            new_digest: "sha256:v3".into(),
+            case_id: "case_pin".into(),
+            run_id: "run_pin_4".into(),
+            operation_id: "op_pin_2".into(),
+            pinned_at: Some("now".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err_dup_op.to_string().contains("operation_id"),
+        "got: {err_dup_op}"
+    );
+}
+
+#[test]
+fn x11_concurrent_pins_from_one_digest_swap_once() {
+    const WRITERS: usize = 6;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (registration, _) = ledgered_chain_through_product(root, "art_pin_race");
+    let start = std::sync::Barrier::new(WRITERS);
+    let swapped = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let (start, artifact_id) = (&start, registration.artifact_id.clone());
+                scope.spawn(move || {
+                    start.wait();
+                    pin_artifact_cas(
+                        root,
+                        "operator",
+                        ArtifactPinInput {
+                            artifact_id,
+                            expected_digest: None,
+                            new_digest: format!("digest_{writer}"),
+                            case_id: "case_pin".into(),
+                            run_id: format!("run_pin_{writer}"),
+                            operation_id: format!("op_pin_{writer}"),
+                            pinned_at: None,
+                        },
+                    )
+                    .is_ok()
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap())
+            .filter(|swapped| *swapped)
+            .count()
+    });
+    assert_eq!(swapped, 1, "one pin wins from the same expected digest");
+}
+
+#[test]
+fn ip3_concurrent_transitions_with_one_operation_id_commit_once() {
+    const WRITERS: usize = 6;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (registration, tokens) = ledgered_chain_through_product(root, "art_race");
+    let before = committed_transitions(root);
+    let gate = profile(TransitionKind::Demote);
+    let prepared: Vec<_> = (0..WRITERS)
+        .map(|writer| {
+            let mut demote = input(
+                &format!("tok_race_{writer}"),
+                TransitionKind::Demote,
+                TransitionMode::Promote,
+                &registration,
+                &registration.artifact_id,
+                registration.content_identity.clone(),
+                vec![tokens.last().unwrap().transition_token_id.clone()],
+            );
+            demote.operation_id = Some("op_shared".into());
+            ledger_governance(root, &mut demote, &gate);
+            let authorization =
+                authorized_transition(root, &demote, std::slice::from_ref(&registration), &gate);
+            (authorization, demote)
+        })
+        .collect();
+    let start = std::sync::Barrier::new(WRITERS);
+    let committed = std::thread::scope(|scope| {
+        let writers: Vec<_> = prepared
+            .into_iter()
+            .map(|(authorization, demote)| {
+                let (start, registration, tokens, gate) = (&start, &registration, &tokens, &gate);
+                scope.spawn(move || {
+                    start.wait();
+                    append_transition(
+                        authorization,
+                        demote,
+                        std::slice::from_ref(registration),
+                        tokens,
+                        gate,
+                    )
+                    .is_ok()
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap())
+            .filter(|committed| *committed)
+            .count()
+    });
+    assert_eq!(committed, 1, "one writer owns the operation_id");
+    assert_eq!(committed_transitions(root), before + 1);
+    rebuild_materialized_views(root, "operator").unwrap();
+}
+
+fn committed_transitions(root: &std::path::Path) -> usize {
+    LedgerStream::open(root, "artifact-ip", "operator")
+        .unwrap()
+        .read_entries()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.record_kind == "artifact_transition")
+        .count()
+}
+
+#[test]
+fn a_committed_token_id_cannot_name_a_second_transition() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (_, tokens) = ledgered_chain_through_product(root, "art_token_a");
+    let registration = append_registration(
+        root,
+        "operator",
+        &commit_artifact_evidence(root, "operator", descriptor("art_token_b", "art_token_b"))
+            .evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: "b.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
+            case_id: "case_source".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        },
+    )
+    .unwrap();
+    let mut reused = input(
+        &tokens[0].transition_token_id,
+        TransitionKind::Synthesize,
+        TransitionMode::Promote,
+        &registration,
+        &registration.artifact_id,
+        registration.content_identity.clone(),
+        vec![],
+    );
+    reused.run_id = "run_reused_token".into();
+    reused.operation_id = Some("op_reused_token".into());
+    let gate = profile(TransitionKind::Synthesize);
+    ledger_governance(root, &mut reused, &gate);
+    let registrations = std::slice::from_ref(&registration);
+    let refused = append_transition(
+        authorized_transition(root, &reused, registrations, &gate),
+        reused,
+        registrations,
+        &[],
+        &gate,
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("already names"),
+        "got: {refused}"
+    );
+    rebuild_materialized_views(root, "operator").unwrap();
+}
+
+#[test]
+fn one_artifact_registers_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let evidence = commit_artifact_evidence(root, "operator", descriptor("art_once", "art_once"));
+    let register_as = |name: &str, created_at: &str| {
+        append_registration(
+            root,
+            "operator",
+            &evidence.evidence_id,
+            VerifiedArtifactRegistrationInput {
+                name: name.into(),
+                version: "1".into(),
+                rights_profile_ref: Some("rights@1".into()),
+                case_id: "case_source".into(),
+                derived_from: vec![],
+                created_at: created_at.into(),
+            },
+        )
+    };
+    let first = register_as("once.sea", "now").unwrap();
+    assert_eq!(register_as("once.sea", "later").unwrap(), first);
+    assert!(register_as("renamed.sea", "later").is_err());
+    let (registrations, _) = load_ledger_records(root, "operator").unwrap();
+    assert_eq!(registrations.len(), 1);
+    rebuild_materialized_views(root, "operator").unwrap();
+}
+
+/// Decision IDs repeat across runs: each record must find its own decision.
+#[test]
+fn two_retired_artifacts_each_keep_their_own_decision() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ledgered_chain_through_product(root, "art_retire_a");
+    ledgered_chain_through_product(root, "art_retire_b");
+    let first = retire_artifact(root, "art_retire_a");
+    let second = retire_artifact(root, "art_retire_b");
+    assert_eq!(
+        first.authority_decision_refs,
+        second.authority_decision_refs
+    );
+    rebuild_materialized_views(root, "operator").unwrap();
+}
+
+#[test]
+fn a_retired_artifact_cannot_be_pinned() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ledgered_chain_through_product(root, "art_retired_pin");
+    let pin = |operation_id: &str, expected_digest: Option<&str>| {
+        pin_artifact_cas(
+            root,
+            "operator",
+            ArtifactPinInput {
+                artifact_id: "art_retired_pin".into(),
+                expected_digest: expected_digest.map(Into::into),
+                new_digest: format!("sha256:{operation_id}"),
+                case_id: "case_pin".into(),
+                run_id: "run_pin".into(),
+                operation_id: operation_id.into(),
+                pinned_at: None,
+            },
+        )
+    };
+    pin("op_active", None).unwrap();
+    retire_artifact(root, "art_retired_pin");
+    let refused = pin("op_retired", Some("sha256:op_active")).unwrap_err();
+    assert!(refused.to_string().contains("not active"), "{refused}");
+}
+
+/// Evidence IDs restart in each run: registration must not take another run's record.
+#[test]
+fn an_evidence_id_that_names_two_records_registers_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut evidence =
+        commit_artifact_evidence(root, "operator", descriptor("art_shared_id", "one"));
+    evidence.run_id = "run_other".into();
+    LedgerStream::open(root, "artifact-ip", "operator")
+        .unwrap()
+        .commit_typed(
+            "artifact_evidence",
+            vec![evidence.evidence_id.clone()],
+            &evidence,
+            vec![],
+        )
+        .unwrap();
+    let refused = append_registration(
+        root,
+        "operator",
+        &evidence.evidence_id,
+        VerifiedArtifactRegistrationInput {
+            name: "shared.sea".into(),
+            version: "1".into(),
+            rights_profile_ref: Some("rights@1".into()),
+            case_id: "case_shared".into(),
+            derived_from: vec![],
+            created_at: "now".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("more than one"), "{refused}");
 }

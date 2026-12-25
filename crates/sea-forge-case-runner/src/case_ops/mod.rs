@@ -191,7 +191,33 @@ pub fn append_case_event_with(
     payload: serde_json::Value,
     notify: CaseEventNotifier<'_>,
 ) -> Result<(), ForgeError> {
-    commit_case_event(root, case_id, actor, kind, item_id, payload, None, notify)
+    commit_case_event(
+        root, case_id, "case", actor, kind, item_id, payload, None, notify,
+    )
+}
+
+/// [`append_case_event`] for an event of one run: the case horizon lists the
+/// event's own `run_id` as a run of the item.
+pub fn append_case_run_event(
+    root: &Path,
+    case_id: &str,
+    run_id: &str,
+    actor: &str,
+    kind: TraceKind,
+    item_id: &str,
+    payload: serde_json::Value,
+) -> Result<(), ForgeError> {
+    commit_case_event(
+        root,
+        case_id,
+        run_id,
+        actor,
+        kind,
+        Some(item_id),
+        payload,
+        None,
+        &mut noop_notifier,
+    )
 }
 
 /// A caller's own write to order inside an event append, with its effect.
@@ -208,6 +234,7 @@ type ExtraWrite<'a> = (
 fn commit_case_event(
     root: &Path,
     case_id: &str,
+    run_id: &str,
     actor: &str,
     kind: TraceKind,
     item_id: Option<&str>,
@@ -225,7 +252,7 @@ fn commit_case_event(
     let event = TraceEvent {
         version: RECORD_VERSION.into(),
         event_id: ids::seq_id("cev", 6, count + 1),
-        run_id: "case".into(),
+        run_id: run_id.into(),
         plan_item_id: item_id.map(str::to_owned),
         kind,
         actor_id: actor.into(),
@@ -478,6 +505,7 @@ pub fn commit_staged_plan(
     commit_case_event(
         root,
         case_id,
+        "case",
         actor,
         TraceKind::PlanMutated,
         Some(item_id),

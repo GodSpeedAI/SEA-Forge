@@ -301,7 +301,16 @@ The three transition commands read a `TransitionProposal` from `INPUT_JSON`; the
 | `--approver-role <ROLE>` | `R-SO` |
 | `--degraded-control <CONTROL>` | repeatable |
 
-All artifact commands accept `--root`, `--policy`, and `--actor`.
+All artifact commands accept `--root` and `--actor`. There is no `--policy` option: the server uses the policy active in the cell.
+
+| Commands | What the server checks |
+|---|---|
+| `synthesize`, `productize`, `capitalize`, `demote` | Operator, and a `transition_artifact_stage` rule |
+| `attest` | Operator, and an `attest_artifact_identity` rule |
+| `register`, and the server's `artifact_pin` request | Operator, and an `artifact_lifecycle` rule |
+| `verify`, and the server's `artifact_pin_get` request | Read only; no policy decision |
+
+With no matching rule, the policy denies the change.
 
 ### `sea-forge export`, `import`, `adopt`
 

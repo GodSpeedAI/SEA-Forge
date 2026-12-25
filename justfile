@@ -386,6 +386,8 @@ ci-platform:
 # Example: `just crate-test sea-forge-core authority`.
 [group('quality')]
 crate-test crate test_filter='':
+    # Server tests spawn the CLI binary, which a single-package run does not build.
+    {{ if crate == "sea-forge-server" { "cargo build --locked -p sea-forge-cli" } else { "" } }}
     cargo test -p "{{crate}}" --locked "{{test_filter}}"
 
 # Standard package-scoped test interface; retains the established crate gate.

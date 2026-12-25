@@ -294,6 +294,31 @@ pub const IMPLEMENTED_METHODS: &[MethodDescriptor] = &[
         method: "artifact.get",
         class: InteractionClass::Inspect,
     },
+    // --- Artifact-IP governed verbs (IP-2) ---
+    MethodDescriptor {
+        method: "artifact.register",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "artifact.transition",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "artifact.verify",
+        class: InteractionClass::Inspect,
+    },
+    MethodDescriptor {
+        method: "artifact.attest",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "artifact.pin",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "artifact.pin_get",
+        class: InteractionClass::Inspect,
+    },
 ];
 
 /// True if `requested` names a supported protocol major version.

@@ -12,9 +12,10 @@ and `sha256sum` (or `shasum`) are enough.
     scripts/install/install.sh --uninstall
 
 Core (always installed): `sea-forge`, `sea-forge-server`, `godspeed`,
-`sea-forge-mcp-connect`, `sea-forge-workload-exec` (SEA-Forge release) and
-`domainforge`. Lazy (fetched on first run through a shim, or with `--lazy`):
-`gauntlet` (plus `gauntlet-workbench`) and `context-kernel`.
+`sea-forge-mcp-connect`, `sea-forge-workload-exec` (SEA-Forge release),
+`domainforge`, `swe-seed`, and `realitytrace`. Lazy (fetched on first run
+through a shim, or with `--lazy`): `gauntlet` (plus `gauntlet-workbench`) and
+`context-kernel`.
 
 The install root defaults to `${XDG_DATA_HOME:-~/.local/share}/godspeed`
 (`GODSPEED_PREFIX`); command symlinks go to `~/.local/bin`
@@ -29,9 +30,8 @@ download. A mismatch exits 4 and installs nothing; archives with absolute or
 `SHA256SUMS` when bumping a tag, and cross-check against a local download.
 
 ## Gaps (no prebuilt asset exists, never built from source silently)
-- `sxr`: RealityTrace / sxr-core releases publish no Linux `sxr` binary.
-- `swe-seed`: GodSpeedAI/swe_seed has no GitHub releases.
-The installer prints these on every run. The lazy tier uses an on-demand shim
+- `sxr`: RealityTrace releases ship the `realitytrace` CLI (installed above) rather than a separate `sxr` binary.
+The installer prints remaining gaps on every run. The lazy tier uses an on-demand shim
 inside the installer rather than mise, so a clean host needs no extra tool.
 
 ## Verification

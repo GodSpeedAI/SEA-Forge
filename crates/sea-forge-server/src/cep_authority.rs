@@ -885,6 +885,7 @@ pub fn settle(
     caller: &Actor,
     criterion_evidence: Option<&Value>,
     comparison_evidence: Option<&Value>,
+    artifact_registration: Option<&Value>,
 ) -> Value {
     with_service(config, root, |service| {
         let required = config
@@ -926,6 +927,8 @@ pub fn settle(
                     "envelope": done.envelope,
                     "ledger_entry": done.committed.entry_ulid(),
                 });
+                // The digest of the file bytes an accepted criterion decision measured.
+                let mut accepted_content: Option<String> = None;
                 // The criterion decision is a SEPARATE record in the settlement ledger (#212): the
                 // minimal settlement receipt above is unchanged. When the caller supplies the qualified
                 // observation's evidence chain, SEA-Forge evaluates it against the criterion admitted at
@@ -938,6 +941,12 @@ pub fn settle(
                         config.cep_authority.realitytrace.as_ref(),
                     ) {
                         Ok(decision) => {
+                            if decision.get("outcome").and_then(Value::as_str) == Some("accepted") {
+                                accepted_content = decision
+                                    .get("recorded_content_sha256")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                            }
                             response["criterion_decision"] = decision;
                         }
                         Err(refusal) => {
@@ -955,6 +964,34 @@ pub fn settle(
                         }
                         Err(refusal) => {
                             response["comparison_settlement_refused"] = refusal;
+                        }
+                    }
+                }
+                // IP-1 / AN-C1: automatic registration occurs ONLY for material that
+                // RealityTrace recorded under an accepted criterion decision, never on a plain
+                // receipt or on a digest only the caller names. A comparison names no one
+                // measured artifact, so an operator registers its result explicitly.
+                if let Some(registration) = artifact_registration {
+                    let Some(accepted_sha256) = accepted_content else {
+                        response["artifact_registration_refused"] = refusal(
+                            "artifact_registration_requires_accepted_disposition",
+                            "artifact registration requires an accepted criterion decision for which RealityTrace recorded the measured content digest (IP-1)",
+                        );
+                        return response;
+                    };
+                    match crate::artifact_ip::register_accepted(
+                        config,
+                        root,
+                        caller,
+                        registration,
+                        &accepted_sha256,
+                    ) {
+                        Ok(registered) => {
+                            response["artifact_registration"] = registered["registration"].clone();
+                        }
+                        Err(error) => {
+                            response["artifact_registration_refused"] =
+                                refusal(error.class(), error);
                         }
                     }
                 }
@@ -998,14 +1035,15 @@ fn record_criterion_decision(
     // recorded producer standing and its correlation to the admitted invocation, attempt, criterion
     // and instrument BEFORE any decision is written. The caller's claims are moved out of the trust
     // path: a merely-claimed, unqualified or non-correlating observation refuses the decision.
-    if let Some(rt) = realitytrace {
-        verify_recorded_observation(
+    let recorded_content = match realitytrace {
+        Some(rt) => verify_recorded_observation(
             &crate::realitytrace_source::RealityTraceSource::new(rt.clone()),
             &admitted,
             &chain,
         )
-        .map_err(|why| refusal("criterion_settlement_refused", why))?;
-    }
+        .map_err(|why| refusal("criterion_settlement_refused", why))?,
+        None => None,
+    };
     match sea_forge_settlement::settle_criterion(
         root,
         "sea-forge-criterion-settler",
@@ -1020,6 +1058,10 @@ fn record_criterion_decision(
             "attempt_id": decision.attempt_id,
             "operation_receipts": decision.operation_receipts,
             "observation": decision.observation,
+            // Present only when RealityTrace recorded it for the observation this decision rests
+            // on: a replay may return an earlier decision made on another observation.
+            "recorded_content_sha256": recorded_content
+                .filter(|_| decision.observation == chain.observation),
         })),
         Err(e) => Err(refusal("criterion_settlement_refused", e)),
     }
@@ -1036,7 +1078,7 @@ fn verify_recorded_observation(
     source: &crate::realitytrace_source::RealityTraceSource,
     admitted: &sea_forge_authority::evidence_chain::AdmissionBinding,
     chain: &sea_forge_settlement::CriterionEvidenceChain,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if chain.observation.owner != "realitytrace" {
         return Err(format!(
             "the presented observation is not a RealityTrace observation (owner {:?})",
@@ -1088,7 +1130,9 @@ fn verify_recorded_observation(
             ));
         }
     }
-    Ok(())
+    // The digest of the measured file's bytes, when RealityTrace recorded one. It is not the
+    // chain's `measured_material` digest, which covers the material's identity and revision.
+    Ok(field("measured_content_sha256").map(str::to_owned))
 }
 
 /// Record a loss of qualification for evidence a governed decision later relies on (#223, Q44/Q48):

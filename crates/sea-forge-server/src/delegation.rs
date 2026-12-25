@@ -4,6 +4,7 @@
 //! intent → plan → exact authority → credential → delegation loop →
 //! transcript evidence → settlement.
 
+use crate::acp_observation;
 use crate::agent_probe::{commit_view, resolve_policy_path, CredentialResolver};
 use crate::ServerConfig;
 use sea_forge_agent::{
@@ -1499,6 +1500,19 @@ async fn run_acp_episode(
         .collect();
     let workspace = root.join("runs").join(run).join("workspace");
     std::fs::create_dir_all(&workspace).map_err(|e| ForgeError::io("create acp workspace", e))?;
+    // The host's own observation informs and never fails an episode.
+    let (executable, before) = {
+        let (argv0, env, workspace) = (argv[0].clone(), env_pairs.clone(), workspace.clone());
+        tokio::task::spawn_blocking(move || {
+            (
+                acp_observation::executable(&argv0, &env, &workspace),
+                acp_observation::snapshot(&workspace),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let observation_parent = criteria_ref.entry_ulid().to_string();
     let spawn = AcpSpawn {
         argv,
         env: env_pairs,
@@ -1922,6 +1936,7 @@ async fn run_acp_episode(
         )
         .await;
     let continuation_key = acp_outcome.continuation_key.clone();
+    let claims = acp_outcome.claims.clone();
     // Credentials this episode issued to the workload are redacted from the
     // transcript like the HTTP path's endpoint credential: an agent that
     // echoes its connection string must not persist it in evidence.
@@ -1931,6 +1946,7 @@ async fn run_acp_episode(
     let issued: Vec<String> = Vec::new();
     let issued: Vec<&str> = issued.iter().map(String::as_str).collect();
     let mut outcome = acp_outcome_to_delegation(acp_outcome, &issued);
+    let known_secrets: Vec<String> = issued.iter().map(|secret| (*secret).into()).collect();
     // F-24: the SWE_SEED harvest runs git subprocesses and walks the
     // workspace tree — keep that off the async worker.
     let harvest_snapshot = snapshot.clone();
@@ -1978,6 +1994,39 @@ async fn run_acp_episode(
     }
     #[cfg(target_os = "linux")]
     drop(workload_identity);
+    record_host_observation(
+        root,
+        [case, run, item],
+        sandbox_class,
+        executable,
+        observation_parent,
+        move || {
+            let secrets: Vec<&str> = known_secrets.iter().map(String::as_str).collect();
+            // Partial claims compare as an unfinished walk does: not at all.
+            let after = if claims.truncated {
+                acp_observation::Snapshot::default()
+            } else {
+                acp_observation::snapshot(&workspace)
+            };
+            let comparison =
+                acp_observation::compare(&workspace, &before, &after, &claims.changed_paths());
+            // Counts come from the raw names; every stored name is redacted.
+            let counts = [
+                comparison.changed_files.len(),
+                comparison.claimed_not_observed.len(),
+                comparison.observed_not_claimed.len(),
+            ];
+            let comparison = comparison.redacted(|name| redact_agent_text(name, &secrets));
+            let agent = claims.agent.map(|(name, version)| {
+                json!({
+                    "name": redact_agent_text(name, &secrets),
+                    "version": redact_agent_text(version, &secrets),
+                })
+            });
+            (comparison, counts, agent)
+        },
+    )
+    .await;
     Ok((outcome, continuation_key, harvested))
 }
 
@@ -2155,6 +2204,80 @@ fn latest_disconnected_continuation(
     }
     Ok(None)
 }
+/// The comparison, its three counts, and the agent's claimed name and version.
+type HostComparison = (
+    acp_observation::Comparison,
+    [usize; 3],
+    Option<serde_json::Value>,
+);
+
+/// Record what the host saw in one ACP episode (#121). Everything the agent can
+/// word, file names included, goes to the details file: the ledger refuses text
+/// that looks like a secret, and an agent must not be able to trigger that. A
+/// failure here is logged and leaves the episode's own evidence untouched.
+async fn record_host_observation(
+    root: &Path,
+    [case, run, item]: [&str; 3],
+    sandbox_class: &str,
+    executable: Option<acp_observation::Executable>,
+    parent: String,
+    observe: impl FnOnce() -> HostComparison + Send + 'static,
+) {
+    const DETAILS: &str = "acp-host-observation.json";
+    let details_path = root.join("runs").join(run).join(DETAILS);
+    let observed = tokio::task::spawn_blocking(move || {
+        let (workspace, counts, claimed_agent) = observe();
+        let details = json!({"claimed_agent": claimed_agent, "workspace": &workspace});
+        let sha256 = acp_observation::write_details(&details_path, &details);
+        (workspace.complete, counts, sha256)
+    })
+    .await;
+    let committed = observed.map_err(|error| error.to_string()).and_then(
+        |(complete, [changed, unobserved, unclaimed], details_sha256)| {
+            LedgerStream::open(root, format!("case-{case}"), "sea-forge-agent")
+                .and_then(|ledger| {
+                    ledger.commit_typed(
+                        "acp_host_observation",
+                        vec![case.into(), run.into(), item.into()],
+                        &json!({
+                            "version": "0.1",
+                            "case_id": case,
+                            "run_id": run,
+                            "plan_item_id": item,
+                            "sandbox_class": sandbox_class,
+                            "executable": executable,
+                            "complete": complete,
+                            "changed_files": changed,
+                            "claimed_not_observed": unobserved,
+                            "observed_not_claimed": unclaimed,
+                            "details_ref": details_sha256
+                                .as_ref()
+                                .map(|_| format!("runs/{run}/{DETAILS}")),
+                            "details_sha256": details_sha256,
+                        }),
+                        vec![parent],
+                    )
+                })
+                .map_err(|error| error.to_string())
+        },
+    );
+    if let Err(error) = committed {
+        tracing::warn!(run_id = %run, %error, "ACP host observation was not recorded");
+    }
+}
+
+/// Agent-supplied text through the transcript's own redaction.
+fn redact_agent_text(content: String, known_secrets: &[&str]) -> String {
+    let entry = sea_forge_agent::TranscriptEntry {
+        role: "tool".into(),
+        content,
+    };
+    sea_forge_agent::produce_transcript(&[entry], known_secrets)
+        .entries
+        .swap_remove(0)
+        .content
+}
+
 /// Map an ACP driver outcome to the shared delegation outcome shape so the
 /// common evidence/settlement postamble treats HTTP and ACP uniformly.
 fn acp_outcome_to_delegation(

@@ -74,17 +74,20 @@ sequenceDiagram
      * If denied, ACP returns a permission refusal to the agent, forcing it to try another approach.
      * If allowed, an `ActionGrant` is minted, and the tool is executed inside an isolated `JailSandbox`. The result is returned to the agent.
 4. **Budget & Turn Tracking:**
-   * Each round-trip increments turn count. If `max_turns` is reached without task completion, the session is forcibly terminated.
-5. **Sealed Transcript Encryption (`server/src/transcript_seal.rs`):**
+   * Each tool call and each agent message increments the turn count. A message streamed in many chunks counts once. If `max_turns` is reached without task completion, the session is forcibly terminated.
+5. **Claims Checked Against the Host:**
+   * What an agent reports over ACP is a claim. When the episode ends, SEA Forge commits an `acp_host_observation` record with the path and SHA-256 of the executable it started, and how many workspace files changed, were claimed but unchanged, or changed unclaimed. The names are in `runs/<run_id>/acp-host-observation.json`, whose SHA-256 the record holds.
+   * The record does not decide settlement; the plan item's criteria do.
+6. **Sealed Transcript Encryption (`server/src/transcript_seal.rs`):**
    * To prevent credential leakage while maintaining auditability:
      * Complete raw transcript JSON is encrypted using XChaCha20Poly1305.
      * Ciphertext is written to `.sea-forge/runs/<run_id>/artifacts/transcript.sealed`.
      * File SHA-256 hash is computed.
-6. **Redacted Evidence Generation (`agent/src/delegation.rs`):**
+7. **Redacted Evidence Generation (`agent/src/delegation.rs`):**
    * Generates a sanitized `TranscriptSummary`:
      * Total turns, token usage, tool invocations, and redacted final output.
    * Commits summary to `.sea-forge/runs/<run_id>/evidence.jsonl`.
-7. **Settlement Evaluation:**
+8. **Settlement Evaluation:**
    * `sea_forge_settlement::settle()` evaluates:
      * Did the agent output contain required strings (`agent_output_must_contain`)?
      * Were declared artifacts created in `artifacts/`?

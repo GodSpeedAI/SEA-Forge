@@ -14,8 +14,8 @@ mod network;
 mod provider;
 
 pub use acp::{
-    deny_once, AcpOutcome, AcpPermissionMediator, AcpPermissionRequest, AcpSession, AcpSpawn,
-    AcpTermination, DenyAllMediator, PermissionDecision, ACP_PROTOCOL_VERSION,
+    deny_once, AcpClaims, AcpOutcome, AcpPermissionMediator, AcpPermissionRequest, AcpSession,
+    AcpSpawn, AcpTermination, DenyAllMediator, PermissionDecision, ACP_PROTOCOL_VERSION,
 };
 pub use config::{
     AgentConfig, AgentEndpointConfig, EndpointSnapshot, EndpointStatus, ProviderKind,

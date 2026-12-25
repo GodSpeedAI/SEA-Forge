@@ -14,7 +14,7 @@
 
 use crate::provider::BoxFuture;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -56,6 +56,22 @@ fn episode_timeout(max_turns: u32, per_turn_timeout: Duration) -> Duration {
         .checked_mul(max_turns.max(1))
         .unwrap_or(MAX_EPISODE_DURATION)
         .min(MAX_EPISODE_DURATION)
+}
+
+/// Whether an agent text chunk begins a new message. Agents stream one message as many
+/// chunks, and a turn is a message, not a chunk. A changed `messageId` starts a message;
+/// without IDs, chunks belong together until a tool call. Size and time limits still
+/// bound a message that never ends.
+fn starts_message(params: &Value, open: &mut Option<Option<String>>) -> bool {
+    let id = params
+        .pointer("/update/messageId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if open.as_ref() == Some(&id) {
+        return false;
+    }
+    *open = Some(id);
+    true
 }
 
 fn consume_turn(turns_used: &mut u32, max_turns: u32) -> bool {
@@ -142,6 +158,102 @@ pub struct AcpOutcome {
     pub continuation_key: Option<String>,
     /// Unmapped permission kinds observed (for fidelity reporting).
     pub unmapped_kinds: Vec<String>,
+    /// What the agent said about itself and its file changes.
+    pub claims: AcpClaims,
+}
+
+/// The agent's own account of an episode: claims, never evidence.
+#[derive(Clone, Debug, Default)]
+pub struct AcpClaims {
+    /// `agentInfo` name and version from the handshake.
+    pub agent: Option<(String, String)>,
+    /// Paths each edit, delete or move tool call names, by tool call ID.
+    changes: HashMap<String, BTreeSet<String>>,
+    bytes: usize,
+    /// The agent named more than the budget holds, so the claims are partial.
+    pub truncated: bool,
+}
+
+/// Tool-call updates cost no turn, so all claimed IDs and paths share one budget.
+const MAX_CLAIM_BYTES: usize = 256 * 1024;
+
+impl AcpClaims {
+    pub fn changed_paths(&self) -> BTreeSet<String> {
+        self.changes.values().flatten().cloned().collect()
+    }
+
+    fn record_agent(&mut self, init: &Value) {
+        let field = |name: &str| {
+            init.pointer(&format!("/agentInfo/{name}"))
+                .and_then(Value::as_str)
+                .map(|text| text.chars().take(128).collect::<String>())
+        };
+        self.agent = field("name").map(|name| (name, field("version").unwrap_or_default()));
+    }
+
+    fn record_update(&mut self, params: &Value, calls: &HashMap<String, Value>) {
+        let Some(update) = params.get("update") else {
+            return;
+        };
+        let text = |value: &Value, name: &str| value[name].as_str().map(str::to_owned);
+        if !matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
+        let Some(id) = text(update, "toolCallId") else {
+            return;
+        };
+        if update["status"].as_str() == Some("failed") {
+            self.changes.remove(&id);
+            return;
+        }
+        let kind = text(update, "kind").or_else(|| calls.get(&id).and_then(|c| text(c, "kind")));
+        // A call already known to change files needs no kind on its later updates.
+        if !self.changes.contains_key(&id)
+            && !matches!(kind.as_deref(), Some("edit" | "delete" | "move"))
+        {
+            return;
+        }
+        if !self.changes.contains_key(&id) {
+            if !self.spend(id.len()) {
+                return;
+            }
+            self.changes.insert(id.clone(), BTreeSet::new());
+        }
+        for item in ["locations", "content"]
+            .into_iter()
+            .filter_map(|name| update[name].as_array())
+            .flatten()
+        {
+            let Some(path) = item["path"].as_str() else {
+                continue;
+            };
+            if self.changes[&id].contains(path) {
+                continue;
+            }
+            if !self.spend(path.len()) {
+                return;
+            }
+            self.changes
+                .entry(id.clone())
+                .or_default()
+                .insert(path.to_owned());
+        }
+    }
+
+    /// Take from the claim budget. The fixed part covers an entry's own overhead,
+    /// so many tiny entries are bounded too.
+    fn spend(&mut self, bytes: usize) -> bool {
+        let total = self.bytes.saturating_add(bytes).saturating_add(64);
+        if total > MAX_CLAIM_BYTES {
+            self.truncated = true;
+            return false;
+        }
+        self.bytes = total;
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,6 +344,7 @@ pub struct AcpSession {
     /// ACP `mcpServers` offered to the agent. Only trusted, brokered entries
     /// are ever set here (empty unless the launcher configures them).
     mcp_servers: Vec<serde_json::Value>,
+    claims: AcpClaims,
     max_response_bytes: usize,
     max_transcript_bytes: usize,
     /// Launcher-provided lifecycle teardown that runs when the session
@@ -606,6 +719,7 @@ impl AcpSession {
             prompt_in_flight,
             session_cwd,
             mcp_servers: Vec::new(),
+            claims: AcpClaims::default(),
             max_response_bytes,
             max_transcript_bytes,
             leaf_cleanup: LeafCleanupGuard::new(leaf_cleanup),
@@ -725,7 +839,7 @@ impl AcpSession {
     /// `instruction` is the task packet (untrusted-content rules apply).
     /// `cancel` is polled between pump iterations. `per_turn_timeout` bounds
     /// how long we wait for the next incoming message; `max_turns` bounds
-    /// tool-call and text updates. Their product, capped at fifteen minutes,
+    /// tool calls and messages, however many chunks a message has. Their product, capped at fifteen minutes,
     /// is also a wall-clock episode deadline so notifications cannot keep an
     /// episode alive indefinitely.
     pub async fn run_episode(
@@ -802,6 +916,7 @@ impl AcpSession {
                         .await;
                 }
             };
+        self.claims.record_agent(&init);
         let agent_protocol = init
             .get("protocolVersion")
             .and_then(Value::as_u64)
@@ -914,6 +1029,8 @@ impl AcpSession {
         // Pump: await prompt-response interleaved with notifications/requests.
         let mut assistant = String::new();
         let mut turns_used = 0u32;
+        // The message being streamed, so its later chunks are not charged again.
+        let mut open_message: Option<Option<String>> = None;
         let mut assistant_bytes = 0usize;
         let mut tool_calls: HashMap<String, Value> = HashMap::new();
         #[allow(unused_assignments)]
@@ -994,6 +1111,10 @@ impl AcpSession {
                 Incoming::Notification(note) => {
                     if note.method == "session/update" {
                         let tool_call_update = remember_tool_call(&note.params, &mut tool_calls);
+                        self.claims.record_update(&note.params, &tool_calls);
+                        if tool_call_update {
+                            open_message = None;
+                        }
                         if tool_call_update && consume_turn(&mut turns_used, max_turns) {
                             terminal = AcpTermination::TurnCapExceeded;
                             self.notify(
@@ -1026,7 +1147,10 @@ impl AcpSession {
                                 terminal = AcpTermination::EndpointError;
                                 break;
                             }
-                            if !tool_call_update && consume_turn(&mut turns_used, max_turns) {
+                            if !tool_call_update
+                                && starts_message(&note.params, &mut open_message)
+                                && consume_turn(&mut turns_used, max_turns)
+                            {
                                 terminal = AcpTermination::TurnCapExceeded;
                                 self.notify(
                                     "session/cancel",
@@ -1201,6 +1325,7 @@ impl AcpSession {
             transcript,
             continuation_key,
             unmapped_kinds,
+            claims: self.claims,
         }
     }
 }
@@ -1634,6 +1759,42 @@ mod tests {
             .run_episode("task", 8, Duration::from_secs(3), || true, &DenyAllMediator)
             .await;
         assert_eq!(outcome.termination, AcpTermination::Cancelled);
+    }
+
+    fn chunk(id: Option<&str>) -> Value {
+        let mut update = serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}});
+        if let Some(id) = id {
+            update["messageId"] = serde_json::json!(id);
+        }
+        serde_json::json!({ "update": update })
+    }
+
+    #[test]
+    fn a_streamed_message_is_one_turn_and_each_new_message_another() {
+        let starts = |ids: &[Option<&str>]| {
+            let mut open = None;
+            ids.iter()
+                .filter(|id| starts_message(&chunk(**id), &mut open))
+                .count()
+        };
+        assert_eq!(starts(&[Some("a"); 40]), 1);
+        assert_eq!(starts(&[None; 40]), 1);
+        assert_eq!(starts(&[Some("a"), Some("a"), Some("b"), Some("c")]), 3);
+    }
+
+    #[test]
+    fn claimed_changes_share_one_byte_budget() {
+        let mut claims = AcpClaims::default();
+        for call in 0..2_000 {
+            let update = serde_json::json!({"update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": call.to_string(),
+                "kind": "edit", "locations": [{"path": format!("{call}{}", "p".repeat(4_000))}]
+            }});
+            claims.record_update(&update, &HashMap::new());
+        }
+        assert!(claims.truncated);
+        let held: usize = claims.changed_paths().iter().map(String::len).sum();
+        assert!(held <= MAX_CLAIM_BYTES);
     }
 
     /// T16.4-ish: spawn validates argv and refuses empty argv.
