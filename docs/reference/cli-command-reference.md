@@ -307,8 +307,8 @@ All artifact commands accept `--root` and `--actor`. There is no `--policy` opti
 |---|---|
 | `synthesize`, `productize`, `capitalize`, `demote` | Operator, and a `transition_artifact_stage` rule |
 | `attest` | Operator, and an `attest_artifact_identity` rule |
-| `register`, and the server's `artifact_pin` request | Operator, and an `artifact_lifecycle` rule |
-| `verify`, and the server's `artifact_pin_get` request | Read only; no policy decision |
+| `register`, and the server's `artifact_submit` and `artifact_pin` requests | Operator, and an `artifact_lifecycle` rule |
+| `verify`, and the server's `artifact_candidates` and `artifact_pin_get` requests | Read only; no policy decision |
 
 With no matching rule, the policy denies the change.
 

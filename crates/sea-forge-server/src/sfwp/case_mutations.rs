@@ -881,6 +881,7 @@ fn candidate_run_dirs(
     let mut dirs = Vec::new();
     let mut histories = Vec::new();
     collect_run_dirs(&root.join("runs"), &mut dirs);
+    collect_run_dirs(&root.join(crate::artifact_ip::SUBMISSIONS), &mut dirs);
     let mut cases = match sea_forge_case_runner::case_ops::case_ids(root) {
         Ok(cases) => cases,
         Err(error) => return (dirs, histories, Some(error)),

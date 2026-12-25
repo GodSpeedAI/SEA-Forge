@@ -1626,6 +1626,7 @@ fn m8_error(class: &'static str, message: impl Into<String>) -> ForgeError {
 /// Register only the descriptor captured inside verified artifact evidence.
 /// The caller supplies the verified ledger/evidence record, never a path or
 /// narrative reference, so stdout and stderr cannot enter the catalog.
+/// Work that belongs to no case is filed under the run or submission that made it.
 pub fn register_verified(
     evidence: &EvidenceRecord,
     name: String,
@@ -1635,6 +1636,48 @@ pub fn register_verified(
     derived_from: Vec<String>,
     created_at: String,
 ) -> Result<ArtifactRegistrationRecord, ForgeError> {
+    let descriptor = artifact_descriptor(evidence)?;
+    register(ArtifactRegistrationInput {
+        descriptor,
+        name,
+        version,
+        rights_profile_ref,
+        source_evidence_refs: vec![evidence.evidence_id.clone()],
+        source_run_ids: vec![evidence.run_id.clone()],
+        case_id: if case_id.trim().is_empty() {
+            evidence.run_id.clone()
+        } else {
+            case_id
+        },
+        derived_from,
+        created_at,
+    })
+}
+
+/// Record one captured work product where registration can find it.
+///
+/// Evidence IDs restart in each run, and a ledgered ID may name only one record, so the
+/// ledgered copy carries its run: `evi_0004@run_…`. Everything else is the run's own record.
+/// Recording it claims nothing about value: it says these bytes exist and who produced them.
+pub fn append_artifact_evidence(
+    stream: &LedgerStream,
+    evidence: &EvidenceRecord,
+) -> Result<EvidenceRecord, ForgeError> {
+    let mut ledgered = evidence.clone();
+    ledgered.evidence_id = format!("{}@{}", evidence.evidence_id, evidence.run_id);
+    artifact_descriptor(&ledgered)?;
+    stream.commit_typed(
+        "artifact_evidence",
+        vec![ledgered.evidence_id.clone()],
+        &ledgered,
+        vec![],
+    )?;
+    Ok(ledgered)
+}
+
+/// The descriptor of evidence that may be registered. Refuses anything that is only a
+/// narrative reference, or whose descriptor names another run or other bytes.
+fn artifact_descriptor(evidence: &EvidenceRecord) -> Result<ArtifactDescriptor, ForgeError> {
     if evidence.kind != EvidenceKind::Artifact
         || !evidence.uri.starts_with("artifacts/")
         || evidence.sha256.is_none()
@@ -1665,17 +1708,51 @@ pub fn register_verified(
             "evidence and descriptor do not agree",
         ));
     }
-    register(ArtifactRegistrationInput {
-        descriptor,
-        name,
-        version,
-        rights_profile_ref,
-        source_evidence_refs: vec![evidence.evidence_id.clone()],
-        source_run_ids: vec![evidence.run_id.clone()],
-        case_id,
-        derived_from,
-        created_at,
-    })
+    Ok(descriptor)
+}
+
+/// One work product that could be registered, and what is already known about it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ArtifactCandidate {
+    pub evidence_id: String,
+    pub run_id: String,
+    pub name: String,
+    pub content_sha256: String,
+    pub descriptor: ArtifactDescriptor,
+    /// Set when this evidence is already registered.
+    pub artifact_id: Option<String>,
+}
+
+/// Everything an operator can choose from when registering: ledgered work products, newest
+/// last, and the rights profiles this cell already uses. Read only.
+pub fn registrable_artifacts(
+    root: &Path,
+) -> Result<(Vec<ArtifactCandidate>, Vec<String>), ForgeError> {
+    let facts = verified_ledger_facts(root)?;
+    let records = |kind: &str| facts.by_kind.get(kind).into_iter().flatten();
+    let mut registered = BTreeMap::new();
+    let mut rights = BTreeSet::new();
+    for value in records("artifact_registration") {
+        let record: ArtifactRegistrationRecord = serde_json::from_value(value.clone())?;
+        rights.extend(record.rights_profile_ref.clone());
+        for evidence_ref in &record.source_evidence_refs {
+            registered.insert(evidence_ref.clone(), record.artifact_id.clone());
+        }
+    }
+    let mut candidates = Vec::new();
+    for value in records("artifact_evidence") {
+        let evidence: EvidenceRecord = serde_json::from_value(value.clone())?;
+        let descriptor = artifact_descriptor(&evidence)?;
+        candidates.push(ArtifactCandidate {
+            name: evidence.uri.trim_start_matches("artifacts/").into(),
+            artifact_id: registered.get(&evidence.evidence_id).cloned(),
+            content_sha256: descriptor.content_sha256.clone(),
+            run_id: evidence.run_id,
+            evidence_id: evidence.evidence_id,
+            descriptor,
+        });
+    }
+    Ok((candidates, rights.into_iter().collect()))
 }
 
 /// The one ledgered evidence record an ID names. Evidence IDs restart in each run, so an
@@ -3909,6 +3986,31 @@ fn gate_profile_path(root: &Path, profile_ref: &str) -> Result<std::path::PathBu
     Ok(root
         .join("artifacts/gate-profiles")
         .join(format!("{profile_ref}.json")))
+}
+
+/// Every gate profile this cell holds, with the hash a transition must name. Read only.
+pub fn stored_gate_profiles(root: &Path) -> Result<Vec<(ArtifactGateProfile, String)>, ForgeError> {
+    let folder = root.join("artifacts/gate-profiles");
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ForgeError::io("read gate profiles", error)),
+    };
+    let mut profiles = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| ForgeError::io("read gate profiles", error))?
+            .path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|error| ForgeError::io("read gate profile", error))?;
+        let profile: ArtifactGateProfile = serde_json::from_slice(&bytes)?;
+        let hash = hash_canonical(&profile)?;
+        profiles.push((profile, hash));
+    }
+    profiles.sort_by(|(a, _), (b, _)| a.profile_ref.cmp(&b.profile_ref));
+    Ok(profiles)
 }
 
 /// Verify the immutable gate snapshot and ledger it once, before authorizing a

@@ -1,19 +1,19 @@
 # Current status
 
-**Status revision:** 611
+**Status revision:** 612
 
-**Stage:** Artifact-IP and Prime over ACP: PR #292 review comments
+**Stage:** Artifact-IP: real work can be registered
 
-**Summary:** Four minor CodeRabbit findings fixed: transition case events carry their real run ID, the recorded executable follows the last PATH entry like the launcher, a claim on the workspace itself covers the changes in it, and the semaphore test can no longer pass through a client timeout.
+**Summary:** An accepted run left no artifact evidence in the ledger, so artifact_register worked only in tests. Runs now ledger their work product under an evidence ID that names the run. artifact_submit takes an operator's own work under the artifact_lifecycle rule; artifact_candidates lists what can be registered, the rights profiles in use and the stage gates.
 
 **Verified:**
 
-- cargo test: case-runner 99 passed; server 886 passed, 2 failed on this WSL host only (t04_3, t12_6: a closed port times out here)
-- CI on the previous head 15a2527e: every check passed, those two tests and macOS included
-- cargo clippy --all-targets -D warnings on both crates: clean
+- cargo test: conformance_m8_artifact 12 passed, sea-forge-artifact-ip 59 passed
+- cargo clippy --all-targets -D warnings on artifact-ip, server and cli: clean
 
 **Limits:**
 
-- Prime is qualified only in the local posture: the user's own account, no sandbox, Jetson models.
+- Only the work product with a descriptor (the generated model) is ledgered; other captured files are not.
+- The rest of the workspace suite has not been run on this change; CI will run it.
 
-**Next:** Merge PR #292 on green CI. #149 and #135 wait for the owner's Tailscale passkey test; #293 is the cross-repository follow-up.
+**Next:** Open a pull request with the intellectual workspace branches of Cognate, Horizon and Workbench. #149, #135 and #293 are unchanged.

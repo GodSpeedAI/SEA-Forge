@@ -595,6 +595,9 @@ pub fn run_intent(options: RunOptions) -> Result<RunOutcome, ForgeError> {
                     let d = descriptor.ok_or_else(|| {
                         ForgeError::Internal("work-product descriptor was not produced".into())
                     })?;
+                    // Without this the work product exists only in the run folder, where
+                    // registration (which reads the ledger) can never see it.
+                    sea_forge_artifact_ip::append_artifact_evidence(&authority_stream, &record)?;
                     artifact_refs.push(ArtifactRef {
                         evidence_id: record.evidence_id,
                         artifact_id: d.artifact_id,

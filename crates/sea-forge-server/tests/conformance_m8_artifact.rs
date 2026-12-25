@@ -2357,3 +2357,210 @@ fn conformance_m8_sfwp_cas_pin_and_ip1_refuses_plain_receipt_registration() {
     assert_eq!(pin2["ok"], true, "pin2 response: {pin2}");
     assert_eq!(pin2["pin"]["active_digest"], "sha256:rev2");
 }
+
+fn candidates(root: &Path) -> Vec<serde_json::Value> {
+    let reply = call_sfwp(root, &serde_json::json!({"verb": "artifact_candidates"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["candidates"].as_array().unwrap().clone()
+}
+
+fn register_candidate(root: &Path, evidence_id: &str, request_id: &str) -> serde_json::Value {
+    call_sfwp(
+        root,
+        &serde_json::json!({
+            "verb": "artifact_register",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "request_id": request_id,
+            "registration": {
+                "evidence_id": evidence_id,
+                "name": "model.sea",
+                "version": "1",
+                "rights_profile_ref": "rights@1"
+            }
+        }),
+    )
+}
+
+/// Every other test in this file writes the evidence itself. This one lets a real run
+/// produce it, because that is the only way an operator ever gets any.
+#[test]
+fn conformance_m8_the_work_product_of_every_real_run_can_be_registered() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("state");
+    let policy_path = temp.path().join("policy.yaml");
+    policy(&policy_path);
+    let mut text = fs::read_to_string(&policy_path).unwrap();
+    text.push_str("  - name: validate-output\n    verdict: allow\n    actor_role: operator\n    operation_kind: execute_command\n    argv0: sea-forge\n");
+    fs::write(&policy_path, text).unwrap();
+    let _server = TestServer::start(&root, &policy_path);
+    assert!(candidates(&root).is_empty());
+
+    let bin = cli_bin();
+    let path = std::env::join_paths(
+        std::iter::once(bin.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    // Two runs: evidence IDs restart in each, and the second must not shadow the first.
+    for _ in 0..2 {
+        let run = Command::new(&bin)
+            .env("PATH", &path)
+            .args(["run", "--intent", "Generate a .sea model", "--policy"])
+            .arg(&policy_path)
+            .arg("--root")
+            .arg(&root)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            said.contains("settlement=accepted"),
+            "{said}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let found = candidates(&root);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_ne!(found[0]["evidence_id"], found[1]["evidence_id"]);
+    for (n, candidate) in found.iter().enumerate() {
+        assert_eq!(candidate["name"], "model.sea");
+        let evidence_id = candidate["evidence_id"].as_str().unwrap();
+        let done = register_candidate(&root, evidence_id, &format!("register-{n}"));
+        assert_eq!(done["ok"], true, "{done}");
+        assert_eq!(
+            done["registration"]["content_sha256"],
+            candidate["content_sha256"]
+        );
+        assert_eq!(
+            done["registration"]["source_run_ids"][0],
+            candidate["run_id"]
+        );
+    }
+    for candidate in candidates(&root) {
+        assert!(candidate["artifact_id"].is_string(), "{candidate}");
+    }
+}
+
+#[test]
+fn conformance_m8_operator_work_is_submitted_registered_and_advanced_under_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("state");
+    let policy_path = temp.path().join("policy.yaml");
+    policy(&policy_path);
+    let bin = cli_bin();
+    environment(&root, &bin, true);
+    let _server = TestServer::start(&root, &policy_path);
+    let source = "Entity \"Workbench\"\nEntity \"SEA-Forge\"\nResource \"Request\"\nFlow \"Request\" from \"Workbench\" to \"SEA-Forge\"\n";
+    let submit = |request_id: Option<&str>, name: &str, kind: &str, content: &str| {
+        let mut request = serde_json::json!({
+            "verb": "artifact_submit",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "submission": {
+                "name": name,
+                "artifact_type": kind,
+                "content": content,
+                "license": "internal",
+                "source_refs": ["composition:desk/Settlement"]
+            }
+        });
+        if let Some(id) = request_id {
+            request["request_id"] = id.into();
+        }
+        call_sfwp(&root, &request)
+    };
+    assert_eq!(
+        submit(None, "a.sea", "sea_model", source)["error_class"],
+        "durable_locator_required"
+    );
+    // Refusals leave nothing behind.
+    for (n, (name, kind, content)) in [
+        ("../a.sea", "sea_model", source),
+        (".hidden", "evidence_file", "x"),
+        (
+            "a.sea",
+            "sea_model",
+            "Flow \"R\" from \"Nobody\" to \"Nowhere\"",
+        ),
+        ("a.bin", "other", "x"),
+        ("a.md", "evidence_file", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = submit(Some(&format!("bad-{n}")), name, kind, content);
+        assert!(refused["error"].is_string(), "{name}: {refused}");
+    }
+    assert!(candidates(&root).is_empty());
+    assert!(!root.join("submissions").exists());
+
+    let made = submit(Some("submit-1"), "workspace.sea", "sea_model", source);
+    assert_eq!(made["ok"], true, "{made}");
+    let candidate = &made["candidate"];
+    assert_eq!(candidate["descriptor"]["review_status"], "draft");
+    assert_eq!(candidate["descriptor"]["owner"], "operator_local");
+    // The same work again is the same evidence.
+    let again = submit(Some("submit-2"), "workspace.sea", "sea_model", source);
+    assert_eq!(again["repeated"], true);
+    assert_eq!(again["candidate"]["evidence_id"], candidate["evidence_id"]);
+    assert_eq!(candidates(&root).len(), 1);
+    // The exact bytes can be read back by digest, and no run appears for them.
+    let bytes = call_sfwp(
+        &root,
+        &serde_json::json!({"verb": "artifact_get", "digest": candidate["content_sha256"]}),
+    );
+    assert_eq!(bytes["content"], source, "{bytes}");
+    assert!(
+        !root.join("runs").exists() || fs::read_dir(root.join("runs")).unwrap().next().is_none()
+    );
+
+    let done = register_candidate(
+        &root,
+        candidate["evidence_id"].as_str().unwrap(),
+        "register-1",
+    );
+    let registration: sea_forge_artifact_ip::ArtifactRegistrationRecord =
+        serde_json::from_value(done["registration"].clone()).unwrap();
+    let hash = store_gate_profile(&root, &profile()).unwrap();
+    let offered = call_sfwp(&root, &serde_json::json!({"verb": "artifact_candidates"}));
+    assert_eq!(offered["gates"][0]["hash"], hash.as_str(), "{offered}");
+    assert_eq!(offered["rights_profiles"], serde_json::json!(["rights@1"]));
+    let path = temp.path().join("synthesize.json");
+    let next = proposal(&registration, hash, TransitionKind::Synthesize);
+    fs::write(&path, serde_json::to_vec(&next).unwrap()).unwrap();
+    run_governed_transition(&bin, &root, "synthesize", &path);
+    let state = call_sfwp(
+        &root,
+        &serde_json::json!({"verb": "artifact_verify", "artifact_id": registration.artifact_id}),
+    );
+    assert_eq!(
+        state["artifact"]["state"]["recognized_stage"], "intellectual",
+        "{state}"
+    );
+}
+
+#[test]
+fn conformance_m8_submission_without_a_policy_rule_is_denied_and_records_no_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("state");
+    let policy_path = temp.path().join("policy.yaml");
+    policy(&policy_path);
+    let text = fs::read_to_string(&policy_path).unwrap();
+    let without = text.replace(
+        "  - name: lifecycle\n    verdict: allow\n    actor_role: operator\n    operation_kind: artifact_lifecycle\n",
+        "",
+    );
+    assert_ne!(text, without);
+    fs::write(&policy_path, without).unwrap();
+    let _server = TestServer::start(&root, &policy_path);
+    let refused = call_sfwp(
+        &root,
+        &serde_json::json!({
+            "verb": "artifact_submit",
+            "actor": {"actor_id": "operator_local", "role": "operator"},
+            "request_id": "submit-denied",
+            "submission": {"name": "a.md", "artifact_type": "evidence_file", "content": "x", "license": "internal"}
+        }),
+    );
+    assert!(refused["error"].is_string(), "{refused}");
+    assert!(candidates(&root).is_empty());
+    assert!(!root.join("submissions").exists());
+}
