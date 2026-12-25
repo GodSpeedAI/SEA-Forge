@@ -1002,6 +1002,20 @@ fn validator_accepts_the_stub_contract_and_what_domainforge_reads() {
             .unwrap();
         assert_eq!(output.status.code(), Some(code), "{text:?}: {output:?}");
     }
+    // A gate asks for DomainForge by name, so the JSON stub that is enough elsewhere is refused there.
+    for (text, code) in [
+        ("Entity \"A\"\n", 0),
+        ("{\"domain\":\"x\",\"entities\":[\"A\"]}", 1),
+    ] {
+        let model = parent.join("1");
+        fs::write(&model, text).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_sea-forge"))
+            .args(["validate", "--domainforge"])
+            .arg(&model)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{text:?}: {output:?}");
+    }
     // Policy/root flags are rejected — the hidden validator is config-free.
     let with_policy = Command::new(env!("CARGO_BIN_EXE_sea-forge"))
         .args([

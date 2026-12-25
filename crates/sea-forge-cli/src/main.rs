@@ -46,7 +46,12 @@ enum Command {
         root: PathBuf,
     },
     #[command(hide = true)]
-    Validate { file: PathBuf },
+    Validate {
+        file: PathBuf,
+        /// Have DomainForge read the file whatever it looks like, and refuse the JSON stub.
+        #[arg(long)]
+        domainforge: bool,
+    },
     /// Hidden self-hosted M5 stage acceptance gate: reads `file`, verifies its
     /// SHA-256 equals `sha256`, and exits 0/1. Config-free, like `validate`;
     /// exists so a spec-pipeline stage's `ExecuteCommand` can only ever
@@ -766,8 +771,8 @@ fn main() -> ExitCode {
 }
 fn dispatch(cli: Cli) -> Result<u8, (u8, sea_forge_core::ForgeError)> {
     match cli.command {
-        Command::Validate { file } => {
-            commands::validate::execute(&file).map_err(|error| (1, error))
+        Command::Validate { file, domainforge } => {
+            commands::validate::execute(&file, domainforge).map_err(|error| (1, error))
         }
         Command::StageCheck { file, sha256 } => {
             commands::validate::execute_stage_check(&file, &sha256).map_err(|error| (1, error))

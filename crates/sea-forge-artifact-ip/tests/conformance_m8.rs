@@ -4283,18 +4283,20 @@ fn an_evidence_id_that_names_two_records_registers_nothing() {
     assert!(refused.to_string().contains("more than one"), "{refused}");
 }
 
-/// A request's admission stream says one thing, that the request was claimed. Whatever else is put there is no
-/// artifact fact, and the many streams of past requests cost a reading of the ledger nothing.
+/// A request's admission stream says one thing, that the request was claimed. Nothing else can be put there, so
+/// a reading of the ledger can pass the many streams of past requests by.
 #[test]
 fn a_request_stream_never_speaks_for_an_artifact() {
     let root = std::env::temp_dir().join(format!("sf-request-stream-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let forged = serde_json::json!({ "artifact_id": "art_forged", "name": "Not registered" });
-    LedgerStream::open(&root, "request-admission-actor-anyone", "operator")
-        .unwrap()
-        .commit_typed("artifact_registration", vec![], &forged, vec![])
-        .unwrap();
+    assert!(
+        LedgerStream::open(&root, "request-admission-actor-anyone", "operator")
+            .unwrap()
+            .commit_typed("artifact_registration", vec![], &forged, vec![])
+            .is_err()
+    );
     let (candidates, rights) = registrable_artifacts(&root).unwrap();
     assert!(candidates.is_empty() && rights.is_empty());
 
@@ -4304,5 +4306,25 @@ fn a_request_stream_never_speaks_for_an_artifact() {
         .commit_typed("artifact_registration", vec![], &forged, vec![])
         .unwrap();
     assert!(registrable_artifacts(&root).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A gate is looked up by its name, so a file that carries another gate's name is never offered as that gate.
+#[test]
+fn a_gate_file_that_names_another_gate_is_refused() {
+    let root = std::env::temp_dir().join(format!("sf-gate-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("artifacts/gate-profiles");
+    std::fs::create_dir_all(&folder).unwrap();
+    let gate = serde_json::json!({
+        "version": "0.2", "profile_ref": "gate@1", "artifact_types": ["sea_model"], "transition_kind": "synthesize",
+        "required_metadata": [], "evaluator_refs": [], "evaluator_thresholds": {}, "semantic_reference_classes": [],
+        "required_rights_review": [], "required_settlement_strength": "local",
+        "qualifying_value_evidence_kinds": [], "requires_approval": false, "attestation_mode": null
+    });
+    std::fs::write(folder.join("gate@1.json"), gate.to_string()).unwrap();
+    assert_eq!(stored_gate_profiles(&root).unwrap().len(), 1);
+    std::fs::write(folder.join("other.json"), gate.to_string()).unwrap();
+    assert!(stored_gate_profiles(&root).is_err());
     std::fs::remove_dir_all(&root).unwrap();
 }

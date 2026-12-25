@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 615
+**Status revision:** 616
 
 **Stage:** Artifact-IP: DomainForge models are judged by DomainForge
 
-**Summary:** Artifact-IP reads skip request admission streams, so registering and judging work no longer slows with every past request. Refusals carry the settlement basis and a transition's case is named in words.
+**Summary:** Artifact-IP reads hold one verified view of the ledger, so a workspace opens its recorded work in milliseconds after the first read. A gate judges only registered bytes and fails closed without them, gate files must carry their own name, and request-admission streams accept nothing else.
 
 **Verified:**
 
@@ -16,4 +16,4 @@
 - A stage change that waits for approval resumes without the registered bytes, so its gate refuses.
 - The rest of the workspace suite has not been run on this change; CI will run it.
 
-**Next:** Open the feature pull requests for the intellectual workspace across SEA-Forge, Cognate, Horizon and Cognate-Workbench.
+**Next:** Review the feature pull requests for the intellectual workspace across SEA-Forge, Cognate, Horizon and Cognate-Workbench.

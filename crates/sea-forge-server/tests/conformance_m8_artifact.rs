@@ -114,6 +114,13 @@ use std::{
     process::Command,
 };
 
+/// The work product the fixtures register. A gate judges these bytes, so the cell has to hold them.
+const WORK: &str = "Entity \"A\"\n";
+
+fn work_digest() -> String {
+    sea_forge_evidence::sha256_bytes(WORK.as_bytes())
+}
+
 fn descriptor() -> ArtifactDescriptor {
     ArtifactDescriptor {
         artifact_id: "art_model".into(),
@@ -129,7 +136,7 @@ fn descriptor() -> ArtifactDescriptor {
         license: "internal".into(),
         review_status: ReviewStatus::Approved,
         source_refs: vec![],
-        content_sha256: "abc".into(),
+        content_sha256: work_digest(),
         pre_mint_identity: "ifl:hash:legacy".into(),
     }
 }
@@ -142,7 +149,7 @@ fn evidence() -> EvidenceRecord {
         run_id: "run_source".into(),
         kind: EvidenceKind::Artifact,
         uri: "artifacts/model.sea".into(),
-        sha256: Some("abc".into()),
+        sha256: Some(work_digest()),
         source_event_id: "evt".into(),
         metadata: BTreeMap::from([("artifact".into(), serde_json::to_value(descriptor).unwrap())]),
         cell_id: None,
@@ -151,6 +158,14 @@ fn evidence() -> EvidenceRecord {
 
 fn commit_evidence(root: &Path) -> String {
     let ev = evidence();
+    let held = root.join("submissions/run_source");
+    fs::create_dir_all(held.join("artifacts")).unwrap();
+    fs::write(held.join(&ev.uri), WORK).unwrap();
+    fs::write(
+        held.join("evidence.jsonl"),
+        format!("{}\n", serde_json::to_string(&ev).unwrap()),
+    )
+    .unwrap();
     LedgerStream::open(root, "artifact-ip", "operator_local")
         .unwrap()
         .commit_typed(

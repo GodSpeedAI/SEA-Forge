@@ -318,6 +318,16 @@ pub(crate) fn submit(
     if payload.license.trim().is_empty() {
         return Err(ForgeError::Input("a license is required".into()));
     }
+    // The evidence journal is read back only up to a cap, so what goes in it beside the digest is short.
+    if payload.license.len() > 200
+        || payload.source_refs.len() > 200
+        || payload.source_refs.iter().any(|source| source.len() > 2000)
+    {
+        return Err(ForgeError::Input(
+            "a license is at most 200 characters, and there are at most 200 sources of 2000 characters each"
+                .into(),
+        ));
+    }
     match payload.artifact_type {
         ArtifactType::Other => {
             return Err(ForgeError::Plan {
@@ -366,6 +376,7 @@ pub(crate) fn submit(
                 && candidate.descriptor.owner == caller.actor_id
                 && candidate.descriptor.license == payload.license
                 && candidate.descriptor.artifact_type == payload.artifact_type
+                && candidate.descriptor.source_refs == payload.source_refs
         })
     {
         return Ok(json!({"ok": true, "candidate": existing, "repeated": true}));
@@ -435,7 +446,8 @@ pub(crate) fn submit(
 
 /// Give a gate's evaluator the exact bytes it is judging, at `artifact/<n>` in the order the
 /// transition names them. Without them an evaluator could only ever judge its own command.
-/// Content this cell no longer holds is left out, so an evaluator that needs it fails.
+/// A gate never runs without them: content this cell does not hold stops the change, and whatever an
+/// environment brought to that place is removed, so nothing else can be judged in their stead.
 fn place_transition_sources(
     root: &Path,
     registrations: &[sea_forge_artifact_ip::ArtifactRegistrationRecord],
@@ -443,16 +455,24 @@ fn place_transition_sources(
     workspace: &Path,
 ) -> Result<(), ForgeError> {
     let folder = workspace.join("artifact");
+    match fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ForgeError::io("inspect artifact folder", error)),
+        Ok(found) if found.is_dir() => fs::remove_dir_all(&folder)
+            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
+        Ok(_) => fs::remove_file(&folder)
+            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
+    }
     for (index, source) in sources.iter().enumerate() {
-        let Some(registration) = registrations.iter().find(|r| r.artifact_id == *source) else {
-            continue;
-        };
+        let registration = registrations
+            .iter()
+            .find(|r| r.artifact_id == *source)
+            .ok_or_else(|| ForgeError::Plan {
+                class: "artifact_reference_error",
+                message: format!("artifact {source} is not registered"),
+            })?;
         let digest = bare_sha256(&registration.content_sha256);
-        let bytes = match crate::sfwp::case_mutations::artifact_content(root, digest) {
-            Ok((_, bytes)) => bytes,
-            Err(ForgeError::Input(_)) => continue,
-            Err(error) => return Err(error),
-        };
+        let (_, bytes) = crate::sfwp::case_mutations::artifact_content(root, digest)?;
         fs::create_dir_all(&folder).map_err(|e| ForgeError::io("create artifact folder", e))?;
         let path = folder.join((index + 1).to_string());
         sea_forge_sandbox::safe_write_within(&folder, &path, &bytes)
@@ -1293,4 +1313,23 @@ pub(crate) fn transition_artifact(
         "token": token,
         "exit_code": 0,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gate judges registered work or does not run: an unknown source stops it, and a file an environment
+    /// brought to that place is never left there to be judged instead.
+    #[test]
+    fn a_gate_is_never_given_other_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let shadow = workspace.join("artifact").join("1");
+        fs::create_dir_all(shadow.parent().unwrap()).unwrap();
+        fs::write(&shadow, "a model nobody registered").unwrap();
+        let unknown = ["art_unknown".to_string()];
+        assert!(place_transition_sources(root.path(), &[], &unknown, &workspace).is_err());
+        assert!(!shadow.exists());
+    }
 }

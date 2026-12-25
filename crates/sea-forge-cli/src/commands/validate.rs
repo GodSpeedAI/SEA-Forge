@@ -4,15 +4,16 @@ use std::{fs, path::Path};
 /// Config-free model validator (minimum §11.1).
 ///
 /// A JSON object is the stub contract and has its domain/entities shape checked.
-/// Anything else is DomainForge text, and DomainForge must accept it. Prints exact
+/// Anything else is DomainForge text, and DomainForge must accept it; with `domainforge`
+/// every file is, so a gate cannot be passed by the stub. Prints exact
 /// success/failure lines and exits 0/1. Creates no state under `.sea-forge` and
 /// requires no policy or root.
-pub fn execute(path: &Path) -> Result<u8, ForgeError> {
+pub fn execute(path: &Path, domainforge: bool) -> Result<u8, ForgeError> {
     match fs::read(path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
         .and_then(|text| {
-            if text.trim_start().starts_with(['{', '[']) {
+            if !domainforge && text.trim_start().starts_with(['{', '[']) {
                 validate(serde_json::from_str(&text).map_err(|e| e.to_string())?)
             } else {
                 validate_source(text)
