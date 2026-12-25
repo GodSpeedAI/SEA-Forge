@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 614
+**Status revision:** 615
 
 **Stage:** Artifact-IP: DomainForge models are judged by DomainForge
 
-**Summary:** Artifact-IP transitions report the settlement basis when a gate refuses and name their case in words. The operator journey registers a DomainForge model and moves it from cognitive to intellectual through a real gate.
+**Summary:** Artifact-IP reads skip request admission streams, so registering and judging work no longer slows with every past request. Refusals carry the settlement basis and a transition's case is named in words.
 
 **Verified:**
 

@@ -2824,7 +2824,9 @@ impl LedgerFacts {
 fn verified_ledger_facts(root: &Path) -> Result<LedgerFacts, ForgeError> {
     let manager = LedgerManager::new(root)?;
     let mut facts = LedgerFacts::default();
-    for stream_id in manager.list_stream_ids()? {
+    // A request's admission stream holds its one claim and never an artifact fact. There is one for every request
+    // ever made, so walking them would make each reading slower than the last.
+    for stream_id in manager.list_decision_stream_ids()? {
         let stream = manager.open_stream(&stream_id, "artifact-ip-rebuild")?;
         stream.verify()?;
         for entry in stream.read_entries()?.iter() {

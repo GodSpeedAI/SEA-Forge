@@ -4282,3 +4282,27 @@ fn an_evidence_id_that_names_two_records_registers_nothing() {
     .unwrap_err();
     assert!(refused.to_string().contains("more than one"), "{refused}");
 }
+
+/// A request's admission stream says one thing, that the request was claimed. Whatever else is put there is no
+/// artifact fact, and the many streams of past requests cost a reading of the ledger nothing.
+#[test]
+fn a_request_stream_never_speaks_for_an_artifact() {
+    let root = std::env::temp_dir().join(format!("sf-request-stream-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let forged = serde_json::json!({ "artifact_id": "art_forged", "name": "Not registered" });
+    LedgerStream::open(&root, "request-admission-actor-anyone", "operator")
+        .unwrap()
+        .commit_typed("artifact_registration", vec![], &forged, vec![])
+        .unwrap();
+    let (candidates, rights) = registrable_artifacts(&root).unwrap();
+    assert!(candidates.is_empty() && rights.is_empty());
+
+    // The same words in a stream that may hold artifact facts are read, and refused for what they lack.
+    LedgerStream::open(&root, "artifact-ip", "operator")
+        .unwrap()
+        .commit_typed("artifact_registration", vec![], &forged, vec![])
+        .unwrap();
+    assert!(registrable_artifacts(&root).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
+}
