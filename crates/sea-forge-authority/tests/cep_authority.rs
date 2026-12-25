@@ -520,6 +520,131 @@ fn cep_validators_accept_every_emitted_decision_and_the_request() {
     }
 }
 
+// ---- the shared work chain (CEP `godspeed.semantic_trace`): SEA-Forge gives meaning to its `rules` stage ----
+//
+// The chain only names a decision. The decision, its record and its withdrawal stay here.
+
+const CEP_SEAL: &str = "\
+import json, sys
+from cep.godspeed import identity_digest, stage_digest, work_digest
+e = json.load(sys.stdin)
+chain = e['extensions']['godspeed.work_chain']
+above = work_digest(chain['work_ref'])
+for stage in chain['stages']:
+    above = stage['digest'] = stage_digest(above, stage)
+print(json.dumps(e))";
+
+/// Digests are CEP's rule, so CEP's own code makes them.
+fn sealed(repo: &str, envelope: &Value) -> Value {
+    use std::io::Write;
+    let mut child = std::process::Command::new("uv")
+        .args(["run", "--project", repo, "python", "-c", CEP_SEAL])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("uv is required when CEP_REPO is set");
+    let text = envelope.to_string();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "cep could not seal the chain");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// Work whose rules stage names a decision SEA-Forge really made, and nothing after it yet.
+fn chain_over(world: &str, decision: &Value, authority: Value, effect: Value) -> Value {
+    let open = |stage: &str, owner: &str| {
+        json!({"stage": stage, "meaning_owner": owner, "state": "open",
+               "words": "Not on record yet.", "missing": [], "refs": []})
+    };
+    let named = json!([{"ref": decision["envelope_id"], "held_by": "sea-forge"}]);
+    let mut rules = open("rules", "sea-forge");
+    rules["state"] = json!("holds");
+    rules["words"] = json!("The operation was put to the rules.");
+    rules["refs"] = named;
+    json!({
+        "envelope_id": "env-chain-0001", "cep_version": "1.0.0", "envelope_version": "1.0",
+        "envelope_kind": "semantic_trace", "created_at": "2026-12-25T12:00:00.000Z",
+        "created_by": "sea-forge-test",
+        "scope": {"evaluation_context": "work chain", "world_ref": world},
+        "boundary_record": {"scope": "one operation", "included_sections": ["questions"],
+            "excluded_sections": [], "known_omissions": [], "unknowns": [], "redactions": [],
+            "compression_notes": [], "out_of_scope_entities": [], "limitations": []},
+        "completeness_status": "partial", "omission_status": "none_known",
+        "conformance_status": "unknown", "provenance_refs": ["prov-1"], "lineage_refs": [],
+        "provenance": [{"provenance_id": "prov-1", "source_system_refs": ["sea-forge"],
+            "production_method": "test", "created_at": "2026-12-25T12:00:00.000Z"}],
+        "questions": [{"question_id": "q-1", "question_form": "Does this work hold?"}],
+        "extensions": {
+            "cep.profile": {"profile_id": "godspeed.semantic_trace", "profile_version": "1.0.0"},
+            "godspeed.work_chain": {
+                "work_ref": "op-chain", "judged_at": "2026-12-25T12:00:00.000Z",
+                "state": "open", "stops_at": "goal",
+                "stages": [open("goal", "domainforge"), rules, open("work", "realitytrace"),
+                           open("evidence", "cep"), open("kept", "cognate")],
+                "authorities": [authority], "effects": [effect],
+            }
+        }
+    })
+}
+
+#[test]
+fn cep_accepts_a_work_chain_over_a_real_decision_and_holds_it_to_the_withdrawal() {
+    let Some(repo) = cep_repo() else {
+        return;
+    };
+    let f = fixture(&rule("r", "cognate_action", ""));
+    let req = request(&f.world, "op-chain", "action", "run.start", "agent.echo");
+    let decision = f.service().decide(&req, &caller()).unwrap();
+    assert_eq!(decision_of(&decision), "allow");
+    let id = decision.envelope["envelope_id"].clone();
+    let effect =
+        |state: &str| json!({"effect_ref": "op-chain", "authority_ref": id, "state": state});
+    let errors = |authority: Value, effect: Value| {
+        let chain = chain_over(&f.world, &decision.envelope, authority, effect);
+        cep_errors(&repo, "semantic_trace", &sealed(&repo, &chain))
+    };
+    let in_force = json!({"authority_ref": id, "held_by": "sea-forge", "state": "in_force"});
+    let revoked = json!({"authority_ref": id, "held_by": "sea-forge", "state": "revoked",
+                         "ended_at": "2026-12-25T11:30:00.000Z"});
+    assert_eq!(errors(in_force, effect("pending")), Vec::<String>::new());
+
+    // The rule is withdrawn. SEA-Forge no longer allows it, and the same work may not go on waiting.
+    let after = fixture(&rule("r", "cognate_capability", ""));
+    let req = request(
+        &after.world,
+        "op-chain",
+        "action",
+        "run.start",
+        "agent.echo",
+    );
+    let now = after.service().decide(&req, &caller()).unwrap();
+    assert_eq!(decision_of(&now), "deny");
+    assert_eq!(
+        errors(revoked.clone(), effect("void")),
+        Vec::<String>::new()
+    );
+    let waiting = errors(revoked.clone(), effect("pending"));
+    assert!(
+        waiting
+            .iter()
+            .any(|e| e.contains("still pending under ended authority")),
+        "{waiting:?}"
+    );
+    let mut late = effect("committed");
+    late["committed_at"] = json!("2026-12-25T11:45:00.000Z");
+    let late = errors(revoked, late);
+    assert!(
+        late.iter()
+            .any(|e| e.contains("committed after its authority ended")),
+        "{late:?}"
+    );
+}
+
 // ---- execution_profile: bind an allow to one exact launch plan (#116) ----
 
 const D1: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";

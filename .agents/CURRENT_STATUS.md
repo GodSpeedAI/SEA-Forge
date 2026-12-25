@@ -1,18 +1,18 @@
 # Current status
 
-**Status revision:** 617
+**Status revision:** 618
 
-**Stage:** Artifact-IP: DomainForge models are judged by DomainForge
+**Stage:** Shared work chain: SEA-Forge gives meaning to its rules stage
 
-**Summary:** A stage change that waits for approval sets the registered bytes aside when it is asked for, and its gate judges them after a check against the ledger. Submitted work is stored under a name the cell can read back, and the submit and candidates verbs are in the method catalogue.
+**Summary:** CEP's godspeed.semantic_trace profile carries the five-stage work chain between the systems. A test puts a decision SEA-Forge really made into a chain and shows that CEP refuses effects that still wait, or were made, after the withdrawal. The pinned CEP validator moves to the commit that has the profile
 
 **Verified:**
 
-- cargo test: conformance_m8_artifact 12 passed, conformance_sfwp 30 passed, sea-forge-artifact-ip 61 passed, CLI lifecycle 12 passed
-- cargo clippy --all-targets -D warnings on artifact-ip, server and cli: clean
+- cargo test -p sea-forge-authority --test cep_authority with REQUIRE_CEP=1: 34 passed
 
 **Limits:**
 
+- SEA-Forge does not end a job that already runs in a sandbox when the policy changes.
 - The rest of the workspace suite has not been run on this change; CI will run it.
 
-**Next:** Review the feature pull requests for the intellectual workspace across SEA-Forge, Cognate, Horizon and Cognate-Workbench.
+**Next:** Merge the contract pull requests for SEA-Forge and Cognate.
