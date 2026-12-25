@@ -989,6 +989,7 @@ fn validator_accepts_the_stub_contract_and_what_domainforge_reads() {
         ),
         ("Flow \"R\" from \"Nobody\" to \"Nowhere\"\n", 1),
         ("this is prose, not a model\n", 1),
+        ("Resource \"R\"\n", 0),
         ("// only a comment\n", 1),
         ("", 1),
     ] {

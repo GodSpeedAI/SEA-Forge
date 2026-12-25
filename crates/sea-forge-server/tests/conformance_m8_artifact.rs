@@ -992,6 +992,19 @@ rules:
         "--policy",
         policy_path.to_str().unwrap(),
     ];
+    // The gate judges what was registered. Content changed while the approval waited is refused, not judged.
+    let held = fs::read_dir(root.join("cases").join(&case_id).join("runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("sources/1"))
+        .find(|path| path.is_file())
+        .expect("the registered content is set aside when approval is asked for");
+    let kept = fs::read(&held).unwrap();
+    fs::write(&held, "something else").unwrap();
+    let changed = Command::new(&bin).args(resume_args).output().unwrap();
+    assert!(!changed.status.success());
+    let why = String::from_utf8_lossy(&changed.stderr);
+    assert!(why.contains("is not what was registered"), "{why}");
+    fs::write(&held, &kept).unwrap();
     // The case is approved, but the external settlement it needs is not: resume parks with exit 5 before any
     // declaration is made.
     let awaiting = Command::new(&bin).args(resume_args).output().unwrap();
@@ -2527,6 +2540,15 @@ fn conformance_m8_operator_work_is_submitted_registered_and_advanced_under_polic
         !root.join("runs").exists() || fs::read_dir(root.join("runs")).unwrap().next().is_none()
     );
 
+    // A name in any script is stored under one this cell can read back.
+    let other = "Entity \"B\"\n";
+    let named = submit(Some("submit-3"), "mon modèle.sea", "sea_model", other);
+    assert_eq!(named["candidate"]["name"], "mon-mod-le.sea", "{named}");
+    let bytes = call_sfwp(
+        &root,
+        &serde_json::json!({"verb": "artifact_get", "digest": named["candidate"]["content_sha256"]}),
+    );
+    assert_eq!(bytes["content"], other, "{bytes}");
     let done = register_candidate(
         &root,
         candidate["evidence_id"].as_str().unwrap(),

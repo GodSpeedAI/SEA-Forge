@@ -4687,6 +4687,56 @@ pub fn rebuild_materialized_views(
     Ok(states)
 }
 
+/// Where a run keeps the registered bytes a gate will judge once its approval is given.
+pub const HELD_SOURCES: &str = "sources";
+
+/// Put the exact registered bytes a gate judges in `folder`, as `1`, `2` and so on, in the order the
+/// transition names them. Without them an evaluator could only ever judge its own command.
+///
+/// `read` says where the bytes come from; this checks each against the digest the ledger registered, so no
+/// source is trusted. Whatever was at `folder` is removed first, so nothing else can be judged in their stead.
+pub fn place_sources(
+    folder: &Path,
+    registrations: &[ArtifactRegistrationRecord],
+    sources: &[String],
+    mut read: impl FnMut(usize, &ArtifactRegistrationRecord) -> Result<Vec<u8>, ForgeError>,
+) -> Result<(), ForgeError> {
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ForgeError::io("inspect artifact folder", error)),
+        Ok(found) if found.is_dir() => fs::remove_dir_all(folder)
+            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
+        Ok(_) => fs::remove_file(folder)
+            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
+    }
+    for (index, source) in sources.iter().enumerate() {
+        let registration = registrations
+            .iter()
+            .find(|r| r.artifact_id == *source)
+            .ok_or_else(|| ForgeError::Plan {
+                class: "artifact_reference_error",
+                message: format!("artifact {source} is not registered"),
+            })?;
+        let bytes = read(index, registration)?;
+        let digest = &registration.content_sha256;
+        if sea_forge_evidence::sha256_bytes(&bytes) != digest.trim_start_matches("sha256:") {
+            return Err(ForgeError::Internal(format!(
+                "artifact_integrity_error: the content held for {source} is not what was registered"
+            )));
+        }
+        fs::create_dir_all(folder)
+            .map_err(|error| ForgeError::io("create artifact folder", error))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.join((index + 1).to_string()))
+            .map_err(|error| ForgeError::io("place artifact", error))?;
+        std::io::Write::write_all(&mut file, &bytes)
+            .map_err(|error| ForgeError::io("place artifact", error))?;
+    }
+    Ok(())
+}
+
 pub fn load_ledger_records(
     root: &Path,
     actor: &str,

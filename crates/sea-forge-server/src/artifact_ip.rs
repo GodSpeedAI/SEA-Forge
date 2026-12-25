@@ -364,6 +364,15 @@ pub(crate) fn submit(
             "source_refs": payload.source_refs,
         }),
     )?;
+    // Work is found again by a path this cell can always read, whatever letters its own name uses.
+    let stored: String = payload
+        .name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+            _ => '-',
+        })
+        .collect();
     let stream = LedgerStream::open(root, "artifact-ip", &caller.actor_id)?;
     // Hold from the lookup to the append, so a repeated submission answers with the first.
     let _hold = stream.hold()?;
@@ -372,7 +381,7 @@ pub(crate) fn submit(
         .into_iter()
         .find(|candidate| {
             candidate.content_sha256 == digest
-                && candidate.name == payload.name
+                && candidate.name == stored
                 && candidate.descriptor.owner == caller.actor_id
                 && candidate.descriptor.license == payload.license
                 && candidate.descriptor.artifact_type == payload.artifact_type
@@ -388,7 +397,7 @@ pub(crate) fn submit(
         .map_err(|error| ForgeError::io("create submission folder", error))?;
     sea_forge_sandbox::safe_write_within(
         &artifacts,
-        &artifacts.join(&payload.name),
+        &artifacts.join(&stored),
         payload.content.as_bytes(),
     )
     .map_err(|error| ForgeError::Internal(format!("write submission: {error}")))?;
@@ -424,7 +433,7 @@ pub(crate) fn submit(
     )?
     .append(
         EvidenceKind::Artifact,
-        format!("artifacts/{}", payload.name),
+        format!("artifacts/{stored}"),
         Some(digest.clone()),
         submission_id.clone(),
         BTreeMap::from([("artifact".into(), serde_json::to_value(&descriptor)?)]),
@@ -435,7 +444,7 @@ pub(crate) fn submit(
         "candidate": ArtifactCandidate {
             evidence_id: ledgered.evidence_id,
             run_id: submission_id,
-            name: payload.name,
+            name: stored,
             content_sha256: digest,
             descriptor,
             artifact_id: None,
@@ -444,41 +453,17 @@ pub(crate) fn submit(
     }))
 }
 
-/// Give a gate's evaluator the exact bytes it is judging, at `artifact/<n>` in the order the
-/// transition names them. Without them an evaluator could only ever judge its own command.
-/// A gate never runs without them: content this cell does not hold stops the change, and whatever an
-/// environment brought to that place is removed, so nothing else can be judged in their stead.
+/// The registered bytes a gate judges, read from what this cell holds and put in `folder`.
 fn place_transition_sources(
     root: &Path,
     registrations: &[sea_forge_artifact_ip::ArtifactRegistrationRecord],
     sources: &[String],
-    workspace: &Path,
+    folder: &Path,
 ) -> Result<(), ForgeError> {
-    let folder = workspace.join("artifact");
-    match fs::symlink_metadata(&folder) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(ForgeError::io("inspect artifact folder", error)),
-        Ok(found) if found.is_dir() => fs::remove_dir_all(&folder)
-            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
-        Ok(_) => fs::remove_file(&folder)
-            .map_err(|error| ForgeError::io("clear artifact folder", error))?,
-    }
-    for (index, source) in sources.iter().enumerate() {
-        let registration = registrations
-            .iter()
-            .find(|r| r.artifact_id == *source)
-            .ok_or_else(|| ForgeError::Plan {
-                class: "artifact_reference_error",
-                message: format!("artifact {source} is not registered"),
-            })?;
+    sea_forge_artifact_ip::place_sources(folder, registrations, sources, |_, registration| {
         let digest = bare_sha256(&registration.content_sha256);
-        let (_, bytes) = crate::sfwp::case_mutations::artifact_content(root, digest)?;
-        fs::create_dir_all(&folder).map_err(|e| ForgeError::io("create artifact folder", e))?;
-        let path = folder.join((index + 1).to_string());
-        sea_forge_sandbox::safe_write_within(&folder, &path, &bytes)
-            .map_err(|error| ForgeError::Internal(format!("place artifact: {error}")))?;
-    }
-    Ok(())
+        Ok(crate::sfwp::case_mutations::artifact_content(root, digest)?.1)
+    })
 }
 
 /// SFWP `artifact_candidates`: read-only list of what an operator can choose from: the work
@@ -1046,6 +1031,14 @@ pub(crate) fn transition_artifact(
         .map(|(decision, _)| decision.decision_id.clone());
 
     if let Some(decision_id) = escalated_decision_id {
+        // The gate runs later, in another process. What it will judge is set aside now, so a change that
+        // could never be judged is refused before anyone is asked to approve it.
+        place_transition_sources(
+            root,
+            &registrations,
+            &input.source_artifact_ids,
+            &run_dir.join(sea_forge_artifact_ip::HELD_SOURCES),
+        )?;
         let approval = ApprovalRequest {
             version: RECORD_VERSION.into(),
             approval_id: ids::seq_id("apr", 4, 1),
@@ -1131,7 +1124,12 @@ pub(crate) fn transition_artifact(
     if let Some(spec) = &env_spec {
         sea_forge_sandbox::environment::materialize_base(spec, &workspace)?;
     }
-    place_transition_sources(root, &registrations, &input.source_artifact_ids, &workspace)?;
+    place_transition_sources(
+        root,
+        &registrations,
+        &input.source_artifact_ids,
+        &workspace.join("artifact"),
+    )?;
 
     let allowed = op_decisions
         .iter()

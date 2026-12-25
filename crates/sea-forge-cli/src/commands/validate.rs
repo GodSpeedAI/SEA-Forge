@@ -71,8 +71,15 @@ fn validate_source(content: String) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     // Comments alone parse, but they describe nothing.
-    if model.graph.all_entities().is_empty() {
-        return Err("the model declares no entity".into());
+    let graph = &model.graph;
+    if graph.all_entities().is_empty()
+        && graph.all_resources().is_empty()
+        && graph.all_roles().is_empty()
+        && graph.all_policies().is_empty()
+        && graph.all_metrics().is_empty()
+        && graph.all_patterns().is_empty()
+    {
+        return Err("the model declares nothing".into());
     }
     Ok(())
 }
