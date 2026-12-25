@@ -433,6 +433,34 @@ pub(crate) fn submit(
     }))
 }
 
+/// Give a gate's evaluator the exact bytes it is judging, at `artifact/<n>` in the order the
+/// transition names them. Without them an evaluator could only ever judge its own command.
+/// Content this cell no longer holds is left out, so an evaluator that needs it fails.
+fn place_transition_sources(
+    root: &Path,
+    registrations: &[sea_forge_artifact_ip::ArtifactRegistrationRecord],
+    sources: &[String],
+    workspace: &Path,
+) -> Result<(), ForgeError> {
+    let folder = workspace.join("artifact");
+    for (index, source) in sources.iter().enumerate() {
+        let Some(registration) = registrations.iter().find(|r| r.artifact_id == *source) else {
+            continue;
+        };
+        let digest = bare_sha256(&registration.content_sha256);
+        let bytes = match crate::sfwp::case_mutations::artifact_content(root, digest) {
+            Ok((_, bytes)) => bytes,
+            Err(ForgeError::Input(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        fs::create_dir_all(&folder).map_err(|e| ForgeError::io("create artifact folder", e))?;
+        let path = folder.join((index + 1).to_string());
+        sea_forge_sandbox::safe_write_within(&folder, &path, &bytes)
+            .map_err(|error| ForgeError::Internal(format!("place artifact: {error}")))?;
+    }
+    Ok(())
+}
+
 /// SFWP `artifact_candidates`: read-only list of what an operator can choose from: the work
 /// products that can be registered, the rights profiles in use, and the gates that decide
 /// each stage change.
@@ -1079,6 +1107,7 @@ pub(crate) fn transition_artifact(
     if let Some(spec) = &env_spec {
         sea_forge_sandbox::environment::materialize_base(spec, &workspace)?;
     }
+    place_transition_sources(root, &registrations, &input.source_artifact_ids, &workspace)?;
 
     let allowed = op_decisions
         .iter()

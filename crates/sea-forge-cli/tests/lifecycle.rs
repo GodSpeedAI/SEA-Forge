@@ -945,7 +945,7 @@ fn compat_capability_recall_is_byte_for_structure_and_read_only() {
 }
 
 #[test]
-fn validator_accepts_only_the_stub_contract() {
+fn validator_accepts_the_stub_contract_and_what_domainforge_reads() {
     let parent = temp_root("validate");
     let valid = parent.join("valid.sea");
     fs::write(
@@ -982,6 +982,26 @@ fn validator_accepts_only_the_stub_contract() {
     assert_eq!(invalid_output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid_output.stderr).contains("sea-forge: model invalid:"));
     assert!(!parent.join(".sea-forge").exists());
+    for (text, code) in [
+        (
+            "Entity \"A\"\nEntity \"B\"\nResource \"R\"\nFlow \"R\" from \"A\" to \"B\"\n",
+            0,
+        ),
+        ("Flow \"R\" from \"Nobody\" to \"Nowhere\"\n", 1),
+        ("this is prose, not a model\n", 1),
+        ("// only a comment\n", 1),
+        ("", 1),
+    ] {
+        // The name carries no meaning: a gate hands the validator a file without an extension.
+        let model = parent.join("1");
+        fs::write(&model, text).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_sea-forge"))
+            .arg("validate")
+            .arg(&model)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{text:?}: {output:?}");
+    }
     // Policy/root flags are rejected — the hidden validator is config-free.
     let with_policy = Command::new(env!("CARGO_BIN_EXE_sea-forge"))
         .args([
@@ -1190,7 +1210,10 @@ fn post_start_internal_error_is_run_correlated_and_traced() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    // A host without a delegated cgroup prints a containment warning first; the diagnostic is the last line.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let diagnostic: serde_json::Value =
+        serde_json::from_str(stderr.trim().lines().last().unwrap()).unwrap();
     let run_id = diagnostic["run_id"].as_str().unwrap();
     assert!(run_id.starts_with("run_"));
     assert_eq!(diagnostic["error_class"], "internal_error");

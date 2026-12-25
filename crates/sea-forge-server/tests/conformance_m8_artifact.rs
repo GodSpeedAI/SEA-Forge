@@ -2527,6 +2527,14 @@ fn conformance_m8_operator_work_is_submitted_registered_and_advanced_under_polic
     let next = proposal(&registration, hash, TransitionKind::Synthesize);
     fs::write(&path, serde_json::to_vec(&next).unwrap()).unwrap();
     run_governed_transition(&bin, &root, "synthesize", &path);
+    // The gate's evaluator was given the registered bytes, not just its own command.
+    let mut judged = Vec::new();
+    for case in fs::read_dir(root.join(".run-workspaces")).unwrap() {
+        for run in fs::read_dir(case.unwrap().path()).unwrap() {
+            judged.push(fs::read_to_string(run.unwrap().path().join("artifact/1")).unwrap());
+        }
+    }
+    assert_eq!(judged, [source]);
     let state = call_sfwp(
         &root,
         &serde_json::json!({"verb": "artifact_verify", "artifact_id": registration.artifact_id}),

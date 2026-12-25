@@ -351,7 +351,7 @@ These commands exist for self-checks and tests. They are hidden from `--help` an
 
 | Command | Purpose |
 |---|---|
-| `validate <FILE>` | Config-free `.sea` model shape check; prints valid/invalid and returns `0`/`1` |
+| `validate <FILE>` | Config-free `.sea` model check: DomainForge must accept the text (a JSON object is checked against the stub shape instead); prints valid/invalid and returns `0`/`1` |
 | `stage-check <FILE> <SHA256>` | Config-free stage acceptance gate; compares SHA-256 and returns `0`/`1` |
 | `internal-test-sleep <SECONDS>` | Deterministic test delay |
 | `internal-test-swe-seed` | Test settlement-attestation seam, reading a bounded JSON request from stdin |
