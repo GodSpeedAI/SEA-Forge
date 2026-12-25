@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.9.1...v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **artifact-ip:** governed artifact registration, transitions and pins; Prime over ACP ([#176](https://github.com/GodSpeedAI/SEA-Forge/issues/176), [#121](https://github.com/GodSpeedAI/SEA-Forge/issues/121)) ([#292](https://github.com/GodSpeedAI/SEA-Forge/issues/292)) ([1815119](https://github.com/GodSpeedAI/SEA-Forge/commit/181511905caa6c091c406e5cc46104969fadd7fd))
+* **artifact-ip:** register real work, and let a gate judge the registered model ([#295](https://github.com/GodSpeedAI/SEA-Forge/issues/295)) ([dbd171d](https://github.com/GodSpeedAI/SEA-Forge/commit/dbd171d247abafae4ecefcc9f849886a8f0fe45e))
+
 ## [0.9.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.9.0...v0.9.1) (2026-12-23)
 
 
