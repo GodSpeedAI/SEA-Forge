@@ -20,7 +20,7 @@ use sea_forge_artifact_ip::{
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_case_runner::{
     case_ops::{
-        append_case_event,
+        append_case_event, append_case_run_event,
         mediation::{self, AuthorityContext},
     },
     write_json, CaseRunner,
@@ -990,24 +990,26 @@ pub(crate) fn transition_artifact(
     )?;
     write_json(&run_dir.join("settlement.json"), &settlement)?;
     // The case horizon reads an item's standing from its events.
-    append_case_event(
+    append_case_run_event(
         root,
         &case_id,
+        &run_id,
         &caller.actor_id,
         TraceKind::SettlementRecorded,
-        Some(&item.plan_item_id),
+        &item.plan_item_id,
         json!({"run_id": run_id, "status": settlement.status}),
     )?;
-    append_case_event(
+    append_case_run_event(
         root,
         &case_id,
+        &run_id,
         &caller.actor_id,
         if settlement.status == SettlementStatus::Accepted {
             TraceKind::ItemCompleted
         } else {
             TraceKind::ItemFailed
         },
-        Some(&item.plan_item_id),
+        &item.plan_item_id,
         json!({"run_id": run_id, "settlement": settlement.status}),
     )?;
     case.run_ids.push(run_id.clone());

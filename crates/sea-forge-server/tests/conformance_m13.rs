@@ -1195,6 +1195,9 @@ async fn t13_2_server_semaphore_caps_concurrent_delegations() {
     policy(root.path(), true, false);
     let mut ep = endpoint(address.port());
     ep.credential_ref = None;
+    // Longer than the stub holds a connection, so a request cannot time out and free its
+    // permit while the stub still counts it.
+    ep.timeout_secs = 30;
     let config = ServerConfig {
         root: root.path().to_path_buf(),
         max_concurrent_runs: 2,
@@ -1237,7 +1240,8 @@ async fn t13_2_server_semaphore_caps_concurrent_delegations() {
         }));
     }
     for handle in handles {
-        let _ = handle.await;
+        let response = handle.await.unwrap();
+        assert!(response["error_class"].is_null(), "{response}");
     }
     let _ = stub_task.await;
 

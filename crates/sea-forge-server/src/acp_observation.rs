@@ -35,7 +35,8 @@ pub(crate) fn executable(argv0: &str, env: &[(String, String)], cwd: &Path) -> O
     let path = if named.components().count() > 1 || argv0.contains('/') {
         runnable(cwd.join(named))?
     } else {
-        let search = env.iter().find(|(key, _)| key == "PATH")?;
+        // The launcher applies repeated keys in order, so the last one wins.
+        let search = env.iter().rfind(|(key, _)| key == "PATH")?;
         std::env::split_paths(&search.1).find_map(|dir| runnable(cwd.join(dir).join(named)))?
     };
     let path = std::fs::canonicalize(path).ok()?;
@@ -198,9 +199,14 @@ pub(crate) fn compare(
     // A claim about a directory covers every change inside it.
     let observed: BTreeSet<String> = changed_files.iter().map(|name| folded(name)).collect();
     let claims: BTreeSet<String> = claimed.iter().map(|name| folded(name)).collect();
+    // The workspace itself is a directory too; its relative name is empty.
+    let whole_workspace = claims.contains("");
     let claimed_not_observed = claimed
         .iter()
         .filter(|claim| {
+            if claim.is_empty() {
+                return observed.is_empty();
+            }
             // Sorted order puts the first name inside a directory right at or after `dir/`.
             let inside = format!("{}/", folded(claim));
             !observed.contains(&folded(claim))
@@ -214,10 +220,11 @@ pub(crate) fn compare(
     let observed_not_claimed = changed_files
         .iter()
         .filter(|name| {
-            !Path::new(&folded(name))
-                .ancestors()
-                .filter_map(Path::to_str)
-                .any(|part| !part.is_empty() && claims.contains(part))
+            !whole_workspace
+                && !Path::new(&folded(name))
+                    .ancestors()
+                    .filter_map(Path::to_str)
+                    .any(|part| claims.contains(part))
         })
         .cloned()
         .collect();
@@ -392,5 +399,39 @@ mod tests {
         let found = compare(dir.path(), &before, &snapshot(dir.path()), &claimed);
         assert!(found.claimed_not_observed.is_empty());
         assert_eq!(found.observed_not_claimed, ["older".to_string()].into());
+    }
+
+    #[test]
+    fn a_claim_on_the_workspace_itself_covers_every_change_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = snapshot(dir.path());
+        for claim in [".".to_string(), dir.path().display().to_string()] {
+            let claimed = [claim].into();
+            let unchanged = compare(dir.path(), &before, &snapshot(dir.path()), &claimed);
+            assert_eq!(unchanged.claimed_not_observed.len(), 1);
+            std::fs::write(dir.path().join("actual.txt"), "x").unwrap();
+            let found = compare(dir.path(), &before, &snapshot(dir.path()), &claimed);
+            assert!(found.claimed_not_observed.is_empty());
+            assert!(found.observed_not_claimed.is_empty());
+            std::fs::remove_file(dir.path().join("actual.txt")).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_last_path_entry_names_the_executable_like_the_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = vec![];
+        for name in ["a", "b"] {
+            let bin = dir.path().join(name);
+            std::fs::create_dir(&bin).unwrap();
+            std::fs::write(bin.join("agent"), name).unwrap();
+            std::fs::set_permissions(bin.join("agent"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            env.push(("PATH".to_string(), bin.display().to_string()));
+        }
+        let found = executable("agent", &env, dir.path()).unwrap();
+        assert!(found.path.ends_with("b/agent"), "{}", found.path);
     }
 }

@@ -1362,6 +1362,11 @@ fn conformance_m8_cli_profile_evaluator_controls_token_commit() {
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .filter(|event| event["plan_item_id"].is_string())
+            .inspect(|event| {
+                // The horizon links the item to this run, so it must be a real one.
+                let run = event["run_id"].as_str().unwrap();
+                assert!(case_dir.join("runs").join(run).is_dir(), "{event}");
+            })
             .map(|event| {
                 (
                     event["kind"].as_str().unwrap().to_owned(),
