@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 621
+**Status revision:** 622
 
 **Stage:** Withdrawn authority ends what runs under it
 
@@ -8,6 +8,7 @@
 
 **Verified:**
 
+- the sandbox tests type-check for macOS and Windows on this computer; they run in CI
 - cell_episode: 26 passed; a promotion under way does not move the branch once its policy is replaced, and is recorded as atomic when it is not
 - standing: 40 races between withdrawals and final steps, none done late
 - cargo test core, authority, runtime, sandbox, agent, case-runner and the affected server suites: all pass; clippy clean for these, cli, extension and thoth

@@ -73,7 +73,7 @@ fn run_with(
     argv: Vec<String>,
     timeout_secs: u64,
 ) -> Result<ExecutionResult, sea_forge_sandbox::SandboxError> {
-    run_while(fx, network, argv, timeout_secs, Standing::default())
+    run_while(fx, network, argv, timeout_secs, Standing::always())
 }
 
 fn run_while(
