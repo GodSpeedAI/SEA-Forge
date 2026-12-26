@@ -12,7 +12,8 @@ on:
     types: [completed]
   workflow_call:
     inputs:
-      # GitHub tells nobody that a run has ended when a workflow's own token started it. Such a run asks for itself.
+      # GitHub tells nobody that a run has ended when a workflow's own token started it. Such a run asks for itself,
+      # by starting (`gh workflow run`) a workflow that calls this one. It cannot call this one directly: it would wait for its own end.
       run:
         description: The run to look at, when it is not the one that has just ended.
         type: string
@@ -38,6 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           state() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '[.status, .conclusion, .run_attempt] | join(" ")'; }
+          [ "$RUN" != "$GITHUB_RUN_ID" ] || { echo "::error::A run cannot wait for its own end. Start the retry as a run of its own."; exit 1; }
           # A run that asks for itself is not over yet: it still has the job that asks.
           for _ in $(seq 20); do
             ended="$(state)"
