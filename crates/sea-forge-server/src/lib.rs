@@ -6658,7 +6658,7 @@ fn record_cancellation(
             "cancellation authority denied".into(),
         ));
     }
-    engine.grant(&decision, &authority_ref, &action, None)?;
+    engine.stands(&decision)?;
 
     let control_id = random_id("cancel")?;
     let record = CancellationRequestRecord {

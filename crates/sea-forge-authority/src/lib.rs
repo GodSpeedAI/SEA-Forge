@@ -1667,6 +1667,14 @@ impl PolicyAuthorityEngine {
         )
     }
 
+    /// For what is only written down, such as an approval or a cancellation: asks
+    /// whether `decision` still stands. A side effect takes a grant, which asks the
+    /// same and, where the policy says so, also needs a signed assurance. To stop
+    /// something must never depend on that.
+    pub fn stands(&self, decision: &AuthorityDecision) -> Result<(), ForgeError> {
+        self.standing(decision).map(drop)
+    }
+
     /// Whether `decision` stands: asked of the file the policy came from, now and
     /// for as long as the effect goes on. A policy that came from no file cannot
     /// change, and what it granted always stands.

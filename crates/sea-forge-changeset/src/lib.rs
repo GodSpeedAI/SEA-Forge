@@ -748,6 +748,23 @@ pub fn validate(
     }
 }
 
+/// A bare ref update would silently leave a working tree behind on the old commit.
+fn refuse_checked_out(git: &Git<'_>, reference: &str) -> Result<()> {
+    let worktrees =
+        String::from_utf8_lossy(&git.run("not_a_repository", ["worktree", "list", "--porcelain"])?)
+            .to_string();
+    if worktrees
+        .lines()
+        .any(|line| line == format!("branch {reference}"))
+    {
+        return Err(ChangesetError::new(
+            "checked_out_reference",
+            format!("{reference} is checked out in a working tree"),
+        ));
+    }
+    Ok(())
+}
+
 /// Everything about promoting an authorized changeset that can take time and can
 /// be left at that: the checks, and the commit's objects in the repository. The
 /// branch moves in [`Prepared::commit`].
@@ -805,18 +822,7 @@ pub fn prepare(
     }
 
     let reference = &changeset.base.reference;
-    let worktrees =
-        String::from_utf8_lossy(&git.run("not_a_repository", ["worktree", "list", "--porcelain"])?)
-            .to_string();
-    if worktrees
-        .lines()
-        .any(|line| line == format!("branch {reference}"))
-    {
-        return Err(ChangesetError::new(
-            "checked_out_reference",
-            format!("{reference} is checked out in a working tree"),
-        ));
-    }
+    refuse_checked_out(&git, reference)?;
 
     let current = git.line("unknown_reference", ["rev-parse", "--verify", reference])?;
     if current != changeset.base.commit {
@@ -872,7 +878,10 @@ impl Prepared {
     /// build on it. A concurrent promotion makes it fail.
     pub fn commit(self) -> Result<Promotion> {
         let promotion = self.promotion;
-        repo_git(&self.git_dir).run(
+        let git = repo_git(&self.git_dir);
+        // Someone may have checked it out since it was prepared.
+        refuse_checked_out(&git, &promotion.reference)?;
+        git.run(
             "stale_base",
             [
                 "update-ref",

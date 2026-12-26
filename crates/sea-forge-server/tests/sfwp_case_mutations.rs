@@ -2459,6 +2459,39 @@ async fn model_approve_and_reject_are_stale_then_authorized_then_written() {
     }
 }
 
+/// Where side effects need a signed assurance, a person can still answer: the
+/// answer is a record, and the effect it permits is what needs the assurance.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_answered_also_where_effects_need_assurance() {
+    for (decision, status) in [("approve", "approved"), ("reject", "rejected")] {
+        let (root, mut cell, case_id, approval_id) = escalated_approval().await;
+        let resolver =
+            authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+        let rules = format!(
+            "{ESCALATE_RULES}{RESOLVE_RULE}integrity_ledger:\n  required_for_side_effects: true\n"
+        );
+        write_policy(root.path(), ACTIVE_POLICY, &rules);
+        let response = cell
+            .call_for(
+                &resolver,
+                json!({
+                    "verb": "approval_decide", "case_id": case_id, "approval_id": approval_id,
+                    "decision": decision, "note": "assured",
+                    "request_id": format!("req-assured-{}", line_nonce()),
+                    "actor": actor_block("operator_a"),
+                }),
+            )
+            .await;
+        assert!(
+            read_jsonl(&root.path().join("approvals.jsonl"))
+                .iter()
+                .any(|entry| entry["approval_id"] == approval_id.as_str()
+                    && entry["status"] == status),
+            "{decision}: {response}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_write_verb_on_a_case_that_does_not_exist_creates_no_lock_file() {
     let (root, socket) = boot(local_operator()).await;

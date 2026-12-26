@@ -517,6 +517,25 @@ fn promotion_refuses_a_checked_out_branch() {
     assert_eq!(head(&live), before);
 }
 
+/// The last step can wait for a lock, and meanwhile somebody can check it out.
+#[test]
+fn promotion_refuses_a_branch_checked_out_since_it_was_prepared() {
+    let t = tempfile::tempdir().expect("tempdir");
+    let (repo, base, staging, work) = start(t.path());
+    write(&work, "src/app.py", "print('v2')\n");
+    let (cs, _) = collect(&repo, &base, &work, &staging, WHEN).expect("collect");
+    let before = head(&repo);
+
+    let last = prepare(&repo, &cs, &staging, &authorize(&cs)).expect("prepare");
+    let tree = t.path().join("tree");
+    git(
+        &repo,
+        &["worktree", "add", "-q", tree.to_str().unwrap(), "main"],
+    );
+    assert_eq!(err_class(last.commit()), "checked_out_reference");
+    assert_eq!(head(&repo), before);
+}
+
 #[test]
 fn base_with_a_submodule_is_refused() {
     let t = tempfile::tempdir().expect("tempdir");

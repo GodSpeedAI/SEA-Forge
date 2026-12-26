@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 622
+**Status revision:** 623
 
 **Stage:** Withdrawn authority ends what runs under it
 
@@ -8,6 +8,7 @@
 
 **Verified:**
 
+- tests for withdrawal while an approval is awaited, for approvals and cancellations under required assurance, and for a branch checked out before the last step pass on this computer
 - the sandbox tests type-check for macOS and Windows on this computer; they run in CI
 - cell_episode: 26 passed; a promotion under way does not move the branch once its policy is replaced, and is recorded as atomic when it is not
 - standing: 40 races between withdrawals and final steps, none done late

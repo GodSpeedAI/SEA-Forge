@@ -1049,7 +1049,7 @@ fn authorize_resolution(
         opa_candidate: None,
         environment: None,
     })?;
-    let decision_ref = stream.commit_typed(
+    stream.commit_typed(
         "authority_decision",
         vec![case_id.into(), approval.approval_id.clone()],
         &decision,
@@ -1060,8 +1060,6 @@ fn authorize_resolution(
             "approval resolution is not authorized by policy".into(),
         ));
     }
-    // The grant asks the policy file again: a right taken back since the load
-    // resolves nothing.
-    engine.grant(&decision, &decision_ref, &action, None)?;
-    Ok(())
+    // A right taken back since the policy was loaded resolves nothing.
+    engine.stands(&decision)
 }

@@ -236,8 +236,29 @@ fn build_summary(entries: &[TranscriptEntry], turns_used: u32) -> TranscriptSumm
     }
 }
 
-/// How often a wait for the provider asks whether the agent may go on.
+/// How often a wait asks whether the agent may go on.
 pub(crate) const CANCEL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Waits for `work` for as long as nobody stops the agent. `None` when somebody
+/// did; the work is dropped then. Every wait of an agent goes through here, so
+/// that none of them outlasts the authority it runs under.
+pub async fn unless_cancelled<T, C: Fn() -> bool + ?Sized>(
+    cancel: &C,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return Some(done),
+            () = tokio::time::sleep(CANCEL_INTERVAL) => {
+                if cancel() {
+                    return None;
+                }
+            }
+        }
+    }
+}
 
 fn last_user_message(messages: &[AgentMessage]) -> String {
     messages
@@ -298,18 +319,8 @@ pub async fn run_delegation(
         // An answer can take minutes. Whoever stops the agent, or withdraws its
         // authority, does not wait for it: the request is dropped, and what was
         // asked stays in the transcript.
-        let mut answer = provider.complete(request, credential.clone());
-        let answer = loop {
-            tokio::select! {
-                biased;
-                answer = &mut answer => break Some(answer),
-                () = tokio::time::sleep(CANCEL_INTERVAL) => {
-                    if cancel() {
-                        break None;
-                    }
-                }
-            }
-        };
+        let answer =
+            unless_cancelled(&cancel, provider.complete(request, credential.clone())).await;
         let Some(answer) = answer else {
             transcript.push(TranscriptEntry {
                 role: "user".into(),

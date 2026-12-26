@@ -12,7 +12,7 @@
 //! dependencies. Adopt `agent-client-protocol-schema` if a real-host release
 //! gate shows wire-fidelity gaps.
 
-use crate::delegation::CANCEL_INTERVAL;
+use crate::delegation::{unless_cancelled, CANCEL_INTERVAL};
 use crate::provider::BoxFuture;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -903,22 +903,30 @@ impl AcpSession {
             "clientCapabilities": {},
             "clientInfo": {"name": "sea-forge", "version": env!("CARGO_PKG_VERSION")},
         });
-        let init =
-            match time::timeout(per_turn_timeout, self.request("initialize", init_params)).await {
-                Ok(Ok(v)) => v,
-                Ok(Err(_)) | Err(_) => {
-                    return self
-                        .terminate(
-                            AcpTermination::EndpointError,
-                            0,
-                            None,
-                            transcript,
-                            None,
-                            unmapped,
-                        )
-                        .await;
-                }
-            };
+        let init = match unless_cancelled(
+            &cancel,
+            time::timeout(per_turn_timeout, self.request("initialize", init_params)),
+        )
+        .await
+        {
+            Some(Ok(Ok(v))) => v,
+            other => {
+                return self
+                    .terminate(
+                        if other.is_none() {
+                            AcpTermination::Cancelled
+                        } else {
+                            AcpTermination::EndpointError
+                        },
+                        0,
+                        None,
+                        transcript,
+                        None,
+                        unmapped,
+                    )
+                    .await;
+            }
+        };
         self.claims.record_agent(&init);
         let agent_protocol = init
             .get("protocolVersion")
@@ -979,22 +987,30 @@ impl AcpSession {
                 }),
             )
         };
-        let session_result =
-            match time::timeout(per_turn_timeout, self.request(method, params)).await {
-                Ok(Ok(v)) => v,
-                Ok(Err(_)) | Err(_) => {
-                    return self
-                        .terminate(
-                            AcpTermination::EndpointError,
-                            0,
-                            None,
-                            transcript,
-                            continuation_key.map(str::to_owned),
-                            unmapped,
-                        )
-                        .await;
-                }
-            };
+        let session_result = match unless_cancelled(
+            &cancel,
+            time::timeout(per_turn_timeout, self.request(method, params)),
+        )
+        .await
+        {
+            Some(Ok(Ok(v))) => v,
+            other => {
+                return self
+                    .terminate(
+                        if other.is_none() {
+                            AcpTermination::Cancelled
+                        } else {
+                            AcpTermination::EndpointError
+                        },
+                        0,
+                        None,
+                        transcript,
+                        continuation_key.map(str::to_owned),
+                        unmapped,
+                    )
+                    .await;
+            }
+        };
         let session_id = continuation_key.map(str::to_owned).unwrap_or_else(|| {
             session_result
                 .get("sessionId")
@@ -1775,25 +1791,33 @@ mod tests {
         assert_eq!(outcome.termination, AcpTermination::Cancelled);
     }
 
+    /// It may fall silent at any point: before it says hello, before it opens a
+    /// session, or at work.
     #[tokio::test]
     async fn an_agent_that_is_silent_is_stopped_without_waiting_for_it() {
-        let script = vec![
+        let script = [
             serde_json::json!({"protocolVersion": ACP_PROTOCOL_VERSION}),
             serde_json::json!({"sessionId": "sess-5"}),
         ];
-        let (session, _done) = fixture_agent(script).await;
-        let started = std::time::Instant::now();
-        let outcome = session
-            .run_episode(
-                "task",
-                8,
-                Duration::from_secs(60),
-                move || started.elapsed() > Duration::from_millis(400),
-                &DenyAllMediator,
-            )
-            .await;
-        assert_eq!(outcome.termination, AcpTermination::Cancelled);
-        assert!(started.elapsed() < Duration::from_secs(10));
+        for answers in 0..=script.len() {
+            let (session, _done) = fixture_agent(script[..answers].to_vec()).await;
+            let started = std::time::Instant::now();
+            let outcome = session
+                .run_episode(
+                    "task",
+                    8,
+                    Duration::from_secs(60),
+                    move || started.elapsed() > Duration::from_millis(400),
+                    &DenyAllMediator,
+                )
+                .await;
+            assert_eq!(
+                outcome.termination,
+                AcpTermination::Cancelled,
+                "after {answers} answers"
+            );
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
     }
 
     fn chunk(id: Option<&str>) -> Value {

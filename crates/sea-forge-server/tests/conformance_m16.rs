@@ -806,6 +806,57 @@ async fn t16_2_escalated_permission_timeout_denies_and_session_continues() {
             && entry.payload["granted"] == false));
 }
 
+/// Whoever withdraws the authority does not wait for somebody else's answer, and
+/// the question is closed as not granted.
+#[tokio::test]
+async fn an_agent_that_waits_for_an_approval_ends_with_its_authority() {
+    let root = tempfile::tempdir().unwrap();
+    write_escalating_policy(root.path());
+    let mut config = server_config(root.path(), "read", "normal");
+    config.agent.endpoints[0].timeout_secs = 60;
+    let case = case_id().unwrap();
+    let run = run_id().unwrap();
+    let started = std::time::Instant::now();
+    let withdraw = async {
+        while !std::fs::read_to_string(root.path().join("approvals.jsonl"))
+            .is_ok_and(|text| !text.is_empty())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        std::fs::write(root.path().join("policy.yaml"), "version: \"0.1\"\n").unwrap();
+    };
+    let (result, ()) = tokio::join!(
+        delegation::execute_with_permission_broker(
+            &config,
+            DelegationRequest {
+                endpoint_id: ENDPOINT,
+                instruction: "withdrawal during ACP approval",
+                model: None,
+                max_turns: 8,
+                token_budget: None,
+                criteria: SettlementCriteria::default(),
+                policy_path: "policy.yaml",
+                entity: "operator_local",
+                process: "conformance_m16",
+                ..Default::default()
+            },
+            &EnvironmentCredentialResolver,
+            DelegationEpisodeContext::planned(&case, "item_acp", &run),
+            || false,
+            Some(AcpApprovalBroker::default()),
+        ),
+        withdraw
+    );
+    let result = result.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    assert_eq!(result.settlement, SettlementStatus::Rejected);
+    assert_eq!(result.basis, ["authority_withdrawn"]);
+    assert!(entries(root.path(), &case)
+        .iter()
+        .any(|entry| entry.record_kind == "permission_resolution"
+            && entry.payload["granted"] == false));
+}
+
 #[tokio::test]
 async fn t16_2_server_restart_rejects_orphaned_approval_episode_once() {
     let root = tempfile::tempdir().unwrap();

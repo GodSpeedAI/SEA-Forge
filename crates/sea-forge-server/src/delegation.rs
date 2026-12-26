@@ -8,8 +8,9 @@ use crate::acp_observation;
 use crate::agent_probe::{commit_view, resolve_policy_path, CredentialResolver};
 use crate::ServerConfig;
 use sea_forge_agent::{
-    deny_once, run_delegation, AcpPermissionMediator, AcpSession, AcpSpawn, AnthropicProvider,
-    DelegationConfig, OpenAiCompatibleProvider, PermissionDecision, ProviderKind,
+    deny_once, run_delegation, unless_cancelled, AcpPermissionMediator, AcpSession, AcpSpawn,
+    AnthropicProvider, DelegationConfig, OpenAiCompatibleProvider, PermissionDecision,
+    ProviderKind,
 };
 use sea_forge_authority::{AuthorityEvaluation, AuthorityPolicyBundle, PolicyAuthorityEngine};
 use sea_forge_core::{
@@ -1911,7 +1912,9 @@ async fn run_acp_episode(
             });
         }
     };
+    let cancel: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(cancel);
     let mediator = AcpAuthorityMediator {
+        cancel: cancel.clone(),
         root: root.to_path_buf(),
         case_id: case.into(),
         run_id: run.into(),
@@ -1949,7 +1952,7 @@ async fn run_acp_episode(
             instruction,
             max_turns,
             per_turn,
-            cancel,
+            move || cancel(),
             &mediator,
             prior_continuation.as_deref(),
         )
@@ -2408,6 +2411,9 @@ struct AcpPermissionRecord {
 /// (portable path resolves immediately; a full approval-suspend channel plugs
 /// in here without changing the driver contract).
 struct AcpAuthorityMediator {
+    /// Whether the agent has been stopped. Nobody's answer is awaited for it then,
+    /// and the question is closed on record as not granted.
+    cancel: Arc<dyn Fn() -> bool + Send + Sync>,
     root: std::path::PathBuf,
     case_id: String,
     run_id: String,
@@ -2639,13 +2645,17 @@ impl AcpPermissionMediator for AcpAuthorityMediator {
                 }
                 Verdict::Escalate => {
                     let signalled = match approval_receiver {
-                        Some(receiver) => tokio::time::timeout(
-                            std::time::Duration::from_secs(self.timeout_secs),
-                            receiver,
-                        )
-                        .await
-                        .ok()
-                        .is_some_and(|result| result.is_ok()),
+                        Some(receiver) => {
+                            let answer = unless_cancelled(
+                                &*self.cancel,
+                                tokio::time::timeout(
+                                    std::time::Duration::from_secs(self.timeout_secs),
+                                    receiver,
+                                ),
+                            )
+                            .await;
+                            matches!(answer, Some(Ok(Ok(()))))
+                        }
                         None => false,
                     };
                     let mut effective_granted = false;

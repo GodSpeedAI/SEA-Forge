@@ -1318,6 +1318,16 @@ async fn t13_3_cancel_one_of_three_siblings_settle_normally() {
     )
     .unwrap();
 
+    // To stop something needs no signed assurance, also where effects do.
+    fs::write(
+        root.path().join("assured.yaml"),
+        format!(
+            "{}integrity_ledger:\n  required_for_side_effects: true\n",
+            fs::read_to_string(&policy_path).unwrap()
+        ),
+    )
+    .unwrap();
+
     let mut ep = endpoint(address.port());
     ep.credential_ref = None;
     let config = ServerConfig {
@@ -1383,7 +1393,7 @@ async fn t13_3_cancel_one_of_three_siblings_settle_normally() {
     let cancel_result = sea_forge_server::handle_request(
         Request::CancelDelegation {
             run_id: run_b.clone(),
-            policy: policy_str.clone(),
+            policy: "assured.yaml".into(),
             entity: "operator_local".into(),
             process: "test".into(),
             request_id: None,
