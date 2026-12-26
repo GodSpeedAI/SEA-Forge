@@ -41,6 +41,7 @@ pub fn execute(
     // boundary) before the grant is consumed by `authorize_execution`. Never
     // from child-controlled request input.
     let network = NetworkPosture::from_granted_ports(grant.network_tcp_ports());
+    let standing = grant.standing();
 
     // F-25.h: capture the decision-time executable identity, then re-resolve
     // argv[0] immediately before the spawn. A binary swapped in between the
@@ -111,6 +112,7 @@ pub fn execute(
         workspace_root: workspace.to_path_buf(),
         artifacts_root: artifacts.to_path_buf(),
         network,
+        standing,
     };
     let handle = sandbox.prepare(&spec).map_err(|e| ForgeError::Config {
         class: e.class,
@@ -140,6 +142,7 @@ fn execute_authorized(
         workspace_root: workspace.to_path_buf(),
         artifacts_root: artifacts.to_path_buf(),
         network: NetworkPosture::default(),
+        standing: Default::default(),
     };
     let handle = sandbox.prepare(&spec)?;
     let result = sandbox.execute(&handle, request)?;
@@ -261,6 +264,7 @@ pub fn execute_openshell(
         workspace_root: workspace.to_path_buf(),
         artifacts_root: artifacts.to_path_buf(),
         network: NetworkPosture::Denied,
+        standing: Default::default(),
     };
     let handle = sandbox
         .prepare(&spec)

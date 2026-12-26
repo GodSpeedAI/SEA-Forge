@@ -54,7 +54,7 @@ pub struct OpaTrace {
 }
 
 /// One OPA evaluation, reduced to a governance disposition plus its trace.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OpaCandidate {
     disposition: GovernanceDisposition,
     trace: OpaTrace,

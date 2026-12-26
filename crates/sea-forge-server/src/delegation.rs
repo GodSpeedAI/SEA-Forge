@@ -456,6 +456,13 @@ pub(crate) async fn execute_under(
             crate::workload_uid_guard::REFUSAL_CLASS,
         );
     }
+    // The agent works for as long as the policy lets it: a cancel by a person and
+    // a withdrawal by policy end it the same way.
+    let standing = grant.standing();
+    let cancel = {
+        let standing = standing.clone();
+        move || cancel() || !standing.holds()
+    };
     grant.authorize(&action, run, item, &config.root)?;
 
     // Provider dispatch. ACP is a child-process executor with no ambient
@@ -825,7 +832,12 @@ pub(crate) async fn execute_under(
                 }
             }
             DelegationTermination::Cancelled => {
-                (SettlementStatus::Rejected, vec!["cancelled".into()], None)
+                let why = if standing.holds() {
+                    "cancelled"
+                } else {
+                    "authority_withdrawn"
+                };
+                (SettlementStatus::Rejected, vec![why.into()], None)
             }
             DelegationTermination::EndpointError => (
                 SettlementStatus::Rejected,

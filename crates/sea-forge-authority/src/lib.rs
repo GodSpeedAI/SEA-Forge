@@ -7,19 +7,22 @@ pub mod evidence_chain;
 pub mod improvement;
 pub mod opa;
 pub mod qualification;
+mod standing;
 
 pub use opa::{OpaBinding, OpaCandidate, OpaTrace, OPA_VERSION};
 
-use sea_forge_core::{errors::ForgeError, ids::random_id, types::*, RECORD_VERSION};
+use sea_forge_core::{
+    errors::ForgeError, ids::random_id, standing::Standing, types::*, RECORD_VERSION,
+};
 use sea_forge_ledger::{types::payload_hash, CommittedRecordRef, LedgerStream, PreActionAssurance};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 fn sha256_bytes(bytes: &[u8]) -> String {
@@ -86,6 +89,7 @@ struct ValidatedGrant {
 /// Move-only proof that one exact action may execute in one exact context.
 /// It is intentionally not serializable or cloneable.
 pub struct ActionGrant {
+    standing: Standing,
     action: AuthorityAction,
     run_id: String,
     plan_item_id: String,
@@ -241,6 +245,11 @@ impl ActionGrant {
         Ok(())
     }
 
+    /// Asked by whoever carries the effect out, before it starts and while it
+    /// goes on.
+    pub fn standing(&self) -> Standing {
+        self.standing.clone()
+    }
     pub fn authorize_execution(
         self,
         action: &AuthorityAction,
@@ -375,6 +384,10 @@ pub fn resolve_candidates(
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityPolicyBundle {
+    /// The file [`Self::load`] read this from. What is granted under the bundle
+    /// stands for as long as that file still grants it.
+    #[serde(skip)]
+    pub loaded_from: Option<PathBuf>,
     pub version: String,
     #[serde(default)]
     pub bundle_id: Option<String>,
@@ -926,6 +939,7 @@ impl AuthorityPolicyBundle {
                 message: "policy does not match the required schema".into(),
             })?;
         bundle.validate(path)?;
+        bundle.loaded_from = Some(std::path::absolute(path).unwrap_or_else(|_| path.into()));
         if bundle.version == "0.2" {
             let base = bundle
                 .source_base
@@ -1554,7 +1568,7 @@ fn trusted_policy_argv0(argv0: &str) -> bool {
 pub struct PolicyAuthorityEngine {
     bundle: AuthorityPolicyBundle,
     bundle_hash: String,
-    issued_decisions: Mutex<HashSet<String>>,
+    issued_decisions: Mutex<HashMap<String, Arc<standing::Asked>>>,
     opaque_constraints: Mutex<BTreeMap<String, OpaqueConstraint>>,
 }
 
@@ -1610,7 +1624,7 @@ impl PolicyAuthorityEngine {
         Ok(Self {
             bundle,
             bundle_hash,
-            issued_decisions: Mutex::new(HashSet::new()),
+            issued_decisions: Mutex::new(HashMap::new()),
             opaque_constraints: Mutex::new(BTreeMap::new()),
         })
     }
@@ -1651,6 +1665,37 @@ impl PolicyAuthorityEngine {
             random_id("act")?,
             sea_forge_core::timefmt::now_rfc3339(),
         )
+    }
+
+    /// Whether `decision` stands: asked of the file the policy came from, now and
+    /// for as long as the effect goes on. A policy that came from no file cannot
+    /// change, and what it granted always stands.
+    ///
+    /// Every grant passes through here, so an engine that was loaded an hour ago
+    /// cannot hand out what the file has since taken back. A policy pinned by
+    /// digest limits what may be granted; it does not keep a withdrawn right.
+    fn standing(&self, decision: &AuthorityDecision) -> Result<Standing, ForgeError> {
+        let Some(path) = &self.bundle.loaded_from else {
+            return Ok(Standing::default());
+        };
+        let asked = self
+            .issued_decisions
+            .lock()
+            .map_err(|_| ForgeError::Internal("issued authority decisions poisoned".into()))?
+            .get(&issued_decision_key(decision)?)
+            .cloned();
+        let standing = match asked {
+            Some(asked) => standing::watch(path.clone(), asked, &self.bundle, decision),
+            None => standing::unchanged(path.clone(), self.bundle_hash.clone()),
+        };
+        if !standing.holds() {
+            return Err(ForgeError::Input(
+                "authority_withdrawn: the authority decision does not grant this action any more, \
+                 because the policy it came from has changed"
+                    .into(),
+            ));
+        }
+        Ok(standing)
     }
 
     pub fn grant(
@@ -1894,6 +1939,8 @@ impl PolicyAuthorityEngine {
         // is a pure function of the inputs; the append is the atomic decision
         // point (the idempotency key admits one caller), and minting after a
         // successful append cannot fail for a reason validation did not check.
+        // Before the approval is used up.
+        let standing = self.standing(decision)?;
         let validated = self.validate_grant(
             decision,
             committed_decision,
@@ -1942,7 +1989,9 @@ impl PolicyAuthorityEngine {
         if sea_forge_core::timefmt::now() > validated.expires_at {
             return Err(ForgeError::Input("authority decision expired".into()));
         }
-        Ok(self.mint_grant(decision, committed_decision, action, assurance, validated))
+        let mut grant = self.mint_grant(decision, committed_decision, action, assurance, validated);
+        grant.standing = standing;
+        Ok(grant)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1956,6 +2005,8 @@ impl PolicyAuthorityEngine {
         sandbox_class: Option<String>,
         approval_expiry: Option<time::OffsetDateTime>,
     ) -> Result<ActionGrant, ForgeError> {
+        // Taken first: the check below uses the decision up.
+        let standing = self.standing(decision)?;
         let validated = self.validate_grant(
             decision,
             committed,
@@ -1965,7 +2016,9 @@ impl PolicyAuthorityEngine {
             sandbox_class,
             approval_expiry,
         )?;
-        Ok(self.mint_grant(decision, committed, action, assurance, validated))
+        let mut grant = self.mint_grant(decision, committed, action, assurance, validated);
+        grant.standing = standing;
+        Ok(grant)
     }
 
     /// Every check that can make `grant_exact` fail. Apart from the one-time
@@ -2072,11 +2125,12 @@ impl PolicyAuthorityEngine {
             expiry
         } else {
             let decision_hash = issued_decision_key(decision)?;
-            if !self
+            if self
                 .issued_decisions
                 .lock()
                 .map_err(|_| ForgeError::Internal("authority issuer state poisoned".into()))?
                 .remove(&decision_hash)
+                .is_none()
             {
                 return Err(ForgeError::Input(
                     "authority decision was not issued by this mediator or was replayed".into(),
@@ -2113,6 +2167,7 @@ impl PolicyAuthorityEngine {
         validated: ValidatedGrant,
     ) -> ActionGrant {
         ActionGrant {
+            standing: Standing::default(),
             action: action.clone(),
             committed_decision: committed.clone(),
             run_id: decision.run_id.clone(),
@@ -2149,6 +2204,7 @@ impl PolicyAuthorityEngine {
         action_id: String,
         timestamp: String,
     ) -> Result<AuthorityDecision, ForgeError> {
+        let asked = Arc::new(standing::Asked::of(&input));
         let AuthorityEvaluation {
             actor,
             binding,
@@ -2854,7 +2910,7 @@ impl PolicyAuthorityEngine {
         self.issued_decisions
             .lock()
             .map_err(|_| ForgeError::Internal("authority issuer state poisoned".into()))?
-            .insert(issued_decision_key(&decision)?);
+            .insert(issued_decision_key(&decision)?, asked);
         Ok(decision)
     }
 }

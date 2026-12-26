@@ -36,6 +36,7 @@ fn spec(root: &Path) -> SandboxSpec {
         workspace_root: root.join("workspace"),
         artifacts_root: root.join("artifacts"),
         network: NetworkPosture::default(),
+        standing: Default::default(),
     }
 }
 

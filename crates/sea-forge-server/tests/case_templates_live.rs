@@ -607,18 +607,37 @@ async fn boot_dispatching() -> (tempfile::TempDir, PathBuf) {
     (root, socket)
 }
 
+fn walk(directory: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|entry| match entry.path() {
+            path if path.is_dir() => walk(&path),
+            path => vec![path],
+        })
+        .collect()
+}
+
 /// The policy `case.commit` is pinned to is the policy it commits under: a
-/// matching pin succeeds, another one is stale, and replacing the file after
-/// the check changes nothing about what the commit's episodes are allowed.
+/// matching pin succeeds and another one is stale. A file replaced after the
+/// check adds nothing to what the commit's episodes are allowed, and what the
+/// file no longer grants is not done: a pin limits authority, it does not keep it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_runs_under_the_one_policy_its_pin_was_compared_with() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Case {
         Matching,
         Other,
-        ReplacedAfterCheck,
+        WidenedAfterCheck,
+        WithdrawnAfterCheck,
     }
-    for case in [Case::Matching, Case::Other, Case::ReplacedAfterCheck] {
+    for case in [
+        Case::Matching,
+        Case::Other,
+        Case::WidenedAfterCheck,
+        Case::WithdrawnAfterCheck,
+    ] {
         let (root, socket) = boot_dispatching().await;
         let mut client = Client::connect(&socket).await;
         let active = root.path().join("authority/active-policy.json");
@@ -637,13 +656,21 @@ async fn a_commit_runs_under_the_one_policy_its_pin_was_compared_with() {
             "request_id": format!("req-commit-pin-{case:?}"),
             "preconditions": {"policy_bundle_digest": digest},
         });
-        let response = if case == Case::ReplacedAfterCheck {
+        let response = if matches!(case, Case::WidenedAfterCheck | Case::WithdrawnAfterCheck) {
             let pause = sea_forge_server::pause_after_commit_policy_load(root.path());
             let call = tokio::spawn(async move { client.call(commit).await });
             tokio::time::timeout(Duration::from_secs(30), pause.reached.notified())
                 .await
                 .expect("the commit reached its pause");
-            std::fs::write(&active, "version: \"0.1\"\nrules: []\n").unwrap();
+            if case == Case::WithdrawnAfterCheck {
+                std::fs::write(&active, "version: \"0.1\"\nrules: []\n").unwrap();
+            } else {
+                let mut wider = sea_forge_authority::AuthorityPolicyBundle::load(&active).unwrap();
+                let mut rule = wider.rules[0].clone();
+                rule.name = "added-after-the-check".into();
+                wider.rules.push(rule);
+                std::fs::write(&active, serde_json::to_vec(&wider).unwrap()).unwrap();
+            }
             pause.resume.notify_one();
             call.await.unwrap()
         } else {
@@ -680,5 +707,9 @@ async fn a_commit_runs_under_the_one_policy_its_pin_was_compared_with() {
             decisions.iter().all(|(_, verdict)| verdict == "\"allow\""),
             "{case:?}: {decisions:?}"
         );
+        let written = walk(&root.path().join("cases").join(case_id))
+            .iter()
+            .any(|path| path.ends_with("work/pinned.md"));
+        assert_eq!(written, case != Case::WithdrawnAfterCheck, "{case:?}");
     }
 }

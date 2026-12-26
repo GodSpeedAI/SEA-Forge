@@ -12,6 +12,7 @@
 //! dependencies. Adopt `agent-client-protocol-schema` if a real-host release
 //! gate shows wire-fidelity gaps.
 
+use crate::delegation::CANCEL_INTERVAL;
 use crate::provider::BoxFuture;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -50,6 +51,8 @@ const MAX_TRACKED_TOOL_CALLS: usize = 256;
 /// No agent episode may exceed this wall-clock duration, even when a peer
 /// continuously sends notifications before each per-turn timeout.
 const MAX_EPISODE_DURATION: Duration = Duration::from_secs(15 * 60);
+/// How long a stopped agent may take to say where it ended.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 fn episode_timeout(max_turns: u32, per_turn_timeout: Duration) -> Duration {
     per_turn_timeout
@@ -1037,6 +1040,9 @@ impl AcpSession {
         let mut terminal = AcpTermination::Completed;
         let mut incoming = self.incoming_rx.take().expect("incoming_rx present");
         let episode_deadline = time::Instant::now() + episode_timeout(max_turns, per_turn_timeout);
+        // When the agent last fell silent. A silence is waited out in short steps,
+        // so that a stop is noticed while a long tool runs.
+        let mut silent_since: Option<time::Instant> = None;
         loop {
             if time::Instant::now() >= episode_deadline {
                 terminal = AcpTermination::TurnCapExceeded;
@@ -1055,14 +1061,22 @@ impl AcpSession {
                 .await;
                 terminal = AcpTermination::Cancelled;
                 // Drain briefly so the agent's prompt response, if any, lands.
-                let drained = time::timeout(per_turn_timeout, incoming.recv()).await;
+                let drained =
+                    time::timeout(per_turn_timeout.min(CANCEL_GRACE), incoming.recv()).await;
                 let _ = drained;
                 break;
             }
             let remaining = episode_deadline.saturating_duration_since(time::Instant::now());
-            let wait_timeout = per_turn_timeout.min(remaining);
-            let msg = match time::timeout(wait_timeout, incoming.recv()).await {
-                Ok(Some(msg)) => msg,
+            let silent = *silent_since.get_or_insert_with(time::Instant::now);
+            let left = per_turn_timeout
+                .saturating_sub(silent.elapsed())
+                .min(remaining);
+            let msg = match time::timeout(left.min(CANCEL_INTERVAL), incoming.recv()).await {
+                Ok(Some(msg)) => {
+                    silent_since = None;
+                    msg
+                }
+                Err(_) if left > CANCEL_INTERVAL => continue,
                 Ok(None) => {
                     terminal = AcpTermination::Disconnect;
                     break;
@@ -1759,6 +1773,27 @@ mod tests {
             .run_episode("task", 8, Duration::from_secs(3), || true, &DenyAllMediator)
             .await;
         assert_eq!(outcome.termination, AcpTermination::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_is_silent_is_stopped_without_waiting_for_it() {
+        let script = vec![
+            serde_json::json!({"protocolVersion": ACP_PROTOCOL_VERSION}),
+            serde_json::json!({"sessionId": "sess-5"}),
+        ];
+        let (session, _done) = fixture_agent(script).await;
+        let started = std::time::Instant::now();
+        let outcome = session
+            .run_episode(
+                "task",
+                8,
+                Duration::from_secs(60),
+                move || started.elapsed() > Duration::from_millis(400),
+                &DenyAllMediator,
+            )
+            .await;
+        assert_eq!(outcome.termination, AcpTermination::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     fn chunk(id: Option<&str>) -> Value {

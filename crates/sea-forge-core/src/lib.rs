@@ -13,6 +13,7 @@ pub mod instant;
 pub mod path;
 pub mod pipe_name;
 pub mod residue;
+pub mod standing;
 pub mod timefmt;
 pub mod types;
 pub mod workload_image;

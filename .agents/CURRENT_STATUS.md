@@ -1,18 +1,20 @@
 # Current status
 
-**Status revision:** 618
+**Status revision:** 619
 
-**Stage:** Shared work chain: SEA-Forge gives meaning to its rules stage
+**Stage:** Withdrawn authority ends what runs under it
 
-**Summary:** CEP's godspeed.semantic_trace profile carries the five-stage work chain between the systems. A test puts a decision SEA-Forge really made into a chain and shows that CEP refuses effects that still wait, or were made, after the withdrawal. The pinned CEP validator moves to the commit that has the profile
+**Summary:** The authority engine asks the policy file again before every grant and while a command or a delegated agent runs. When the file no longer allows the action on the same terms, or cannot be read, no grant is issued and the running effect is ended and recorded as withdrawn. All four sandbox kinds share one wait. A digest pin limits authority and no longer preserves a withdrawn right. Stopping an agent no longer waits for its provider to answer. Runs that failed only because GitHub had no Mac free are started again.
 
 **Verified:**
 
-- cargo test -p sea-forge-authority --test cep_authority with REQUIRE_CEP=1: 34 passed
+- cargo test core, authority, sandbox, runtime, settlement, agent, server, case-runner, extension, thoth and cli: all pass but four tests that depend on this machine
+- The four: a 300 ms timing test under load, two that need a closed port to refuse (WSL drops the connection), one that compares a relative target path
+- The retry decides correctly on nine past attempts of CI, without starting any
 
 **Limits:**
 
-- SEA-Forge does not end a job that already runs in a sandbox when the policy changes.
-- The rest of the workspace suite has not been run on this change; CI will run it.
+- The new macOS and Windows paths are compiled and tested only by CI.
+- An OPA verdict given with the original request is not asked for again.
 
-**Next:** Merge the contract pull requests for SEA-Forge and Cognate.
+**Next:** Merge this pull request, then let Horizon and Workbench call the retry workflow.

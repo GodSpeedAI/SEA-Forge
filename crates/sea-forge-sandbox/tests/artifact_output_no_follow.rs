@@ -39,6 +39,7 @@ fn run(fx: &Fixture, script: &str, timeout_secs: u64) -> sea_forge_core::types::
         workspace_root: fx.workspace.clone(),
         artifacts_root: fx.artifacts.clone(),
         network: NetworkPosture::Denied,
+        standing: Default::default(),
     };
     let sandbox = LocalSandbox;
     let handle = sandbox.prepare(&spec).expect("prepare");

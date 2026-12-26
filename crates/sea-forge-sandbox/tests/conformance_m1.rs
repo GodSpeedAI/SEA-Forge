@@ -63,6 +63,7 @@ fn jail_blocks_write_outside_workspace() {
         workspace_root: workspace.clone(),
         artifacts_root: artifacts.clone(),
         network: NetworkPosture::default(),
+        standing: Default::default(),
     };
     let handle = jail.prepare(&spec).unwrap();
     // Try to write outside the workspace via a relative path escape.
@@ -164,6 +165,7 @@ fn run_jailed_stderr_fixture(
         workspace_root: workspace,
         artifacts_root: artifacts.clone(),
         network: NetworkPosture::default(),
+        standing: Default::default(),
     };
     let handle = jail.prepare(&spec).unwrap();
     let result = jail.execute(
@@ -505,6 +507,7 @@ fn run_probe(
         workspace_root: workspace.clone(),
         artifacts_root: artifacts.clone(),
         network,
+        standing: Default::default(),
     };
     let handle = jail.prepare(&spec).unwrap();
     // The helper writes its outcome into the writable workspace.
@@ -855,6 +858,7 @@ fn collect_artifacts_refuses_instead_of_returning_empty() {
         workspace_root: workspace.clone(),
         artifacts_root: artifacts.clone(),
         network: NetworkPosture::default(),
+        standing: Default::default(),
     };
     let handle = local.prepare(&spec).unwrap();
     let result = local.collect_artifacts(&handle, &[RelPath("artifacts/out.txt".into())]);
@@ -884,6 +888,7 @@ fn collect_artifacts_refuses_instead_of_returning_empty() {
         workspace_root: workspace.clone(),
         artifacts_root: artifacts.clone(),
         network: NetworkPosture::Denied,
+        standing: Default::default(),
     };
     let handle = jail.prepare(&spec).unwrap();
     let result = jail.collect_artifacts(&handle, &[RelPath("artifacts/out.txt".into())]);

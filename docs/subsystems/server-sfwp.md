@@ -94,7 +94,8 @@ The server and CLI resolve the cell root according to `docs/CELL_CONTRACT.md`:
 
 ## 7. Failure Modes & Invariants
 
-* **Invariant OPS-01 (Configuration & Startup Integrity):** An invalid `server.yaml` causes the server process to abort immediately during startup preflight. Live reload updates future dispatches via atomic `Arc` swap; in-flight tasks retain their existing configuration.
+* **Invariant OPS-01 (Configuration & Startup Integrity):** An invalid `server.yaml` causes the server process to abort immediately during startup preflight. Live reload updates future dispatches via atomic `Arc` swap; in-flight tasks retain their existing configuration, except for their authority (AUTH-01).
+* **Invariant AUTH-01 (Withdrawn Authority Ends Its Effects):** A policy decision is asked again of its policy file before it becomes a grant, and at least once a second while a command or a delegated agent runs. If the file no longer allows the action on the same terms (verdict, sandbox class, boundaries, compensating controls), or is missing or unreadable, no grant is issued and the running effect is ended. A command then has the status `withdrawn`; its settlement, and that of an agent, is rejected with `authority_withdrawn`. A policy pinned by digest limits what may be granted; it does not preserve a right the file has since withdrawn.
 * **Invariant DATA-03 (Idempotency Key Enforcement):** Retrying a `case.commit` with the same `request_id` after a network disconnection guarantees that only one case is created, returning the identical case ID.
 * **Dual-Server Collision:** If a second server attempts to start on an existing active cell root, it fails to acquire `<root>/server.sock.lock` and exits with an `AddrInUse` error, preventing split-brain ledger corruption.
 

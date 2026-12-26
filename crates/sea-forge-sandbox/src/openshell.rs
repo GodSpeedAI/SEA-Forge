@@ -1262,17 +1262,14 @@ impl ExecutionSandbox for OpenShellSandbox {
         // OpenShell enforces the timeout in the sandbox; the grace period only
         // covers a CLI that stops responding.
         let deadline = Duration::from_secs(req.timeout_secs.saturating_add(30));
-        let status = child
-            .wait_timeout(deadline)
-            .map_err(|e| err("io_error", e.to_string()))?;
+        // The sandbox is destroyed on every path, and with it what still runs.
+        let (status, ended) = crate::wait_while_standing(&mut child, deadline, &h.spec.standing)
+            .map_err(|e| err("io_error", e.to_string()))?
+            .split();
         let Some(status) = status else {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(result(
-                ExecutionStatus::TimedOut,
-                None,
-                LifecycleContainment::ExternalSandbox,
-            ));
+            return Ok(result(ended, None, LifecycleContainment::ExternalSandbox));
         };
         let code = status.code().map(i64::from);
         if code == Some(EXIT_TIMED_OUT) {
