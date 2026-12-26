@@ -1541,6 +1541,26 @@ pub enum Request {
     ArtifactPinGet {
         artifact_id: String,
     },
+    /// ADR-019: propose an event map and binding for one world.
+    EventBindingPropose {
+        event_map: serde_json::Value,
+        binding: serde_json::Value,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// ADR-019: approve, refuse or withdraw a proposed event binding.
+    EventBindingDecide {
+        proposal_digest: String,
+        decision: sfwp::event_bindings::Decision,
+        /// The world's `last_decision` as the decider saw it, if any.
+        #[serde(default)]
+        expected_decision: Option<String>,
+        reason: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// Read-only: proposals and decisions per world, without content.
+    EventBindingList,
 }
 
 fn default_ifl_ledger() -> String {
@@ -2442,7 +2462,9 @@ fn request_id(request: &Request) -> Option<&str> {
         | Request::ArtifactRegister { request_id, .. }
         | Request::ArtifactTransition { request_id, .. }
         | Request::ArtifactAttest { request_id, .. }
-        | Request::ArtifactPin { request_id, .. } => {
+        | Request::ArtifactPin { request_id, .. }
+        | Request::EventBindingPropose { request_id, .. }
+        | Request::EventBindingDecide { request_id, .. } => {
             request_id.as_deref().filter(|id| !id.is_empty())
         }
         _ => None,
@@ -2482,7 +2504,9 @@ fn scope_request_id(request: &mut Request, actor_id: &str) {
         | Request::ArtifactRegister { request_id, .. }
         | Request::ArtifactTransition { request_id, .. }
         | Request::ArtifactAttest { request_id, .. }
-        | Request::ArtifactPin { request_id, .. } => {
+        | Request::ArtifactPin { request_id, .. }
+        | Request::EventBindingPropose { request_id, .. }
+        | Request::EventBindingDecide { request_id, .. } => {
             if let Some(id) = request_id.as_mut().filter(|id| !id.is_empty()) {
                 *id = sfwp::correlation::request_scope_key(actor_id, id);
             }
@@ -2535,6 +2559,8 @@ fn requires_durable_locator(request: &Request) -> bool {
             | Request::ArtifactTransition { .. }
             | Request::ArtifactAttest { .. }
             | Request::ArtifactPin { .. }
+            | Request::EventBindingPropose { .. }
+            | Request::EventBindingDecide { .. }
     )
 }
 
@@ -4327,6 +4353,7 @@ pub async fn handle_request_as(
                 assignment_id.as_deref(),
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -4899,6 +4926,7 @@ pub async fn handle_request_as(
                 assignment_id.as_deref(),
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -5003,6 +5031,7 @@ pub async fn handle_request_as(
                 None,
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -5061,6 +5090,7 @@ pub async fn handle_request_as(
                 None,
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -5396,6 +5426,77 @@ pub async fn handle_request_as(
             record_outcome(state, request_id.as_deref(), "artifact.pin", &response);
             response
         }
+        Request::EventBindingPropose {
+            event_map,
+            binding,
+            request_id,
+        } => {
+            record_pending(state, request_id.as_deref(), "event_binding.propose");
+            let response = match verified {
+                Some(actor) => {
+                    let (config, root, actor) = (state.config(), state.root.clone(), actor.clone());
+                    blocking_response("event binding propose", move || {
+                        sfwp::event_bindings::propose(&config, &root, &actor, &event_map, &binding)
+                    })
+                    .await
+                }
+                None => serde_json::json!({
+                    "error": "event_binding_propose requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "event_binding.propose",
+                &response,
+            );
+            response
+        }
+        Request::EventBindingDecide {
+            proposal_digest,
+            decision,
+            expected_decision,
+            reason,
+            request_id,
+        } => {
+            record_pending(state, request_id.as_deref(), "event_binding.decide");
+            let response = match verified {
+                Some(actor) => {
+                    let (config, root, actor) = (state.config(), state.root.clone(), actor.clone());
+                    blocking_response("event binding decide", move || {
+                        sfwp::event_bindings::decide(
+                            &config,
+                            &root,
+                            &actor,
+                            &proposal_digest,
+                            decision,
+                            expected_decision,
+                            &reason,
+                        )
+                    })
+                    .await
+                }
+                None => serde_json::json!({
+                    "error": "event_binding_decide requires a verified socket identity",
+                    "error_class": "identity_required",
+                }),
+            };
+            record_outcome(
+                state,
+                request_id.as_deref(),
+                "event_binding.decide",
+                &response,
+            );
+            response
+        }
+        Request::EventBindingList => {
+            let root = state.root.clone();
+            blocking_response("event binding list", move || {
+                sfwp::event_bindings::list(&root)
+            })
+            .await
+        }
         Request::ArtifactPinGet { artifact_id } => {
             let root = state.root.clone();
             match tokio::task::spawn_blocking(move || artifact_ip::pin_get(&root, &artifact_id))
@@ -5409,6 +5510,21 @@ pub async fn handle_request_as(
                 }),
             }
         }
+    }
+}
+
+/// Run a blocking ledger operation off the async executor and shape its result.
+async fn blocking_response(
+    what: &str,
+    work: impl FnOnce() -> Result<serde_json::Value, ForgeError> + Send + 'static,
+) -> serde_json::Value {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => forge_error_response(&error),
+        Err(error) => serde_json::json!({
+            "error": format!("{what} task panic: {error}"),
+            "error_class": "internal_error",
+        }),
     }
 }
 
@@ -5438,6 +5554,7 @@ fn forge_error_response(error: &ForgeError) -> serde_json::Value {
 #[derive(Clone, Default)]
 struct GateActor<'a> {
     actor: Option<&'a str>,
+    role: Option<&'a ActorRole>,
     gateway: Option<&'a str>,
     endpoint: Option<&'a str>,
     timeout_s: u64,
@@ -5478,6 +5595,11 @@ async fn admit_episode(
         who.gateway.map(str::to_string),
     );
     let delegate_principal = who.delegate_principal.map(str::to_string);
+    // Spelled as the identity gate and `case.record.append` spell it.
+    let actor_role = who
+        .role
+        .and_then(|role| serde_json::to_value(role).ok())
+        .and_then(|role| role.as_str().map(str::to_string));
     let timeout_s = who.timeout_s;
     let (approval, instruction) = (who.assignment, who.instruction);
     let (episode_ref, transition_items) = (episode_ref.clone(), transition_items.clone());
@@ -5496,6 +5618,7 @@ async fn admit_episode(
                 delegate_principal: delegate_principal.as_deref(),
                 endpoint: endpoint.as_deref(),
                 actor: actor.as_deref(),
+                actor_role: actor_role.as_deref(),
                 gateway_actor: gateway.as_deref(),
                 timeout_s,
             },

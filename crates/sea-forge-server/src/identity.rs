@@ -1086,7 +1086,10 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::ArtifactRegister { .. }
         | Request::ArtifactTransition { .. }
         | Request::ArtifactAttest { .. }
-        | Request::ArtifactPin { .. } => true,
+        | Request::ArtifactPin { .. }
+        // ADR-019: the kernel names who proposed and who decided.
+        | Request::EventBindingPropose { .. }
+        | Request::EventBindingDecide { .. } => true,
 
         // Read-only projections and protocol chatter. An old client that never
         // learned about the actor block keeps working against all of these.
@@ -1122,7 +1125,8 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::ArtifactGet { .. }
         | Request::ArtifactCandidates
         | Request::ArtifactVerify { .. }
-        | Request::ArtifactPinGet { .. } => false,
+        | Request::ArtifactPinGet { .. }
+        | Request::EventBindingList => false,
     }
 }
 

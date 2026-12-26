@@ -25,6 +25,7 @@ pub mod correlation;
 pub mod delegation_preview;
 pub mod delegations;
 pub mod episode_gate;
+pub mod event_bindings;
 pub mod events;
 pub mod field_case_kinds;
 pub mod field_continuation;
@@ -34,6 +35,7 @@ pub mod readiness;
 pub mod run_records;
 pub mod run_views;
 pub mod thoth;
+pub mod world_event_map;
 
 use std::path::Path;
 
@@ -325,6 +327,19 @@ pub const IMPLEMENTED_METHODS: &[MethodDescriptor] = &[
     },
     MethodDescriptor {
         method: "artifact.pin_get",
+        class: InteractionClass::Inspect,
+    },
+    // --- Event bindings (ADR-019) ---
+    MethodDescriptor {
+        method: "event_binding.propose",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "event_binding.decide",
+        class: InteractionClass::Command,
+    },
+    MethodDescriptor {
+        method: "event_binding.list",
         class: InteractionClass::Inspect,
     },
 ];
