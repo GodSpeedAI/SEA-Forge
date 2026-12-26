@@ -1060,5 +1060,6 @@ fn authorize_resolution(
             "approval resolution is not authorized by policy".into(),
         ));
     }
-    Ok(())
+    // A right taken back since the policy was loaded resolves nothing.
+    engine.stands(&decision)
 }

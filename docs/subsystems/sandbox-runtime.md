@@ -106,7 +106,7 @@ Timeouts use `wait_timeout`. On expiry the implementation kills the process grou
 
 ## 7. Status Values
 
-`ExecutionStatus` is `Completed`, `SpawnFailed`, `TimedOut`, `SandboxViolation`, or `SuspectedSandboxViolation`.
+`ExecutionStatus` is `Completed`, `SpawnFailed`, `TimedOut`, `Withdrawn` (the policy no longer grants the job, which was ended as at its time limit), `SandboxViolation`, or `SuspectedSandboxViolation`.
 
 `SuspectedSandboxViolation` is inferred from child-controlled stderr. The child may have failed for its own reasons, such as a remote 403. It is recorded as suspected, never as a definite jail violation.
 

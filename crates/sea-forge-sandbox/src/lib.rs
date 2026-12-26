@@ -125,6 +125,8 @@ pub struct SandboxSpec {
     pub artifacts_root: PathBuf,
     /// Authority-derived network posture. Defaults to [`NetworkPosture::Denied`].
     pub network: NetworkPosture,
+    /// Asked while a job runs. When it no longer holds, the job is ended as at its time limit.
+    pub standing: sea_forge_core::standing::Standing,
 }
 
 #[derive(Clone, Debug)]
@@ -183,6 +185,51 @@ pub trait ExecutionSandbox {
         paths: &[RelPath],
     ) -> Result<Vec<ArtifactRef>, SandboxError>;
     fn destroy(&self, h: SandboxHandle) -> Result<(), SandboxError>;
+}
+
+/// How the wait for a job ended.
+#[derive(Debug)]
+pub(crate) enum Waited {
+    Exited(std::process::ExitStatus),
+    /// It still runs and has to be ended. The status says why.
+    Ended(ExecutionStatus),
+}
+
+impl Waited {
+    /// The exit status when there is one, and what the wait makes of the job.
+    pub(crate) fn split(self) -> (Option<std::process::ExitStatus>, ExecutionStatus) {
+        match self {
+            Self::Exited(status) => (Some(status), ExecutionStatus::Completed),
+            Self::Ended(why) => (None, why),
+        }
+    }
+}
+
+/// How often a wait asks whether the job may go on.
+pub(crate) const STANDING_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Waits for a job for as long as it may run: up to `limit`, and only while the
+/// authority it was started under stands.
+pub(crate) fn wait_while_standing(
+    child: &mut std::process::Child,
+    limit: std::time::Duration,
+    standing: &sea_forge_core::standing::Standing,
+) -> std::io::Result<Waited> {
+    use wait_timeout::ChildExt;
+    let started = std::time::Instant::now();
+    let watch = standing.watch();
+    loop {
+        let left = limit.saturating_sub(started.elapsed());
+        if let Some(status) = child.wait_timeout(left.min(STANDING_INTERVAL))? {
+            return Ok(Waited::Exited(status));
+        }
+        if started.elapsed() >= limit {
+            return Ok(Waited::Ended(ExecutionStatus::TimedOut));
+        }
+        if !watch.holds() {
+            return Ok(Waited::Ended(ExecutionStatus::Withdrawn));
+        }
+    }
 }
 
 /// Select a sandbox backend for the given class.

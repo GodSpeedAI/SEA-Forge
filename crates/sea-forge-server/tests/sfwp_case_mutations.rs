@@ -1955,7 +1955,8 @@ fn expected(row: Row) -> Expected {
         Expected::Stale(changed)
     } else if row.suspended {
         Expected::Suspended
-    } else if row.rewrite == Rewrite::Granted {
+    } else if matches!(row.rewrite, Rewrite::Granted | Rewrite::Revoked) {
+        // What the loaded policy did not grant, or the file no longer does.
         Expected::Unauthorized
     } else if row.rewrite == Rewrite::Missing {
         Expected::Unloadable
@@ -2282,7 +2283,8 @@ fn expected_decision(row: DecideRow) -> Expected {
         changed.push("policy_bundle");
     }
     let allowed = match row.rewrite {
-        Rewrite::Revoked => !replaced,
+        // Also when it is withdrawn after the load: the grant asks the file again.
+        Rewrite::Revoked => false,
         Rewrite::Granted => replaced,
         _ => true,
     };
@@ -2454,6 +2456,39 @@ async fn model_approve_and_reject_are_stale_then_authorized_then_written() {
                 .await;
             }
         }
+    }
+}
+
+/// Where side effects need a signed assurance, a person can still answer: the
+/// answer is a record, and the effect it permits is what needs the assurance.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_answered_also_where_effects_need_assurance() {
+    for (decision, status) in [("approve", "approved"), ("reject", "rejected")] {
+        let (root, mut cell, case_id, approval_id) = escalated_approval().await;
+        let resolver =
+            authenticated::principal("operator_a", sea_forge_core::types::ActorRole::Operator);
+        let rules = format!(
+            "{ESCALATE_RULES}{RESOLVE_RULE}integrity_ledger:\n  required_for_side_effects: true\n"
+        );
+        write_policy(root.path(), ACTIVE_POLICY, &rules);
+        let response = cell
+            .call_for(
+                &resolver,
+                json!({
+                    "verb": "approval_decide", "case_id": case_id, "approval_id": approval_id,
+                    "decision": decision, "note": "assured",
+                    "request_id": format!("req-assured-{}", line_nonce()),
+                    "actor": actor_block("operator_a"),
+                }),
+            )
+            .await;
+        assert!(
+            read_jsonl(&root.path().join("approvals.jsonl"))
+                .iter()
+                .any(|entry| entry["approval_id"] == approval_id.as_str()
+                    && entry["status"] == status),
+            "{decision}: {response}"
+        );
     }
 }
 

@@ -58,7 +58,6 @@ impl ExecutionSandbox for IsolatedSandbox {
         use std::fs::{self, File};
         use std::process::Stdio;
         use std::time::Duration;
-        use wait_timeout::ChildExt;
 
         fn map_err<E: std::fmt::Display>(e: E) -> SandboxError {
             SandboxError::new("workload_isolation_unavailable", e.to_string())
@@ -135,28 +134,25 @@ impl ExecutionSandbox for IsolatedSandbox {
                     let _ = child.wait();
                     Err(setup_error)
                 } else {
-                    match child
-                        .wait_timeout(Duration::from_secs(req.timeout_secs))
-                        .map_err(map_err)
+                    match crate::wait_while_standing(
+                        &mut child,
+                        Duration::from_secs(req.timeout_secs),
+                        &h.spec.standing,
+                    )
+                    .map_err(map_err)
                     {
-                        Ok(Some(status)) => Ok((
+                        Ok(crate::Waited::Exited(status)) => Ok((
                             ExecutionStatus::Completed,
                             status.code().map(i64::from),
                             LifecycleContainment::PidNamespace,
                         )),
-                        Ok(None) => {
+                        Ok(crate::Waited::Ended(why)) => {
                             // Killing `unshare` kills the pid namespace's init and
                             // with it every workload process.
                             let _ = child.kill();
                             child
                                 .wait()
-                                .map(|_| {
-                                    (
-                                        ExecutionStatus::TimedOut,
-                                        None,
-                                        LifecycleContainment::PidNamespace,
-                                    )
-                                })
+                                .map(|_| (why, None, LifecycleContainment::PidNamespace))
                                 .map_err(map_err)
                         }
                         Err(error) => {

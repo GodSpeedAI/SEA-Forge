@@ -659,7 +659,13 @@ fn execute_linux(
         }
     };
 
-    let result = finish_jailed(&mut child, lease, started_at, timeout_secs)?;
+    let result = finish_jailed(
+        &mut child,
+        lease,
+        started_at,
+        timeout_secs,
+        &h.spec.standing,
+    )?;
 
     // F-20: the jail does not *observe* this violation — a nonzero exit plus
     // a child-controlled stderr substring is only evidence of one. Recording
@@ -771,13 +777,15 @@ fn finish_jailed(
     lease: Option<crate::cgroup::CgroupLease>,
     started_at: String,
     timeout_secs: u64,
+    standing: &sea_forge_core::standing::Standing,
 ) -> Result<ExecutionResult, SandboxError> {
-    use std::time::Duration;
-    use wait_timeout::ChildExt;
-
-    let status = child
-        .wait_timeout(Duration::from_secs(timeout_secs))
-        .map_err(|e| SandboxError::new("jail_unavailable", e.to_string()))?;
+    let (status, ended) = crate::wait_while_standing(
+        child,
+        std::time::Duration::from_secs(timeout_secs),
+        standing,
+    )
+    .map_err(|e| SandboxError::new("jail_unavailable", e.to_string()))?
+    .split();
 
     // C1: the containment claim matches the mechanism that actually held. A
     // cgroup-leaf teardown that failed already returned Err above, so a
@@ -814,7 +822,7 @@ fn finish_jailed(
         child
             .wait()
             .map_err(|e| SandboxError::new("jail_unavailable", e.to_string()))?;
-        (ExecutionStatus::TimedOut, None, containment)
+        (ended, None, containment)
     };
 
     Ok(crate::local::execution_result(
@@ -1567,12 +1575,18 @@ mod macos {
         let deadline = Instant::now() + Duration::from_secs(req.timeout_secs);
         let mut census_attempts = 0u32;
         let mut census_failures = 0u32;
+        let mut ended = ExecutionStatus::TimedOut;
+        let watch = h.spec.standing.watch();
         let status = loop {
             let Some(slice) = deadline.checked_duration_since(Instant::now()) else {
                 break None;
             };
+            if !watch.holds() {
+                ended = ExecutionStatus::Withdrawn;
+                break None;
+            }
             match child
-                .wait_timeout(slice.min(CENSUS_INTERVAL))
+                .wait_timeout(slice.min(CENSUS_INTERVAL).min(crate::STANDING_INTERVAL))
                 .map_err(unavailable)?
             {
                 Some(status) => break Some(status),
@@ -1615,7 +1629,7 @@ mod macos {
                 // Reap the killed workload; it presents as a zombie (not a
                 // survivor) in the census check until this wait.
                 child.wait().map_err(unavailable)?;
-                (ExecutionStatus::TimedOut, None, teardown)
+                (ended, None, teardown)
             }
         };
         unregister_run(sandbox_key, group);

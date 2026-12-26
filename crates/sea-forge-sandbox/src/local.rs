@@ -7,7 +7,6 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use wait_timeout::ChildExt;
 
 pub struct LocalSandbox;
 
@@ -265,9 +264,13 @@ impl ExecutionSandbox for LocalSandbox {
                 return Ok(spawn_failed());
             }
         };
-        let status = child
-            .wait_timeout(Duration::from_secs(req.timeout_secs))
-            .map_err(|e| SandboxError::new("io_error", e.to_string()))?;
+        let (status, ended) = crate::wait_while_standing(
+            &mut child,
+            Duration::from_secs(req.timeout_secs),
+            &h.spec.standing,
+        )
+        .map_err(|e| SandboxError::new("io_error", e.to_string()))?
+        .split();
         // C1: the containment claim matches the mechanism that actually held.
         // A cgroup-leaf teardown that failed already returned Err above, so a
         // result produced while a lease existed always carried a verified
@@ -333,7 +336,7 @@ impl ExecutionSandbox for LocalSandbox {
             child
                 .wait()
                 .map_err(|e| SandboxError::new("io_error", e.to_string()))?;
-            (ExecutionStatus::TimedOut, None, containment)
+            (ended, None, containment)
         };
         Ok(execution_result(state, code, started_at, containment))
     }

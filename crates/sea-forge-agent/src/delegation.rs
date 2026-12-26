@@ -236,6 +236,39 @@ fn build_summary(entries: &[TranscriptEntry], turns_used: u32) -> TranscriptSumm
     }
 }
 
+/// How often a wait asks whether the agent may go on.
+pub(crate) const CANCEL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Waits for `work` for as long as nobody stops the agent. `None` when somebody
+/// did; the work is dropped then. Every wait of an agent goes through here, so
+/// that none of them outlasts the authority it runs under.
+pub async fn unless_cancelled<T, C: Fn() -> bool + ?Sized>(
+    cancel: &C,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return Some(done),
+            () = tokio::time::sleep(CANCEL_INTERVAL) => {
+                if cancel() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+fn last_user_message(messages: &[AgentMessage]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message.role == MessageRole::User)
+        .map(|message| message.content.clone())
+        .unwrap_or_default()
+}
+
 /// Execute a governed delegation dialogue.
 ///
 /// Implements the spec §16.1 reference loop: check cancellation, check turn
@@ -245,7 +278,8 @@ fn build_summary(entries: &[TranscriptEntry], turns_used: u32) -> TranscriptSumm
 /// - `provider`: the resolved agent provider (OpenAI-compatible or Anthropic).
 /// - `credential`: the resolved API key (zeroized on drop).
 /// - `config`: delegation parameters (instruction, max_turns, token_budget).
-/// - `cancel`: cancellation signal; checked at the top of each turn.
+/// - `cancel`: cancellation signal; checked at the top of each turn and while a
+///   provider is waited for.
 ///
 /// Single-turn providers always return `Completed` after the first response.
 /// Multi-turn tool-use continuation is structurally supported (the loop can
@@ -282,17 +316,35 @@ pub async fn run_delegation(
             max_tokens: config.max_output_tokens,
         };
 
-        match provider.complete(request, credential.clone()).await {
+        // An answer can take minutes. Whoever stops the agent, or withdraws its
+        // authority, does not wait for it: the request is dropped, and what was
+        // asked stays in the transcript.
+        let answer =
+            unless_cancelled(&cancel, provider.complete(request, credential.clone())).await;
+        let Some(answer) = answer else {
+            transcript.push(TranscriptEntry {
+                role: "user".into(),
+                content: last_user_message(&messages),
+            });
+            transcript.push(TranscriptEntry {
+                role: "system".into(),
+                content: "answer_not_awaited:cancelled".into(),
+            });
+            return Ok(terminate(
+                DelegationTermination::Cancelled,
+                turns + 1,
+                None,
+                &transcript,
+                &credential,
+                None,
+            ));
+        };
+        match answer {
             Ok(resp) => {
                 // Attribute the user turn to the most recent user message in
                 // the request, not `messages.last()` — on a multi-turn
                 // continuation the last entry is the prior assistant message.
-                let user_content = messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == MessageRole::User)
-                    .map(|m| m.content.clone())
-                    .unwrap_or_default();
+                let user_content = last_user_message(&messages);
                 transcript.push(TranscriptEntry {
                     role: "user".into(),
                     content: user_content,
@@ -601,6 +653,57 @@ mod tests {
             Some("response raced with cancellation")
         );
         assert_eq!(outcome.transcript.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_does_not_come_is_not_awaited_once_cancelled() {
+        struct Silent;
+        impl AgentProvider for Silent {
+            fn kind(&self) -> crate::ProviderKind {
+                crate::ProviderKind::OpenAiCompatible
+            }
+            fn complete<'a>(
+                &'a self,
+                _: CompletionRequest,
+                _: Zeroizing<String>,
+            ) -> crate::provider::BoxFuture<'a, Result<CompletionResponse, AgentError>>
+            {
+                Box::pin(std::future::pending())
+            }
+            fn stream<'a>(
+                &'a self,
+                _: CompletionRequest,
+                _: Zeroizing<String>,
+            ) -> crate::provider::BoxFuture<'a, Result<Box<dyn crate::AgentEventStream>, AgentError>>
+            {
+                unimplemented!()
+            }
+        }
+        let config = DelegationConfig {
+            model: "test-model".into(),
+            instruction: "asked".into(),
+            max_turns: 3,
+            token_budget: None,
+            max_output_tokens: None,
+        };
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_delegation(&Silent, Zeroizing::new("key".into()), &config, move || {
+                started.elapsed().as_millis() > 100
+            }),
+        )
+        .await
+        .expect("it does not wait for the answer")
+        .unwrap();
+        assert_eq!(outcome.termination, DelegationTermination::Cancelled);
+        // The request went out, and the record says so and that nobody waited.
+        assert_eq!(outcome.turns_used, 1);
+        assert_eq!(outcome.transcript[0].content, "asked");
+        assert_eq!(
+            outcome.transcript[1].content,
+            "answer_not_awaited:cancelled"
+        );
     }
 
     #[tokio::test]

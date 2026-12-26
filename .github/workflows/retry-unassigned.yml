@@ -1,0 +1,57 @@
+name: Retry jobs that got no machine
+
+# GitHub gives up on a job when no Mac is free for a quarter of an hour, and the
+# run fails although nothing was tested. This starts those jobs again, up to four
+# times. A run in which anything really failed is left alone: a failure is for a
+# person to look at, never to be tried until it passes.
+#
+# Other repositories call it with their own list of workflows, see `workflow_call`.
+on:
+  workflow_run:
+    workflows: [CI, Package, Portability, Release]
+    types: [completed]
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+      && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reads which jobs ended how, and starts them again. No code is checked out.
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | [.id, .conclusion, .name] | @tsv')"
+          unassigned=0
+          while IFS=$'\t' read -r id conclusion name; do
+            [ -n "$id" ] || continue
+            said="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message')"
+            if grep -q 'was not acquired by Runner' <<<"$said"; then
+              echo "no machine: $name"
+              unassigned=$((unassigned + 1))
+            # `gate` ran and judged the others. One that got no further than its setup, or ran out of time, says
+            # something else, and counts as a failure of its own.
+            elif [ "$name" = gate ] && [ "$conclusion" = failure ] && [ "$said" = "Process completed with exit code 1." ]; then
+              echo "follows from the others: $name"
+            else
+              echo "ended on its own ($conclusion): $name. Nothing is started again."
+              exit 0
+            fi
+          done <<<"$jobs"
+          if [ "$unassigned" = 0 ]; then
+            echo "No job lacked a machine."
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"
+          fi

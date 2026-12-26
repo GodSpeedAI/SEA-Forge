@@ -6,12 +6,21 @@
 //! operator asks for, replaces it.
 
 use crate::AuthorityPolicyBundle;
-use sea_forge_core::{errors::ForgeError, ids};
-use std::fs::{self, File, OpenOptions};
+use sea_forge_core::{errors::ForgeError, ids, standing::open_lock};
+use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub const ACTIVE_POLICY: &str = "authority/active-policy.json";
+const LOCK: &str = ".active-policy.lock";
+
+/// The lock that whoever replaces the policy at `path` has to take. Only the
+/// active policy has one: it is the only one that SEA-Forge itself replaces. Any
+/// other is a file that an editor saves over.
+pub(crate) fn lock_of(path: &Path) -> Option<PathBuf> {
+    path.ends_with(ACTIVE_POLICY)
+        .then(|| path.with_file_name(LOCK))
+}
 
 /// Publish `bundle()` as the cell's active policy, only while the cell has none.
 /// `bundle` runs under the lock and may decline with `None`.
@@ -58,12 +67,7 @@ fn lock(root: &Path) -> Result<File, ForgeError> {
     let directory = root.join("authority");
     fs::create_dir_all(&directory)
         .map_err(|error| ForgeError::io("create authority directory", error))?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(directory.join(".active-policy.lock"))
+    let lock = open_lock(&directory.join(LOCK))
         .map_err(|error| ForgeError::io("open active policy lock", error))?;
     lock.lock()
         .map_err(|error| ForgeError::io("lock active policy", error))?;

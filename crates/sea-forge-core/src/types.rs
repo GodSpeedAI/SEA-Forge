@@ -561,6 +561,8 @@ pub enum ExecutionStatus {
     Completed,
     SpawnFailed,
     TimedOut,
+    /// Ended because the authority it was started under no longer stood.
+    Withdrawn,
     SandboxViolation,
     /// A jail violation *inferred* from child-controlled stderr rather than
     /// observed from the jail itself. The child may have failed for its own

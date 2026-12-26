@@ -1318,6 +1318,16 @@ async fn t13_3_cancel_one_of_three_siblings_settle_normally() {
     )
     .unwrap();
 
+    // To stop something needs no signed assurance, also where effects do.
+    fs::write(
+        root.path().join("assured.yaml"),
+        format!(
+            "{}integrity_ledger:\n  required_for_side_effects: true\n",
+            fs::read_to_string(&policy_path).unwrap()
+        ),
+    )
+    .unwrap();
+
     let mut ep = endpoint(address.port());
     ep.credential_ref = None;
     let config = ServerConfig {
@@ -1383,7 +1393,7 @@ async fn t13_3_cancel_one_of_three_siblings_settle_normally() {
     let cancel_result = sea_forge_server::handle_request(
         Request::CancelDelegation {
             run_id: run_b.clone(),
-            policy: policy_str.clone(),
+            policy: "assured.yaml".into(),
             entity: "operator_local".into(),
             process: "test".into(),
             request_id: None,
@@ -1405,6 +1415,106 @@ async fn t13_3_cancel_one_of_three_siblings_settle_normally() {
     assert_eq!(res_c["settlement"], "accepted");
     assert_eq!(res_b["termination"], "cancelled");
     assert_eq!(res_b["settlement"], "rejected");
+}
+
+/// An agent at work is ended when the policy it was allowed by is replaced by one
+/// that does not allow it, and its settlement says why.
+#[tokio::test]
+async fn a_running_delegation_ends_when_its_authority_is_withdrawn() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    // It answers nothing: without the withdrawal the agent would wait for its
+    // endpoint's whole time limit.
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+    let provider = tokio::spawn(async move {
+        let held = listener.accept().await.unwrap();
+        let _ = accepted_tx.send(());
+        std::future::pending::<()>().await;
+        drop(held);
+    });
+    let root = tempfile::tempdir().unwrap();
+    let policy = root.path().join("policy.yaml");
+    fs::write(
+        &policy,
+        "version: \"0.1\"\n\
+         policy_surfaces:\n\
+         \x20 external_api:\n\
+         \x20   mode: deny-by-default\n\
+         \x20   allow_hosts: [127.0.0.1]\n\
+         rules:\n\
+         \x20 - name: allow-agent-task\n\
+         \x20   verdict: allow\n\
+         \x20   actor_role: operator\n\
+         \x20   operation_kind: agent_task\n",
+    )
+    .unwrap();
+    let mut ep = endpoint(address.port());
+    ep.credential_ref = None;
+    fs::create_dir_all(root.path().join("cases/legacy-case")).unwrap();
+    fs::write(root.path().join("cases/legacy-case/case.json"), "{}").unwrap();
+    let state = Arc::new(
+        ServerState::new(ServerConfig {
+            root: root.path().to_path_buf(),
+            agent: AgentConfig {
+                endpoints: vec![ep],
+                ..AgentConfig::default()
+            },
+            ..ServerConfig::default()
+        })
+        .unwrap(),
+    );
+    let run_id = sea_forge_core::ids::run_id().unwrap();
+    let delegated = {
+        let (state, run_id) = (Arc::clone(&state), run_id.clone());
+        tokio::spawn(async move {
+            sea_forge_server::handle_request(
+                Request::Delegate {
+                    case_id: "legacy-case".into(),
+                    episode_ref: serde_json::Value::Null,
+                    assignment_id: None,
+                    assignment: None,
+                    endpoint: "local-test".into(),
+                    instruction: "test".into(),
+                    run_id: Some(run_id),
+                    model: None,
+                    max_turns: 1,
+                    token_budget: None,
+                    criteria: SettlementCriteria::default(),
+                    policy: "policy.yaml".into(),
+                    entity: "operator_local".into(),
+                    process: "test".into(),
+                    request_id: None,
+                },
+                &state,
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(10), accepted_rx)
+        .await
+        .expect("the agent reaches its provider")
+        .unwrap();
+    fs::write(&policy, "version: \"0.1\"\nrules: []\n").unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(5), delegated)
+        .await
+        .expect("the agent ends soon after its authority does")
+        .unwrap();
+    provider.abort();
+    assert_eq!(answer["settlement"], "rejected", "{answer}");
+    assert!(
+        walk_text(root.path()).contains("authority_withdrawn"),
+        "the record says why: {answer}"
+    );
+}
+
+/// Every ledger entry under `root`, as text.
+fn walk_text(root: &std::path::Path) -> String {
+    fs::read_dir(root.join("ledgers"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|ledger| fs::read_to_string(ledger.path().join("entries.jsonl")).ok())
+        .collect()
 }
 
 /// T13.2: `submit` dispatches each ready episode under the server's one shared

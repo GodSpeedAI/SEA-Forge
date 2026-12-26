@@ -134,6 +134,7 @@ case "$1" in
       exec)
         echo "stub-stdout"
         echo "stub-stderr" >&2
+        if [ -f "$CTL/exec_sleep" ]; then exec sleep "$(cat "$CTL/exec_sleep")"; fi
         if [ -f "$CTL/exec_exit" ]; then exit "$(cat "$CTL/exec_exit")"; fi
         exit 0
         ;;
@@ -232,6 +233,7 @@ fn harness() -> Harness {
         workspace_root: workspace,
         artifacts_root: root.join("artifacts"),
         network: NetworkPosture::Denied,
+        standing: sea_forge_core::standing::Standing::always(),
     };
     Harness {
         _dir: dir,
@@ -570,6 +572,22 @@ fn timeout_exit_code_maps_to_timed_out() {
         .expect("execute");
     assert_eq!(result.status, ExecutionStatus::TimedOut);
     assert_eq!(result.exit_code, None);
+}
+
+#[test]
+fn a_command_whose_authority_is_withdrawn_is_ended() {
+    let mut h = harness();
+    h.spec.standing = sea_forge_core::standing::Standing::while_true(|| false);
+    let sandbox = OpenShellSandbox::new(h.binding.clone());
+    let handle = sandbox.prepare(&h.spec).expect("prepare");
+    ctl(&h, "exec_sleep", "20");
+    let started = std::time::Instant::now();
+    let result = sandbox
+        .execute(&handle, &request(&["sleep", "100"], 60, &[]))
+        .expect("execute");
+    assert_eq!(result.status, ExecutionStatus::Withdrawn);
+    assert_eq!(result.exit_code, None);
+    assert!(started.elapsed().as_secs() < 10);
 }
 
 #[test]

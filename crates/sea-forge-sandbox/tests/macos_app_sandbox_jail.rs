@@ -5,6 +5,7 @@
 //! not only the child's self-report. Runs only on macOS.
 #![cfg(target_os = "macos")]
 
+use sea_forge_core::standing::Standing;
 use sea_forge_core::types::{
     ExecutionRequest, ExecutionResult, ExecutionStatus, LifecycleContainment, Operation,
 };
@@ -72,11 +73,22 @@ fn run_with(
     argv: Vec<String>,
     timeout_secs: u64,
 ) -> Result<ExecutionResult, sea_forge_sandbox::SandboxError> {
+    run_while(fx, network, argv, timeout_secs, Standing::always())
+}
+
+fn run_while(
+    fx: &Fixture,
+    network: NetworkPosture,
+    argv: Vec<String>,
+    timeout_secs: u64,
+    standing: Standing,
+) -> Result<ExecutionResult, sea_forge_sandbox::SandboxError> {
     let jail = JailSandbox::new().expect("macOS App Sandbox jail must be available");
     let spec = SandboxSpec {
         workspace_root: fx.workspace.clone(),
         artifacts_root: fx.artifacts.clone(),
         network,
+        standing,
     };
     let handle = jail.prepare(&spec).expect("prepare");
     jail.execute(&handle, &request(argv, timeout_secs))
@@ -211,7 +223,33 @@ fn timeout_kills_the_process_tree() {
     assert_eq!(result.status, ExecutionStatus::TimedOut);
     assert_eq!(result.exit_code, None);
 
-    let pid = fs::read_to_string(&pidfile).expect("grandchild pid was recorded");
+    assert_gone(&pidfile);
+}
+
+#[test]
+fn withdrawn_authority_kills_the_process_tree() {
+    let fx = fixture();
+    let pidfile = fx.workspace.join("grandchild.pid");
+    let script = format!("sleep 300 & echo $! > '{}'; sleep 300", pidfile.display());
+    let started = pidfile.clone();
+    let result = run_while(
+        &fx,
+        NetworkPosture::Denied,
+        sh(&script),
+        60,
+        // Withdrawn once the grandchild runs.
+        Standing::while_true(move || {
+            fs::read_to_string(&started).map_or(true, |pid| pid.trim().is_empty())
+        }),
+    )
+    .expect("execute");
+    assert_eq!(result.status, ExecutionStatus::Withdrawn);
+    assert_eq!(result.exit_code, None);
+    assert_gone(&pidfile);
+}
+
+fn assert_gone(pidfile: &std::path::Path) {
+    let pid = fs::read_to_string(pidfile).expect("grandchild pid was recorded");
     let pid = pid.trim();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -225,7 +263,7 @@ fn timeout_kills_the_process_tree() {
         }
         assert!(
             Instant::now() < deadline,
-            "grandchild {pid} survived the timeout"
+            "grandchild {pid} survived its command"
         );
         thread::sleep(Duration::from_millis(100));
     }
@@ -487,6 +525,7 @@ fn setsid_descendant_survives_the_sweep_but_stays_sandbox_caged() {
         workspace_root: fx.workspace.clone(),
         artifacts_root: fx.artifacts.clone(),
         network: NetworkPosture::Denied,
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let handle = jail.prepare(&spec).expect("prepare");
     let result = jail.execute(&handle, &request).expect("execute");

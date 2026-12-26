@@ -9,7 +9,7 @@
 //! 3. [`collect`] turns the directory that came back into a proposed tree and
 //!    an explicit [`Changeset`], inside a separate staging repository.
 //! 4. [`validate`] applies path, file-type and protected-path rules.
-//! 5. [`promote`] moves the authoritative ref with a compare-and-swap, only
+//! 5. [`prepare`] and [`Prepared::commit`] move the authoritative ref with a compare-and-swap, only
 //!    for the exact changeset that was authorized. A moved ref is a conflict.
 //!
 //! Git's object store, trees and `update-ref <ref> <new> <old>` provide the
@@ -51,7 +51,7 @@ pub struct ChangesetError {
 }
 
 impl ChangesetError {
-    fn new(class: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(class: &'static str, message: impl Into<String>) -> Self {
         Self {
             class,
             message: message.into(),
@@ -748,8 +748,26 @@ pub fn validate(
     }
 }
 
-/// Promote an authorized changeset: move `reference` from the base commit to
-/// the proposed commit with a compare-and-swap.
+/// A bare ref update would silently leave a working tree behind on the old commit.
+fn refuse_checked_out(git: &Git<'_>, reference: &str) -> Result<()> {
+    let worktrees =
+        String::from_utf8_lossy(&git.run("not_a_repository", ["worktree", "list", "--porcelain"])?)
+            .to_string();
+    if worktrees
+        .lines()
+        .any(|line| line == format!("branch {reference}"))
+    {
+        return Err(ChangesetError::new(
+            "checked_out_reference",
+            format!("{reference} is checked out in a working tree"),
+        ));
+    }
+    Ok(())
+}
+
+/// Everything about promoting an authorized changeset that can take time and can
+/// be left at that: the checks, and the commit's objects in the repository. The
+/// branch moves in [`Prepared::commit`].
 ///
 /// Errors (the authoritative ref is unchanged in every case):
 /// - `tampered_changeset`: the changeset no longer matches its digest, the
@@ -757,12 +775,12 @@ pub fn validate(
 /// - `stale_base`: the ref no longer names the base commit.
 /// - `checked_out_reference`: the ref is checked out in a working tree, which
 ///   a bare ref update would silently desynchronise.
-pub fn promote(
+pub fn prepare(
     repo: &Path,
     changeset: &Changeset,
     staging: &Path,
     authorization: &PromotionAuthorization,
-) -> Result<Promotion> {
+) -> Result<Prepared> {
     let git_dir = git_dir_of(repo)?;
     let git = repo_git(&git_dir);
     let tampered = |message: &str| ChangesetError::new("tampered_changeset", message);
@@ -804,18 +822,7 @@ pub fn promote(
     }
 
     let reference = &changeset.base.reference;
-    let worktrees =
-        String::from_utf8_lossy(&git.run("not_a_repository", ["worktree", "list", "--porcelain"])?)
-            .to_string();
-    if worktrees
-        .lines()
-        .any(|line| line == format!("branch {reference}"))
-    {
-        return Err(ChangesetError::new(
-            "checked_out_reference",
-            format!("{reference} is checked out in a working tree"),
-        ));
-    }
+    refuse_checked_out(&git, reference)?;
 
     let current = git.line("unknown_reference", ["rev-parse", "--verify", reference])?;
     if current != changeset.base.commit {
@@ -847,24 +854,44 @@ pub fn promote(
         ["cat-file", "-e", &format!("{commit}^{{commit}}")],
     )?;
 
-    // The compare-and-swap. A concurrent promotion makes this fail.
-    git.run(
-        "stale_base",
-        [
-            "update-ref",
-            "-m",
-            &format!("sea-forge: promote {}", changeset.digest),
-            reference,
-            commit,
-            &changeset.base.commit,
-        ],
-    )?;
-
-    Ok(Promotion {
-        reference: reference.clone(),
-        previous: changeset.base.commit.clone(),
-        current: commit.clone(),
-        changeset_digest: changeset.digest.clone(),
-        decision_id: authorization.decision_id.clone(),
+    Ok(Prepared {
+        git_dir,
+        promotion: Promotion {
+            reference: reference.clone(),
+            previous: changeset.base.commit.clone(),
+            current: commit.clone(),
+            changeset_digest: changeset.digest.clone(),
+            decision_id: authorization.decision_id.clone(),
+        },
     })
+}
+
+/// A promotion that needs only its final step.
+pub struct Prepared {
+    git_dir: PathBuf,
+    promotion: Promotion,
+}
+
+impl Prepared {
+    /// Move the branch from the base to the proposed commit with a
+    /// compare-and-swap. This cannot be taken back: from here on others can
+    /// build on it. A concurrent promotion makes it fail.
+    pub fn commit(self) -> Result<Promotion> {
+        let promotion = self.promotion;
+        let git = repo_git(&self.git_dir);
+        // Someone may have checked it out since it was prepared.
+        refuse_checked_out(&git, &promotion.reference)?;
+        git.run(
+            "stale_base",
+            [
+                "update-ref",
+                "-m",
+                &format!("sea-forge: promote {}", promotion.changeset_digest),
+                &promotion.reference,
+                &promotion.current,
+                &promotion.previous,
+            ],
+        )?;
+        Ok(promotion)
+    }
 }

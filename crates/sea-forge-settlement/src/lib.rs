@@ -107,6 +107,10 @@ fn settle_inner(
                     basis.push("spawn_failed".into());
                     (SettlementStatus::Rejected, false)
                 }
+                ExecutionStatus::Withdrawn => {
+                    basis.push("authority_withdrawn".into());
+                    (SettlementStatus::Rejected, false)
+                }
                 ExecutionStatus::TimedOut => {
                     basis.push("timed_out".into());
                     (SettlementStatus::Rejected, false)
