@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.11.0...v0.12.0) (2026-12-26)
+
+
+### Features
+
+* **server:** emit interaction events for operator-mapped worlds ([#300](https://github.com/GodSpeedAI/SEA-Forge/issues/300)) ([cafad00](https://github.com/GodSpeedAI/SEA-Forge/commit/cafad0078c70c1b5e15cfc4e5baf0fa3c151ba56))
+
 ## [0.11.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.10.0...v0.11.0) (2026-12-26)
 
 
