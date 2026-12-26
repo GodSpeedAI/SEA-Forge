@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 623
+**Status revision:** 624
 
 **Stage:** Withdrawn authority ends what runs under it
 
@@ -8,6 +8,7 @@
 
 **Verified:**
 
+- the retry for jobs without a machine also takes a run that asks for itself; tried without starting anything on five real states of runs
 - tests for withdrawal while an approval is awaited, for approvals and cancellations under required assurance, and for a branch checked out before the last step pass on this computer
 - the sandbox tests type-check for macOS and Windows on this computer; they run in CI
 - cell_episode: 26 passed; a promotion under way does not move the branch once its policy is replaced, and is recorded as atomic when it is not

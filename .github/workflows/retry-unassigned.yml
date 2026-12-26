@@ -11,14 +11,20 @@ on:
     workflows: [CI, Package, Portability, Release]
     types: [completed]
   workflow_call:
+    inputs:
+      # GitHub tells nobody that a run has ended when a workflow's own token started it. Such a run asks for itself.
+      run:
+        description: The run to look at, when it is not the one that has just ended.
+        type: string
+        default: ""
 
 permissions: {}
 
 jobs:
   retry:
     if: >-
-      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
-      && github.event.workflow_run.run_attempt < 5
+      inputs.run
+      || contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Reads which jobs ended how, and starts them again. No code is checked out.
@@ -28,10 +34,22 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.event.workflow_run.id }}
-          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
         run: |
           set -euo pipefail
+          state() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '[.status, .conclusion, .run_attempt] | join(" ")'; }
+          # A run that asks for itself is not over yet: it still has the job that asks.
+          for _ in $(seq 20); do
+            ended="$(state)"
+            case "$ended" in completed*) break ;; esac
+            sleep 6
+          done
+          read -r status conclusion ATTEMPT <<<"$ended"
+          case "$status $conclusion" in
+            "completed failure" | "completed cancelled") ;;
+            *) echo "Nothing to start again: $ended."; exit 0 ;;
+          esac
+          [ "$ATTEMPT" -lt 5 ] || { echo "Tried $ATTEMPT times. A person has to look."; exit 0; }
           jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | [.id, .conclusion, .name] | @tsv')"
           unassigned=0
@@ -52,6 +70,8 @@ jobs:
           done <<<"$jobs"
           if [ "$unassigned" = 0 ]; then
             echo "No job lacked a machine."
+          elif [ "$(state)" != "$ended" ]; then
+            echo "Somebody else started it again."
           else
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"
           fi
