@@ -709,11 +709,24 @@ fn governed_cell() -> tempfile::TempDir {
     root
 }
 
+/// The account `n` of this platform, as the operating system reports it.
+#[cfg(unix)]
+fn peer(n: u32) -> PeerIdentity {
+    PeerIdentity { uid: n }
+}
+#[cfg(windows)]
+fn peer(n: u32) -> PeerIdentity {
+    PeerIdentity { sid: sid(n) }
+}
+fn sid(n: u32) -> String {
+    format!("S-1-5-21-1-2-3-{n}")
+}
+
 fn person(uid: u32, actor_id: &str, role: ActorRole) -> ResolvedActor {
     let bindings = IdentityBindings {
         bindings: vec![IdentityBinding {
-            uid: Some(uid),
-            sid: None,
+            uid: cfg!(unix).then_some(uid),
+            sid: cfg!(windows).then(|| sid(uid)),
             actor_id: actor_id.into(),
             roles: vec![role.clone()],
         }],
@@ -722,9 +735,7 @@ fn person(uid: u32, actor_id: &str, role: ActorRole) -> ResolvedActor {
         actor_id: actor_id.into(),
         role,
     };
-    bindings
-        .resolve(Some(&claim), Some(PeerIdentity { uid }))
-        .unwrap()
+    bindings.resolve(Some(&claim), Some(peer(uid))).unwrap()
 }
 
 fn author() -> ResolvedActor {
@@ -1467,6 +1478,8 @@ fn authority_must_still_stand_when_the_approval_is_used() {
     assert_eq!(envelopes_of(root.path(), CASE).len(), 1);
 }
 
+// A gateway is named by its uid, which only Unix has.
+#[cfg(unix)]
 #[test]
 fn a_delegated_act_records_which_gateway_spoke_for_the_actor() {
     let root = governed_cell();

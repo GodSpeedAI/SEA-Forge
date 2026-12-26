@@ -69,11 +69,24 @@ fn cell(world_name: &str) -> tempfile::TempDir {
     root
 }
 
+/// The account `n` of this platform, as the operating system reports it.
+#[cfg(unix)]
+fn peer(n: u32) -> PeerIdentity {
+    PeerIdentity { uid: n }
+}
+#[cfg(windows)]
+fn peer(n: u32) -> PeerIdentity {
+    PeerIdentity { sid: sid(n) }
+}
+fn sid(n: u32) -> String {
+    format!("S-1-5-21-1-2-3-{n}")
+}
+
 fn person(uid: u32, actor_id: &str, role: ActorRole) -> ResolvedActor {
     let bindings = IdentityBindings {
         bindings: vec![IdentityBinding {
-            uid: Some(uid),
-            sid: None,
+            uid: cfg!(unix).then_some(uid),
+            sid: cfg!(windows).then(|| sid(uid)),
             actor_id: actor_id.into(),
             roles: vec![role.clone()],
         }],
@@ -82,9 +95,7 @@ fn person(uid: u32, actor_id: &str, role: ActorRole) -> ResolvedActor {
         actor_id: actor_id.into(),
         role,
     };
-    bindings
-        .resolve(Some(&claim), Some(PeerIdentity { uid }))
-        .unwrap()
+    bindings.resolve(Some(&claim), Some(peer(uid))).unwrap()
 }
 
 fn call(root: &Path, actor: &ResolvedActor, request: Value) -> Value {
@@ -302,4 +313,49 @@ fn every_changed_event_map_is_refused() {
     // and the unchanged map is not
     let out = propose(root.path(), &shared("event-map.json"), &bound);
     assert_eq!(out["ok"], true, "{out}");
+}
+
+/// The same for an organization of your own: `SEA_FORGE_INSTITUTION` names a
+/// folder that holds its `event-map.json`. Horizon's lifecycle run uses it.
+#[test]
+#[ignore = "needs SEA_FORGE_INSTITUTION, a folder with an approved organization"]
+fn any_approved_organization_is_reported_in_its_own_terms() {
+    let dir = PathBuf::from(std::env::var("SEA_FORGE_INSTITUTION").unwrap());
+    let event_map: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("event-map.json")).unwrap()).unwrap();
+    let world_ref = event_map["world_ref"].as_str().unwrap();
+    let root = cell(event_map["namespace"].as_str().unwrap());
+    let author = person(2001, "human:author", ActorRole::Operator);
+    let steward = person(2002, "human:steward", ActorRole::DataSteward);
+    let operations = event_map["operations"].as_array().unwrap();
+    assert!(!operations.is_empty());
+    let mut in_force = Value::Null;
+    for (n, row) in operations.iter().enumerate() {
+        let out = propose(
+            root.path(),
+            &event_map,
+            &binding(world_ref, row["operation"].as_str().unwrap()),
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        let decide = json!({"verb": "event_binding_decide", "proposal_digest": out["proposal_digest"],
+                            "decision": "approve", "expected_in_force": in_force,
+                            "reason": "lifecycle"});
+        let own = call(root.path(), &author, decide.clone());
+        assert_eq!(own["error_class"], "event_binding_denied", "{own}");
+        let out = call(root.path(), &steward, decide);
+        assert_eq!(out["state"], "in_force", "{out}");
+        in_force = out["in_force"].clone();
+
+        let case_id = format!("case-{:04}", n + 1);
+        work(root.path(), &case_id, world_ref);
+        let envelopes = events(root.path(), &case_id);
+        assert_eq!(envelopes.len(), RECORD_KINDS.len(), "{envelopes:?}");
+        for envelope in &envelopes {
+            let event = &envelope["extensions"]["godspeed.interaction_event"];
+            for key in ["operation", "semantic_ref", "declaration_key"] {
+                assert_eq!(event[key], row[key], "{event}");
+            }
+            assert_eq!(event["world_ref"], json!(world_ref), "{event}");
+        }
+    }
 }
