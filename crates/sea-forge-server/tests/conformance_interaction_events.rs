@@ -1000,6 +1000,13 @@ fn a_proposal_with_bad_content_is_refused_and_leaves_nothing() {
     case(
         &good_map,
         &edit(&good, &|b| {
+            b["bindings"]["episode.setled"] = json!({"operation": "sign_off"})
+        }),
+        "unknown record kind episode.setled",
+    );
+    case(
+        &good_map,
+        &edit(&good, &|b| {
             b["bindings"]["episode.frozen"]["operation"] = json!("weld")
         }),
         "operation weld is not declared",
@@ -1535,7 +1542,8 @@ fn an_approval_given_late_yields_exactly_one_event_for_each_record() {
     let plant = world("plant-quality", "ab");
     let episode_ref = episode_in(root.path(), CASE, &plant, true);
     let run = json!({"run_id": "run-0001", "case_id": CASE, "episode_ref": episode_ref,
-                     "verb": "execute", "started_at": "2026-12-26T09:30:00Z"});
+                     "verb": "item_execute", "actor": "human:builder", "actor_role": "R-DEV",
+                     "started_at": "2026-12-26T09:30:00Z"});
     fs::write(
         root.path().join("cases/case-0001/field-runs.jsonl"),
         format!("{run}\n"),
@@ -1727,4 +1735,306 @@ mod over_the_socket {
         assert_eq!(envelopes_of(root.path(), CASE).len(), 1);
         assert_eq!(decisions_in_ledger(root.path()), 2);
     }
+}
+
+// ---------------------------------------------------------------------------
+// An event names the actor of the stored record, never whoever retries
+// ---------------------------------------------------------------------------
+
+fn actors(root: &Path) -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = envelopes_of(root, CASE)
+        .iter()
+        .map(|e| {
+            let ext = ext(e);
+            (
+                ext["source"]["record_id"].as_str().unwrap().to_string(),
+                ext["actor"].clone(),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn settle_as(root: &Path, episode_ref: &str, principal: &str, role: &str) {
+    let mut request = fixture("valid/request-episode-settled.json");
+    request["payload"]["episode_ref"] = json!(episode_ref);
+    let index = FileIndex(root.to_path_buf());
+    let chain = vec![principal.to_string()];
+    let out = append(
+        &AppendContext {
+            root,
+            case_id: CASE,
+            principal,
+            role,
+            chain: &chain,
+            rt: &index,
+            anchor: None,
+            policy: &sea_forge_server::sfwp::case_records::AppendPolicy::NONE,
+        },
+        &request,
+    );
+    assert_eq!(out["outcome"], "recorded", "{out}");
+}
+
+fn recover_as_the_service(root: &Path) {
+    sea_forge_server::sfwp::case_records::recover_for(root, CASE).unwrap();
+}
+
+fn run_line(run_id: &str, episode_ref: &str, verb: &str, actor: &str) -> Value {
+    json!({"run_id": run_id, "case_id": CASE, "episode_ref": episode_ref, "verb": verb,
+           "role": "executor", "actor": actor, "actor_role": "R-DEV",
+           "started_at": "2026-12-26T09:30:00Z"})
+}
+
+#[test]
+fn a_late_approval_recovered_by_the_service_names_who_acted() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let episode_ref = episode_in(root.path(), CASE, &plant, false);
+    settle_as(root.path(), &episode_ref, "human:verifier", "R-SO");
+    assert!(envelopes_of(root.path(), CASE).is_empty());
+    install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    recover_as_the_service(root.path());
+    let keeper = json!({"principal": "case-keeper", "role": "operator"});
+    let verifier = json!({"principal": "human:verifier", "role": "R-SO"});
+    assert_eq!(
+        actors(root.path()),
+        [
+            ("dec-0001".to_string(), verifier.clone()),
+            ("rec-0001".to_string(), keeper),
+            ("rec-0002".to_string(), verifier),
+        ]
+    );
+}
+
+#[test]
+fn recovery_emits_runs_that_have_no_row_but_never_reservations() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    let episode_ref = episode_in(root.path(), CASE, &plant, false);
+    let mut unsaid = run_line("run-0003", &episode_ref, "item_execute", "human:builder");
+    // the store requires a `verb`; one that names no execution is not one
+    unsaid["verb"] = json!("execute");
+    let mut roleless = run_line("run-0004", &episode_ref, "item_execute", "human:builder");
+    roleless.as_object_mut().unwrap().remove("actor_role");
+    let runs: String = [
+        run_line("run-0001", &episode_ref, "item_execute", "human:builder"),
+        run_line(
+            "run-0002",
+            &episode_ref,
+            "assignment_delegate_admit",
+            "agent:w",
+        ),
+        unsaid,
+        roleless,
+    ]
+    .iter()
+    .map(|r| format!("{r}\n"))
+    .collect();
+    fs::write(root.path().join("cases/case-0001/field-runs.jsonl"), runs).unwrap();
+    recover_as_the_service(root.path());
+    recover_as_the_service(root.path());
+    let run_rows: Vec<(String, String)> = outbox(root.path(), CASE)
+        .iter()
+        .filter(|r| {
+            r["source"]["record_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("run-"))
+        })
+        .map(|r| {
+            (
+                r["source"]["record_id"].as_str().unwrap().to_string(),
+                r["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        run_rows,
+        [
+            ("run-0001".to_string(), "pending".to_string()),
+            ("run-0004".to_string(), "unmapped".to_string()),
+        ]
+    );
+    assert!(last_gap(root.path()).contains("in what role"));
+    let run = actors(root.path())
+        .into_iter()
+        .find(|(id, _)| id == "run-0001")
+        .unwrap();
+    assert_eq!(
+        run.1,
+        json!({"principal": "human:builder", "role": "R-DEV"})
+    );
+}
+
+#[test]
+fn a_freeze_completed_by_recovery_is_its_preparers() {
+    use sea_forge_server::sfwp::case_records::{append_faulted, Fault};
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    add_case(root.path(), CASE);
+    let mut freeze = fixture("valid/request-episode-frozen.json");
+    let payload = &mut freeze["payload"];
+    payload["reference"]["body"]["world_ref"] = json!(plant);
+    let digest =
+        sea_forge_server::sfwp::case_records::digest_of(&payload["reference"]["body"]).unwrap();
+    let episode_ref = format!("episode:{CASE}:item-03:1@sha256:{digest}");
+    payload["digest"] = json!(digest);
+    payload["episode_ref"] = json!(episode_ref);
+    payload["reference"]["episode_ref"] = json!(episode_ref);
+    rt_register_for(root.path(), &freeze);
+    in_case(root.path(), CASE, "human:preparer", |c| {
+        assert!(append_faulted(c, &freeze, Some(Fault::AfterPrepare)).is_err());
+    });
+    recover_as_the_service(root.path());
+    assert_eq!(
+        actors(root.path()),
+        [(
+            "rec-0001".to_string(),
+            json!({"principal": "human:preparer", "role": "operator"})
+        )]
+    );
+}
+
+#[test]
+fn a_self_approval_ends_when_the_sole_operator_setting_ends() {
+    let root = cell();
+    let plant = world("plant-quality", "ab");
+    let both =
+        "      - {name: both, actor_role: operator, worlds: [plant-quality], may: [approve]}\n";
+    let second = person(2004, "human:second", ActorRole::Operator);
+    set_policy(root.path(), &policy(true, both));
+    let digest = proposed(
+        root.path(),
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    let out = decide(root.path(), &author(), &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+    assert_eq!(listed(root.path(), &plant)["stands"], true);
+
+    set_policy(root.path(), &policy(false, both));
+    episode_in(root.path(), CASE, &plant, false);
+    let gap = last_gap(root.path());
+    assert!(
+        gap.contains("approved by its own proposer, and the active policy no longer has a sole"),
+        "{gap}"
+    );
+    let view = listed(root.path(), &plant);
+    assert_eq!(view["stands"], false, "{view}");
+    assert!(view["reason"].as_str().unwrap().contains("own proposer"));
+    // the proposer still cannot, a second person can, directly
+    let out = decide(root.path(), &author(), &digest, "approve", Some(&digest));
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    let out = decide(root.path(), &second, &digest, "approve", Some(&digest));
+    assert_eq!(out["state"], "in_force", "{out}");
+    assert_eq!(listed(root.path(), &plant)["stands"], true);
+    assert_eq!(reconcile_case(root.path(), CASE), 1);
+}
+
+#[test]
+fn a_later_proposal_by_the_approver_does_not_make_it_a_self_approval() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let map = event_map("plant-quality", &plant);
+    let bound = binding("plant-quality", &plant);
+    let digest = install(root.path(), &plant, &map, &bound);
+    // the steward, in a role that may propose, proposes what they approved
+    let out = propose(
+        root.path(),
+        &person(2002, "human:steward", ActorRole::Operator),
+        &map,
+        &bound,
+    );
+    assert_eq!(out["state"], "in_force", "{out}");
+    episode_in(root.path(), CASE, &plant, false);
+    assert_eq!(envelopes_of(root.path(), CASE).len(), 1);
+    assert_eq!(listed(root.path(), &plant)["stands"], true);
+    // and a standing approval is not given twice
+    let other = person(2005, "human:other", ActorRole::DataSteward);
+    let out = decide(root.path(), &other, &digest, "approve", Some(&digest));
+    assert_eq!(out["error_class"], "event_binding_conflict", "{out}");
+}
+
+#[test]
+fn an_approval_whose_role_lost_its_grant_can_be_given_again() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let digest = install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    set_policy(
+        root.path(),
+        "version: \"0.1\"\nrules: []\npolicy_surfaces:\n  event_bindings:\n    grants:\n      \
+         - {name: s, actor_role: R-SO, worlds: [plant-quality], may: [approve]}\n",
+    );
+    assert_eq!(listed(root.path(), &plant)["stands"], false);
+    let officer = person(2003, "human:officer", ActorRole::SecurityOfficer);
+    let out = decide(root.path(), &officer, &digest, "approve", Some(&digest));
+    assert_eq!(out["state"], "in_force", "{out}");
+    let view = listed(root.path(), &plant);
+    assert_eq!(view["stands"], true, "{view}");
+    assert_eq!(view["proposals"][0]["state"], "in_force");
+}
+
+/// Records written before `role` was stored: a settlement takes its decision's
+/// role, and a freeze, which has none to take, is a gap.
+#[test]
+fn a_stored_record_without_a_role_is_never_given_an_invented_one() {
+    let root = freeze_and_settle();
+    let dir = root.path().join("cases/case-0001");
+    let digest = sea_forge_server::sfwp::case_records::digest_of;
+    let mut prev = "0".repeat(64);
+    let mut out = String::new();
+    for line in fs::read_to_string(dir.join("field-records.jsonl"))
+        .unwrap()
+        .lines()
+    {
+        // re-chained, as an honest older writer would have left it
+        let mut r: Value = serde_json::from_str(line).unwrap();
+        let record = r.as_object_mut().unwrap();
+        record.remove("role");
+        record.remove("hash");
+        r["prev_hash"] = json!(prev);
+        r["hash"] = json!(digest(&r).unwrap());
+        prev = r["hash"].as_str().unwrap().to_string();
+        out.push_str(&format!("{r}\n"));
+    }
+    fs::write(dir.join("field-records.jsonl"), out).unwrap();
+    let _ = fs::remove_file(root.path().join(".case-index/case-0001.json"));
+    fs::remove_file(dir.join("field-interaction-outbox.jsonl")).unwrap();
+    with_ctx(root.path(), reconcile_events).unwrap();
+    let settler = actors(root.path())
+        .into_iter()
+        .find(|(id, _)| id == "rec-0002")
+        .unwrap();
+    assert_eq!(
+        settler.1,
+        json!({"principal": "human:verifier", "role": "operator"})
+    );
+    let rows = outbox(root.path(), CASE);
+    let freeze = rows.iter().find(|r| r["source"]["record_id"] == "rec-0001");
+    let freeze = freeze.unwrap();
+    assert_eq!(freeze["state"], "unmapped", "{freeze}");
+    assert!(freeze["reason"].as_str().unwrap().contains("in what role"));
 }

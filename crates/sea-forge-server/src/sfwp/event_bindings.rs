@@ -126,6 +126,9 @@ struct Proposal {
     decided_by: Option<Act>,
     /// Set on a proposal that was approved while `sole_operator` was on.
     sole_operator: bool,
+    /// The last approval was given by someone who had proposed it by then.
+    #[serde(skip)]
+    own_approval: bool,
     #[serde(skip)]
     approval_entry: String,
 }
@@ -193,6 +196,7 @@ fn replay(entries: &sea_forge_ledger::Entries) -> Result<Book, ForgeError> {
                         proposed_by: vec![act],
                         decided_by: None,
                         sole_operator: false,
+                        own_approval: false,
                         approval_entry: String::new(),
                     }),
                 }
@@ -215,6 +219,13 @@ fn replay(entries: &sea_forge_ledger::Entries) -> Result<Book, ForgeError> {
                         "ledger_integrity_error: a decision names no proposal".into(),
                     )
                 })?;
+                if record.decision == Decision::Approve {
+                    // Decided now: a later proposal by the approver changes nothing.
+                    proposal.own_approval = proposal
+                        .proposed_by
+                        .iter()
+                        .any(|a| a.person.is(&record.decider));
+                }
                 proposal.state = match record.decision {
                     Decision::Approve => State::InForce,
                     Decision::Refuse => State::Refused,
@@ -250,6 +261,42 @@ fn surface(root: &Path) -> Result<Option<EventBindingsSurface>, ForgeError> {
     Ok(AuthorityPolicyBundle::load(&root.join(ACTIVE_POLICY))?
         .policy_surfaces
         .event_bindings)
+}
+
+/// Whether the approval of `proposal` still stands under the active policy, or
+/// the plain reason it does not.
+fn holds(
+    surface: Option<&EventBindingsSurface>,
+    proposal: &Proposal,
+    name: &str,
+) -> Result<(), String> {
+    let approver = &proposal
+        .decided_by
+        .as_ref()
+        .ok_or("the approval has no record")?
+        .person;
+    let digest = &proposal.proposal_digest;
+    let Some(surface) = surface.filter(|s| s.permits(&approver.role, name, "approve")) else {
+        return Err(format!(
+            "approval {digest} no longer stands: the active policy grants the approver's role {} no `approve` for world {name}",
+            json!(approver.role).as_str().unwrap_or("?")
+        ));
+    };
+    if proposal.own_approval && !surface.sole_operator {
+        return Err(format!(
+            "approval {digest} no longer stands: approved by its own proposer, and the active policy no longer has a sole operator"
+        ));
+    }
+    Ok(())
+}
+
+/// The documents of the approved `digest`, when its approval still stands.
+fn standing(root: &Path, world_ref: &str, proposal: &Proposal) -> Result<(Value, Value), String> {
+    let (name, _) = parts(world_ref).ok_or("the world_ref is malformed")?;
+    let documents = stored(root, world_ref, &proposal.proposal_digest)?;
+    let surface = surface(root).map_err(|e| format!("the active policy cannot be read: {e}"))?;
+    holds(surface.as_ref(), proposal, name)?;
+    Ok(documents)
 }
 
 /// The surface, when it lets `person` do `act` for the world `name`.
@@ -486,7 +533,8 @@ pub(crate) fn decide(
         )));
     }
     match (decision, proposal.state) {
-        (Decision::Approve, State::InForce) => {
+        // An approval that no longer stands can be given again.
+        (Decision::Approve, State::InForce) if holds(Some(&surface), proposal, name).is_ok() => {
             return Err(conflict("this proposal is already in force"))
         }
         (Decision::Approve, State::Refused) => {
@@ -526,12 +574,19 @@ pub(crate) fn decide(
     )
 }
 
-/// `event_binding_list`: who proposed and decided what, per world. No content.
+/// `event_binding_list`: who proposed and decided what, per world, and whether
+/// the binding in force still stands. No content.
 pub(crate) fn list(root: &Path) -> Result<Value, ForgeError> {
     let worlds: Vec<Value> = read(root)?
         .into_iter()
         .map(|(world_ref, world)| {
+            let why = world
+                .proposals
+                .iter()
+                .find(|p| Some(&p.proposal_digest) == world.in_force.as_ref())
+                .map(|proposal| standing(root, &world_ref, proposal).err());
             json!({"world_ref": world_ref, "in_force": world.in_force,
+                   "stands": matches!(why, Some(None)), "reason": why.flatten(),
                    "proposals": world.proposals})
         })
         .collect();
@@ -548,7 +603,7 @@ pub(super) struct Approved {
 
 /// The binding in force for `world_ref`, or the plain reason there is none.
 pub(super) fn in_force(root: &Path, world_ref: &str) -> Result<Approved, String> {
-    let (name, world_digest) =
+    let (_, world_digest) =
         parts(world_ref).ok_or("the world_ref is malformed, so no map applies")?;
     let mut book = read(root).map_err(|e| format!("the event-binding ledger is refused: {e}"))?;
     let Some(world) = book.get_mut(world_ref) else {
@@ -572,21 +627,7 @@ pub(super) fn in_force(root: &Path, world_ref: &str) -> Result<Approved, String>
     let proposal = world
         .proposal(&digest)
         .ok_or("the approval has no record")?;
-    let approver = &proposal
-        .decided_by
-        .as_ref()
-        .ok_or("the approval has no record")?
-        .person;
-    let (event_map, binding) = stored(root, world_ref, &digest)?;
-    let holds = surface(root)
-        .map_err(|e| format!("the active policy cannot be read: {e}"))?
-        .is_some_and(|s| s.permits(&approver.role, name, "approve"));
-    if !holds {
-        return Err(format!(
-            "approval {digest} no longer stands: the active policy grants the approver's role {} no `approve` for world {name}",
-            json!(approver.role).as_str().unwrap_or("?")
-        ));
-    }
+    let (event_map, binding) = standing(root, world_ref, proposal)?;
     let sole = if proposal.sole_operator {
         ", a sole-operator approval"
     } else {

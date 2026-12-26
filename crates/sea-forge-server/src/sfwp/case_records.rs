@@ -1222,11 +1222,18 @@ fn freeze(
 
     // Phase 1: prepare. Intent and the owed outbox entries are durable before
     // the case record exists.
-    let intent = json!({
+    let mut intent = json!({
         "idempotency_key": key, "body_digest": body_digest, "episode_key": episode_key,
         "episode_kind": kind_of_episode, "digest": digest, "payload": payload,
+        "principal": ctx.principal, "role": ctx.role,
     });
-    let already_prepared = intents.iter().any(|i| i["idempotency_key"] == key);
+    let prepared = intents.iter().find(|i| i["idempotency_key"] == key);
+    let already_prepared = prepared.is_some();
+    if let Some(prepared) = prepared {
+        // The freeze is its preparer's, whoever retries it.
+        intent["principal"] = prepared["principal"].clone();
+        intent["role"] = prepared["role"].clone();
+    }
     if let Err(error) = prepare_freeze(ctx, &intent, &item, n, &digest, !already_prepared) {
         return record_commit_reply(error);
     }
@@ -1248,7 +1255,8 @@ fn commit_freeze(
     let record = json!({
         "kind": kind, "idempotency_key": key, "body_digest": intent["body_digest"],
         "episode_key": intent["episode_key"], "episode_kind": intent["episode_kind"],
-        "digest": intent["digest"], "principal": ctx.principal, "payload": intent["payload"],
+        "digest": intent["digest"], "principal": intent["principal"], "role": intent["role"],
+        "payload": intent["payload"],
     });
     // Idempotent: a record for this key may already exist if a crash hit after
     // the append; re-use it instead of appending a second one.
@@ -1686,7 +1694,8 @@ fn settle(
     }
     let record = json!({
         "kind": "episode.settled", "idempotency_key": key, "body_digest": body_digest,
-        "episode_key": episode_key, "principal": ctx.principal, "chain": ctx.chain, "payload": payload,
+        "episode_key": episode_key, "principal": ctx.principal, "role": ctx.role,
+        "chain": ctx.chain, "payload": payload,
         "decision_id": decision["decision_id"],
         "response": response("episode.settled", &rec_id, &episode_key, false),
     });

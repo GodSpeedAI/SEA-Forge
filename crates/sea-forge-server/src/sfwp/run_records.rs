@@ -34,6 +34,8 @@ pub struct RunInput<'a> {
     /// The authenticated principal the run executed under; `None` when it
     /// could not be resolved (settlement is then refused).
     pub actor: Option<&'a str>,
+    /// The role `actor` acted in; `None` when it is not known.
+    pub actor_role: Option<&'a str>,
     pub on_behalf_of: Option<&'a str>,
     pub workspace_ref: &'a str,
     /// A delegated run: the link written before it.
@@ -85,6 +87,7 @@ pub(super) fn add_run_records(
     let record = json!({
             "run_id": run_id, "decision_id": input.decision_id, "case_id": input.case_id, "episode_ref": input.episode_ref,
             "verb": input.verb, "role": input.role, "actor": input.actor,
+            "actor_role": input.actor_role,
             "on_behalf_of": input.on_behalf_of, "delegated": input.link.is_some(),
             "link_id": link_id, "workspace_ref": input.workspace_ref,
             "started_at": stamp(started), "recorded_at": now_rfc3339(),

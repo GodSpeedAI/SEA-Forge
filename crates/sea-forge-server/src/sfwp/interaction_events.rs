@@ -4,7 +4,9 @@
 //! vendored by digest in `contracts/cep/`).
 //!
 //! Durability. The event is *derived* from the stored record, never from the
-//! request, so it can always be rebuilt. [`enqueue_record`] writes the outbox
+//! request, so it can always be rebuilt. That includes who acted: an event
+//! names the actor and role of the stored record, decision or run, never those
+//! of whoever retries or recovers. A record that does not say is a gap. [`enqueue_record`] writes the outbox
 //! row right after the ledger line in the same critical section; if the
 //! process dies between the two, [`reconcile_events`] (run by `recover` and by
 //! every delivery pass) adds the missing row. A row is keyed by
@@ -24,7 +26,7 @@
 //!   `world_ref` the frozen episode pins. When neither answers, nothing is
 //!   invented: the outbox records an `unmapped` gap row with the reason and no
 //!   event is emitted (the schema has no unknown form for `semantic_ref`).
-//!   Each later reconciliation retries the gap, so a map installed afterwards
+//!   Each later reconciliation retries the gap, so a binding approved afterwards
 //!   yields the event once, on the case's next delivery or recovery pass; a
 //!   map that is refused appends the new reason.
 
@@ -35,6 +37,7 @@ use super::world_event_map;
 use sea_forge_case_runner::case_ops::case_guard::{self, Batch, CommitError, Op};
 use sea_forge_case_runner::case_ops::field_guard::Refusal;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -180,6 +183,9 @@ fn episode_of(all: &[Value], episode_key: &Value) -> Option<Episode> {
 /// What is known about the thing being reported.
 struct Source<'a> {
     what: &'a str,
+    /// Who the stored record says acted, and in what role.
+    principal: &'a str,
+    role: &'a str,
     system: &'static str,
     record_id: &'a str,
     sequence: u64,
@@ -191,9 +197,50 @@ struct Source<'a> {
     settlement_ref: Option<String>,
 }
 
+/// The actor a stored line names, or the plain reason it names none.
+fn stored_actor<'a>(principal: &'a Value, role: &'a Value) -> Result<(&'a str, &'a str), String> {
+    let text = |v: &'a Value| v.as_str().filter(|s| !s.trim().is_empty());
+    let principal =
+        text(principal).ok_or("the stored record does not say who acted; no actor is invented")?;
+    let role = text(role)
+        .ok_or("the stored record does not say in what role its actor acted; none is invented")?;
+    Ok((principal, role))
+}
+
+/// What one pass over a case has read: the ledger, the outbox and each world's
+/// binding once. It lives no longer than the call that made it, so the next
+/// pass asks for the approval again.
+struct Snapshot {
+    records: Vec<Value>,
+    decisions: Vec<Value>,
+    states: BTreeMap<String, (String, Value)>,
+    worlds: RefCell<BTreeMap<String, world_event_map::World>>,
+}
+
+impl Snapshot {
+    fn read(ctx: &AppendContext) -> Self {
+        Self {
+            records: records(ctx),
+            decisions: decisions(ctx),
+            states: states(ctx),
+            worlds: RefCell::default(),
+        }
+    }
+}
+
 /// Build the envelope, or the reason no schema-valid event can be built.
-fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, String> {
-    let row = world_event_map::lookup(ctx.root, &ep.world_ref, src.what)?;
+fn build(
+    ctx: &AppendContext,
+    seen: &Snapshot,
+    ep: &Episode,
+    src: &Source,
+) -> Result<Value, String> {
+    let row = seen
+        .worlds
+        .borrow_mut()
+        .entry(ep.world_ref.clone())
+        .or_insert_with(|| world_event_map::World::read(ctx.root, &ep.world_ref))
+        .mapping(&ep.world_ref, src.what)?;
     let event_id = event_id(ctx.case_id, src.record_id);
     let context = json!({"case_id": ep.case_id, "plan_item_id": ep.plan_item_id,
                              "episode_ref": ep.episode_ref});
@@ -204,7 +251,7 @@ fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, Strin
         "world_ref": ep.world_ref,
         "semantic_ref": row.semantic_ref,
         "declaration_key": declaration_key(&row.semantic_ref),
-        "actor": {"principal": ctx.principal, "role": ctx.role},
+        "actor": {"principal": src.principal, "role": src.role},
         "operation": row.operation,
         "resource": format!("cases/{}/episodes/{}", ep.case_id, ep.plan_item_id),
         "context": context,
@@ -355,11 +402,12 @@ pub(super) fn keep_uncertainty<T>(
 
 fn enqueue(
     ctx: &AppendContext,
+    seen: &Snapshot,
     id: String,
     source: Value,
     built: Result<Value, String>,
 ) -> Result<bool, CommitError> {
-    write_owed_row(ctx, outbox_row(ctx, id, source, built))
+    write_owed_row(ctx, outbox_row(seen, id, source, built))
 }
 
 fn write_owed_row(ctx: &AppendContext, row: Option<Value>) -> Result<bool, CommitError> {
@@ -372,14 +420,14 @@ fn write_owed_row(ctx: &AppendContext, row: Option<Value>) -> Result<bool, Commi
 
 /// The outbox row owed for `id`, or `None` when it already exists. A gap row
 /// is owed again as the event it could not be before, or when why it cannot be
-/// built has changed (a map was installed and is refused).
+/// built has changed (a binding was approved and is refused).
 fn outbox_row(
-    ctx: &AppendContext,
+    seen: &Snapshot,
     id: String,
     source: Value,
     built: Result<Value, String>,
 ) -> Option<Value> {
-    match states(ctx).get(&id) {
+    match seen.states.get(&id) {
         None => {}
         Some((state, reason)) if state == "unmapped" => {
             if built
@@ -402,6 +450,10 @@ fn outbox_row(
 
 /// Owe the event for one ledger record. Idempotent.
 pub(super) fn enqueue_record(ctx: &AppendContext, record: &Value) -> Result<bool, CommitError> {
+    record_event(ctx, &Snapshot::read(ctx), record)
+}
+
+fn record_event(ctx: &AppendContext, seen: &Snapshot, record: &Value) -> Result<bool, CommitError> {
     let (Some(record_id), Some(kind)) = (record["record_id"].as_str(), record["kind"].as_str())
     else {
         return Ok(false);
@@ -411,105 +463,138 @@ pub(super) fn enqueue_record(ctx: &AppendContext, record: &Value) -> Result<bool
     if !matches!(kind, "episode.frozen" | "episode.settled") {
         return Ok(false);
     }
-    let all = records(ctx);
     let source = json!({"system": SOURCE_LEDGER, "record_id": record_id});
     let id = event_id(ctx.case_id, record_id);
-    let Some(ep) = episode_of(&all, &record["episode_key"]) else {
-        return enqueue(ctx, id, source, Err("freeze record not found".into()));
+    let Some(ep) = episode_of(&seen.records, &record["episode_key"]) else {
+        return enqueue(ctx, seen, id, source, Err("freeze record not found".into()));
     };
     let decision_id = record["decision_id"].as_str().unwrap_or("not_required");
-    let src = Source {
-        what: kind,
-        system: SOURCE_LEDGER,
-        record_id,
-        sequence: record["seq"].as_u64().unwrap_or(0),
-        recorded_at: record["recorded_at"].as_str().unwrap_or(""),
-        decision_id,
-        causation_id: (kind == "episode.settled").then_some(decision_id),
-        outcome: "succeeded",
-        effect_refs: vec![format!("case-record:{}/{record_id}", ctx.case_id)],
-        settlement_ref: record["payload"]["settlement_ref"]
-            .as_str()
-            .map(String::from),
+    // A settle record written without its role takes its decision's, when that
+    // decision is the same actor's.
+    let role = match seen.decisions.iter().find(|d| {
+        record["role"].is_null()
+            && d["decision_id"] == record["decision_id"]
+            && d["principal"] == record["principal"]
+    }) {
+        Some(decision) => &decision["role"],
+        None => &record["role"],
     };
-    let built = build(ctx, &ep, &src);
-    enqueue(ctx, id, source, built)
+    let built = stored_actor(&record["principal"], role).and_then(|(principal, role)| {
+        let src = Source {
+            what: kind,
+            principal,
+            role,
+            system: SOURCE_LEDGER,
+            record_id,
+            sequence: record["seq"].as_u64().unwrap_or(0),
+            recorded_at: record["recorded_at"].as_str().unwrap_or(""),
+            decision_id,
+            causation_id: (kind == "episode.settled").then_some(decision_id),
+            outcome: "succeeded",
+            effect_refs: vec![format!("case-record:{}/{record_id}", ctx.case_id)],
+            settlement_ref: record["payload"]["settlement_ref"]
+                .as_str()
+                .map(String::from),
+        };
+        build(ctx, seen, &ep, &src)
+    });
+    enqueue(ctx, seen, id, source, built)
 }
 
 /// Owe the event for one authority decision. Idempotent.
 pub(super) fn enqueue_decision(ctx: &AppendContext, decision: &Value) -> Result<bool, CommitError> {
-    write_owed_row(ctx, decision_row(ctx, decision).ok().flatten())
+    decision_event(ctx, &Snapshot::read(ctx), decision)
+}
+
+fn decision_event(
+    ctx: &AppendContext,
+    seen: &Snapshot,
+    decision: &Value,
+) -> Result<bool, CommitError> {
+    write_owed_row(ctx, owed_decision_row(ctx, seen, decision).ok().flatten())
 }
 
 /// The outbox row owed for a decision (`None` when it already exists), for a
 /// caller that commits it in the same batch as the decision.
 pub(super) fn decision_row(ctx: &AppendContext, decision: &Value) -> Result<Option<Value>, String> {
+    owed_decision_row(ctx, &Snapshot::read(ctx), decision)
+}
+
+fn owed_decision_row(
+    ctx: &AppendContext,
+    seen: &Snapshot,
+    decision: &Value,
+) -> Result<Option<Value>, String> {
     let Some(decision_id) = decision["decision_id"].as_str() else {
         return Err("decision has no id".into());
     };
-    let all = records(ctx);
     let source = json!({"system": SOURCE_AUTHORITY, "record_id": decision_id});
     let id = event_id(ctx.case_id, decision_id);
-    let Some(ep) = episode_of(&all, &decision["episode_key"]) else {
+    let Some(ep) = episode_of(&seen.records, &decision["episode_key"]) else {
         return Ok(outbox_row(
-            ctx,
+            seen,
             id,
             source,
             Err("freeze record not found".into()),
         ));
     };
-    let src = Source {
-        what: "decision.no_self_settlement",
-        system: SOURCE_AUTHORITY,
-        record_id: decision_id,
-        sequence: decision["seq"].as_u64().unwrap_or(0),
-        recorded_at: decision["recorded_at"].as_str().unwrap_or(""),
-        decision_id,
-        causation_id: None,
-        outcome: if decision["decision"] == "allow" {
-            "succeeded"
-        } else {
-            "denied"
-        },
-        effect_refs: vec![],
-        settlement_ref: None,
-    };
-    let built = build(ctx, &ep, &src);
-    Ok(outbox_row(ctx, id, source, built))
+    let built =
+        stored_actor(&decision["principal"], &decision["role"]).and_then(|(principal, role)| {
+            let src = Source {
+                what: "decision.no_self_settlement",
+                principal,
+                role,
+                system: SOURCE_AUTHORITY,
+                record_id: decision_id,
+                sequence: decision["seq"].as_u64().unwrap_or(0),
+                recorded_at: decision["recorded_at"].as_str().unwrap_or(""),
+                decision_id,
+                causation_id: None,
+                outcome: if decision["decision"] == "allow" {
+                    "succeeded"
+                } else {
+                    "denied"
+                },
+                effect_refs: vec![],
+                settlement_ref: None,
+            };
+            build(ctx, seen, &ep, &src)
+        });
+    Ok(outbox_row(seen, id, source, built))
 }
 
 /// The file name of the interaction outbox.
 pub(super) const OUTBOX_FILE: &str = OUTBOX;
 
-/// Add the outbox row of every ledger record and decision that lacks one (a
-/// crash between the ledger write and the enqueue), and turn each gap row into
-/// its event when the world now has a map. Idempotent.
+/// Add the outbox row of every ledger record, decision and execution run that
+/// lacks one (a crash or a refused write between the ledger write and the
+/// enqueue), and turn each gap row into its event when the world now has an
+/// approved binding. Idempotent.
 pub fn reconcile_events(ctx: &AppendContext) -> Result<usize, CommitError> {
+    let seen = Snapshot::read(ctx);
     let mut added = 0;
-    let states = states(ctx);
-    let state = |source_id: &Value| {
+    let owed = |source_id: &Value| {
         let id = event_id(ctx.case_id, source_id.as_str().unwrap_or(""));
-        states.get(&id).map(|(state, _)| state.as_str())
+        seen.states
+            .get(&id)
+            .is_none_or(|(state, _)| state == "unmapped")
     };
-    let owed = |source_id: &Value| matches!(state(source_id), None | Some("unmapped"));
-    for record in records(ctx) {
+    for record in &seen.records {
         if owed(&record["record_id"])
-            && keep_uncertainty(enqueue_record(ctx, &record))? == Some(true)
+            && keep_uncertainty(record_event(ctx, &seen, record))? == Some(true)
         {
             added += 1;
         }
     }
-    for decision in decisions(ctx) {
+    for decision in &seen.decisions {
         if owed(&decision["decision_id"])
-            && keep_uncertainty(enqueue_decision(ctx, &decision))? == Some(true)
+            && keep_uncertainty(decision_event(ctx, &seen, decision))? == Some(true)
         {
             added += 1;
         }
     }
     for run in read_lines(&case_dir(ctx.root, ctx.case_id).join(RUNS)) {
-        if state(&run["run_id"]) == Some("unmapped")
-            && keep_uncertainty(enqueue_run(ctx, &run))? == Some(true)
-        {
+        if owed(&run["run_id"]) && keep_uncertainty(run_event(ctx, &seen, &run))? == Some(true) {
             added += 1;
         }
     }
@@ -595,35 +680,52 @@ pub fn deliver_events(
     Ok(sent)
 }
 
+/// The verbs whose run record is an execution. `assignment_delegate_admit`
+/// only reserves a run, and a record that names no verb is not known to be one.
+const EXECUTION_VERBS: [&str; 3] = ["item_execute", "case_advance", "delegate"];
+
 /// Owe the event for one run record (an execution of the episode). The event's
 /// `authority.decision_id` is the program-execution decision (README §10), or
 /// `not_required` when the run needed none. Idempotent.
 pub(super) fn enqueue_run(ctx: &AppendContext, run: &Value) -> Result<bool, CommitError> {
+    run_event(ctx, &Snapshot::read(ctx), run)
+}
+
+fn run_event(ctx: &AppendContext, seen: &Snapshot, run: &Value) -> Result<bool, CommitError> {
     let Some(run_id) = run["run_id"].as_str() else {
         return Ok(false);
     };
-    let all = records(ctx);
+    if !run["verb"]
+        .as_str()
+        .is_some_and(|v| EXECUTION_VERBS.contains(&v))
+    {
+        return Ok(false);
+    }
     let source = json!({"system": SOURCE_LEDGER, "record_id": run_id});
     let id = event_id(ctx.case_id, run_id);
     let key = parse_key(run["episode_ref"].as_str().unwrap_or(""));
-    let Some(ep) = key.and_then(|k| episode_of(&all, &k)) else {
-        return enqueue(ctx, id, source, Err("freeze record not found".into()));
+    let Some(ep) = key.and_then(|k| episode_of(&seen.records, &k)) else {
+        return enqueue(ctx, seen, id, source, Err("freeze record not found".into()));
     };
     let decision_id = run["decision_id"].as_str().unwrap_or("not_required");
-    let src = Source {
-        what: "run.started",
-        system: SOURCE_LEDGER,
-        record_id: run_id,
-        sequence: 0,
-        recorded_at: run["started_at"].as_str().unwrap_or(""),
-        decision_id,
-        causation_id: None,
-        outcome: "unknown",
-        effect_refs: vec![],
-        settlement_ref: None,
-    };
-    let built = build(ctx, &ep, &src);
-    enqueue(ctx, id, source, built)
+    let built = stored_actor(&run["actor"], &run["actor_role"]).and_then(|(principal, role)| {
+        let src = Source {
+            what: "run.started",
+            principal,
+            role,
+            system: SOURCE_LEDGER,
+            record_id: run_id,
+            sequence: 0,
+            recorded_at: run["started_at"].as_str().unwrap_or(""),
+            decision_id,
+            causation_id: None,
+            outcome: "unknown",
+            effect_refs: vec![],
+            settlement_ref: None,
+        };
+        build(ctx, seen, &ep, &src)
+    });
+    enqueue(ctx, seen, id, source, built)
 }
 
 fn parse_key(episode_ref: &str) -> Option<Value> {

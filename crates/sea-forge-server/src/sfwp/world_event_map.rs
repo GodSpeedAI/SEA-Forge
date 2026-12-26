@@ -1,5 +1,5 @@
 //! Which declared element an interaction record addresses, per organizational
-//! world. [`lookup`] is the only path from a record kind to a `semantic_ref`;
+//! world. [`World`] is the only path from a record kind to a `semantic_ref`;
 //! when it cannot answer from a declared source it says why, and the caller
 //! records an `unmapped` gap. Nothing is invented.
 //!
@@ -27,7 +27,8 @@
 //! ```
 //!
 //! Record kinds are `episode.frozen`, `episode.settled`, `run.started` and
-//! `decision.no_self_settlement`. A proposal is refused as a whole when the two
+//! `decision.no_self_settlement`; a binding row for any other is refused. A
+//! proposal is refused as a whole when the two
 //! documents name different worlds, when any map row carries a foreign
 //! namespace or a `declaration_key` that does not match its `semantic_ref`, or
 //! when any binding row names something the map does not declare.
@@ -42,6 +43,14 @@ use std::path::Path;
 
 /// The directory under the cell root that holds the installed maps.
 pub const MAPS_DIR: &str = "world-event-maps";
+/// The record kinds an interaction event reports, so the only ones a binding
+/// may name.
+const RECORD_KINDS: [&str; 4] = [
+    "episode.frozen",
+    "episode.settled",
+    "run.started",
+    "decision.no_self_settlement",
+];
 /// Largest map or binding file that is read.
 pub const MAX_MAP_BYTES: u64 = 1024 * 1024;
 
@@ -130,33 +139,55 @@ pub(super) fn parts(world_ref: &str) -> Option<(&str, &str)> {
     hex.then_some((name, digest))
 }
 
-/// The mapping of record kind `what` in the world `world_ref`, or the plain
-/// reason there is none.
-pub(super) fn lookup(root: &Path, world_ref: &str, what: &str) -> Result<Mapping, String> {
-    if world_ref
-        .strip_prefix("world:")
-        .and_then(|r| r.split_once('@'))
-        .is_some_and(|(name, _)| name == SOP_WORLD)
-    {
-        let (clause, semantic_ref, operation) =
-            built_in(what).ok_or_else(|| format!("no translation-map row for {what}"))?;
-        return Ok(Mapping {
-            semantic_ref: semantic_ref.into(),
-            operation: operation.into(),
-            limitation: format!("semantic_ref from translation-map row {clause}"),
-            from_file: false,
-        });
-    }
-    approved(root, world_ref, what)
-        .map_err(|why| format!("episode pins {world_ref}: {why}; no semantic_ref is invented"))
+/// What one read of a world's sources says: the built-in map, the binding in
+/// force, or the reason there is none.
+pub(super) enum World {
+    BuiltIn,
+    Approved { documents: Documents, note: String },
+    Unmapped(String),
 }
 
-fn approved(root: &Path, world_ref: &str, what: &str) -> Result<Mapping, String> {
-    let approved = event_bindings::in_force(root, world_ref)?;
-    let documents = Documents::parse(&approved.event_map, &approved.binding)?;
-    let mut mapping = documents.resolve(what)?;
-    mapping.limitation = format!("{}; {}", mapping.limitation, approved.note);
-    Ok(mapping)
+impl World {
+    pub(super) fn read(root: &Path, world_ref: &str) -> Self {
+        if world_ref
+            .strip_prefix("world:")
+            .and_then(|r| r.split_once('@'))
+            .is_some_and(|(name, _)| name == SOP_WORLD)
+        {
+            return Self::BuiltIn;
+        }
+        let approved = event_bindings::in_force(root, world_ref).and_then(|approved| {
+            Ok(Self::Approved {
+                documents: Documents::parse(&approved.event_map, &approved.binding)?,
+                note: approved.note,
+            })
+        });
+        approved.unwrap_or_else(Self::Unmapped)
+    }
+
+    /// The mapping of record kind `what`, or the plain reason there is none.
+    pub(super) fn mapping(&self, world_ref: &str, what: &str) -> Result<Mapping, String> {
+        let refused =
+            |why: &str| format!("episode pins {world_ref}: {why}; no semantic_ref is invented");
+        match self {
+            Self::BuiltIn => {
+                let (clause, semantic_ref, operation) =
+                    built_in(what).ok_or_else(|| format!("no translation-map row for {what}"))?;
+                Ok(Mapping {
+                    semantic_ref: semantic_ref.into(),
+                    operation: operation.into(),
+                    limitation: format!("semantic_ref from translation-map row {clause}"),
+                    from_file: false,
+                })
+            }
+            Self::Approved { documents, note } => {
+                let mut mapping = documents.resolve(what).map_err(|why| refused(&why))?;
+                mapping.limitation = format!("{}; {note}", mapping.limitation);
+                Ok(mapping)
+            }
+            Self::Unmapped(why) => Err(refused(why)),
+        }
+    }
 }
 
 /// An event map and its binding that passed every content check.
@@ -192,6 +223,9 @@ impl Documents {
             check_row(&map.namespace, semantic_ref, key)?;
         }
         for what in binding.bindings.keys() {
+            if !RECORD_KINDS.contains(&what.as_str()) {
+                return Err(format!("the binding names an unknown record kind {what}"));
+            }
             documents.resolve(what)?;
         }
         Ok(documents)

@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const SUMS_DIGEST: &str = "eb3950d807045cb36524f8092627856a4564c6f862406523ed0689f8d706cfce";
+const SUMS_DIGEST: &str = "9c6ee8b0c2ebfaa7e35358f7365b99d271d15391e5317475aaa9215a3d41aeb0";
 const RECORD_KINDS: [&str; 4] = [
     "episode.frozen",
     "run.started",
@@ -196,7 +196,8 @@ fn work(root: &Path, case_id: &str, world_ref: &str) {
     let out = in_case(root, case_id, "case-keeper", |c| append(c, &freeze));
     assert_eq!(out["outcome"], "recorded", "{out}");
     let run = json!({"run_id": "run-0001", "case_id": case_id, "episode_ref": episode_ref,
-                     "verb": "execute", "started_at": "2026-12-26T09:30:00Z"});
+                     "verb": "item_execute", "actor": "human:builder", "actor_role": "operator",
+                     "started_at": "2026-12-26T09:30:00Z"});
     enqueue_run_event(root, case_id, &run).unwrap();
     let mut settle = append_fixture("request-episode-settled.json", case_id);
     settle["payload"]["episode_ref"] = json!(episode_ref);

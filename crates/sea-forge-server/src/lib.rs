@@ -4353,6 +4353,7 @@ pub async fn handle_request_as(
                 assignment_id.as_deref(),
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -4925,6 +4926,7 @@ pub async fn handle_request_as(
                 assignment_id.as_deref(),
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -5029,6 +5031,7 @@ pub async fn handle_request_as(
                 None,
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -5087,6 +5090,7 @@ pub async fn handle_request_as(
                 None,
                 GateActor {
                     actor: actor_id,
+                    role: verified.map(|a| a.role()),
                     gateway: verified
                         .and_then(|a| a.delegation())
                         .map(|d| d.gateway_actor_id()),
@@ -5550,6 +5554,7 @@ fn forge_error_response(error: &ForgeError) -> serde_json::Value {
 #[derive(Clone, Default)]
 struct GateActor<'a> {
     actor: Option<&'a str>,
+    role: Option<&'a ActorRole>,
     gateway: Option<&'a str>,
     endpoint: Option<&'a str>,
     timeout_s: u64,
@@ -5590,6 +5595,11 @@ async fn admit_episode(
         who.gateway.map(str::to_string),
     );
     let delegate_principal = who.delegate_principal.map(str::to_string);
+    // Spelled as the identity gate and `case.record.append` spell it.
+    let actor_role = who
+        .role
+        .and_then(|role| serde_json::to_value(role).ok())
+        .and_then(|role| role.as_str().map(str::to_string));
     let timeout_s = who.timeout_s;
     let (approval, instruction) = (who.assignment, who.instruction);
     let (episode_ref, transition_items) = (episode_ref.clone(), transition_items.clone());
@@ -5608,6 +5618,7 @@ async fn admit_episode(
                 delegate_principal: delegate_principal.as_deref(),
                 endpoint: endpoint.as_deref(),
                 actor: actor.as_deref(),
+                actor_role: actor_role.as_deref(),
                 gateway_actor: gateway.as_deref(),
                 timeout_s,
             },

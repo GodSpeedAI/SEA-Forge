@@ -71,6 +71,8 @@ pub struct GateInput<'a> {
     pub endpoint: Option<&'a str>,
     /// The authenticated principal of the request, when one was resolved.
     pub actor: Option<&'a str>,
+    /// The role that principal was verified in.
+    pub actor_role: Option<&'a str>,
     /// The gateway that spoke for the actor, when the request was delegated.
     pub gateway_actor: Option<&'a str>,
     /// The execution's time bound: the request's `timeout`, or `max_turns` for a delegation.
@@ -181,6 +183,7 @@ pub fn recheck_human_completion(root: &Path, case_id: &str, item: &str) -> Resul
             delegate_principal: None,
             endpoint: None,
             actor: None,
+            actor_role: None,
             gateway_actor: None,
             timeout_s: 0,
         },
@@ -214,6 +217,7 @@ pub fn recheck_transitions(
             delegate_principal: None,
             endpoint: None,
             actor: None,
+            actor_role: None,
             gateway_actor: None,
             timeout_s: 0,
         },
@@ -1115,6 +1119,12 @@ pub fn admit(root: &Path, input: &GateInput) -> Result<Admission, AdmissionError
                 },
                 role: if verifier { "verifier" } else { "executor" },
                 actor: run_actor,
+                // A delegated run is the agent's; any other is the requester's.
+                actor_role: if binding_verb {
+                    run_actor.map(|_| "agent")
+                } else {
+                    input.actor_role
+                },
                 on_behalf_of,
                 workspace_ref: &workspace,
                 link,

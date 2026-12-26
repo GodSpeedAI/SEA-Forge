@@ -15,10 +15,10 @@ A binding has effect only while an approval by an authenticated, authorized pers
 1. **Identity comes from the kernel.** Both acts are protected SFWP requests. The actor is the one the socket's peer credentials resolve to (U-07). Nothing in a request or file can name the approver.
 2. **Authority is granted explicitly, for each world.** The policy surface `event_bindings` denies by default. A grant names one role, the worlds it covers by name, and the acts it allows: `propose`, `approve`, `withdraw`. There is no wildcard. A policy without the surface allows nothing.
 3. **A program cannot approve.** The roles `agent`, `service`, `system` and `R-AA` may propose. A policy that lets them approve or withdraw does not load.
-4. **Nobody approves their own proposal.** The approver must be a different actor from the proposer. A one-person cell can set `sole_operator: true`; every approval then carries that fact, and so does every event that rests on it.
+4. **Nobody approves their own proposal.** The approver must be a different actor from the proposer. A one-person cell can set `sole_operator: true`; every approval then carries that fact, and so does every event that rests on it. An approval given by someone who had already proposed that content stands only while the setting stays on. Whether it was their own is fixed when they decide.
 5. **An approval covers exact content.** It names the digest of the world, map and binding together. A changed byte, a new world version or another world has no approval.
 6. **At most one binding is in force for a world.** A later approval replaces the earlier one. The decider names the approval they saw in force, so two people deciding at once cannot overwrite each other unawares.
-7. **Authority must still stand when it is used.** Before each event the active policy is asked again whether the approver's role still holds `approve` for that world. If not, or after a withdrawal, the record becomes an `unmapped` gap with its reason. The gap becomes an event once a standing approval exists.
+7. **Authority must still stand when it is used.** Each delivery or recovery pass asks the active policy again whether the approver's role still holds `approve` for that world, and for a self-approval whether the cell still has a sole operator. If not, or after a withdrawal, the record becomes an `unmapped` gap with its reason. The gap becomes an event once a standing approval exists. An approval that no longer stands can be given again, for the same content, by someone who may give it now. `event_binding_list` says when a world's binding no longer stands.
 8. **History is not rewritten.** Withdrawal and replacement affect later events only. Each event names the approval it rests on.
 9. **Files alone have no effect.** Content placed in the cell root without a ledger approval is ignored, and the gap says so. The built-in FDE map stays compiled in and cannot be overridden.
 
@@ -36,4 +36,4 @@ None implies another. Approving a model in Horizon does not approve a binding he
 
 - Any process of a user can open the socket as that user. People who must be kept apart need different operating-system users, or the gateway (U-07).
 - An actor removed from the identity bindings can no longer act, but an approval they gave stands while their role still holds the grant. Withdraw it to end it.
-- Someone who can write the ledger's files *and* holds its signing key can forge an approval. That is the ledger's own limit (ADR-015).
+- Whoever can write the ledger's files can forge an approval: the `event-bindings` stream is hash-chained, not signed. The cell root must be writable by the server's user only.

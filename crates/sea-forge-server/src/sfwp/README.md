@@ -64,8 +64,8 @@ approvals, delegations, event streaming, readiness, and precondition guards.
     documents, stores them and records who proposed them. Protected.
   - `event_binding_decide {proposal_digest, decision, expected_in_force,
     reason, request_id}` approves, refuses or withdraws. Protected.
-  - `event_binding_list` shows each world's proposals, their state, and who
-    acted when. It shows no content.
+  - `event_binding_list` shows each world's proposals, their state, who acted
+    when, and whether the binding in force still stands. It shows no content.
   - `world_event_map.rs` reads only the binding that stands approved. The cell's
     active policy says who may act (`policy_surfaces.event_bindings`).
 - Thoth read-only surface: `thoth.rs` (answer views built over
