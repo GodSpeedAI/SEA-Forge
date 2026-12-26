@@ -46,7 +46,9 @@ case "$1" in
       delete) [ -f "$LOG.delete_fail" ] && exit 1; exit 0 ;;
       get) echo "version: 1"; exit 0 ;;
       download) [ -f "$LOG.download_fail" ] && exit 1; mkdir -p "$5" && echo done > "$5/result.txt"; exit $? ;;
-      exec) echo "stub-stdout"; exit 0 ;;
+      exec)
+        if [ -f "$LOG.withdraw" ]; then rm -f "$(cat "$LOG.withdraw")"; exec sleep 20; fi
+        echo "stub-stdout"; exit 0 ;;
     esac
     ;;
 esac
@@ -199,8 +201,9 @@ fn grant_for(
     image: &str,
     action: &AuthorityAction,
 ) -> ActionGrant {
-    let bundle: AuthorityPolicyBundle =
-        sea_forge_core::yaml::from_str(&policy_yaml(policy_digest, image)).unwrap();
+    let policy = fx.root.join("policy.yaml");
+    fs::write(&policy, policy_yaml(policy_digest, image)).unwrap();
+    let bundle = AuthorityPolicyBundle::load(&policy).unwrap();
     let engine = PolicyAuthorityEngine::new(bundle.clone()).unwrap();
     let actor = Actor {
         actor_id: "operator_local".into(),
@@ -413,6 +416,51 @@ fn openshell_execution_requires_the_authorized_projection() {
         error.to_string().contains("lifetime unverified"),
         "(e) {error}"
     );
+}
+
+/// The authority of a sandbox command is asked for like that of any other: it
+/// does not begin once it is withdrawn, and one that runs is ended.
+#[test]
+fn a_sandbox_command_ends_with_its_authority() {
+    let digest = projection_digest();
+    let run = |fx: &Fixture, before: &dyn Fn()| {
+        let operation = sandbox_op(&["/bin/sh", "-c", "true"], &digest, IMAGE);
+        let grant = grant_for(fx, &digest, IMAGE, &AuthorityAction::from(&operation));
+        before();
+        sea_forge_runtime::execute_openshell(
+            grant,
+            &request_for(operation),
+            RUN_ID,
+            &fx.workspace,
+            &fx.artifacts,
+            binding(fx, Some(IMAGE)),
+            &fx.result_dir,
+        )
+    };
+
+    let fx = fixture();
+    let policy = fx.root.join("policy.yaml");
+    let error = run(&fx, &|| fs::remove_file(&policy).unwrap()).expect_err("it does not begin");
+    assert!(error.to_string().contains("authority_withdrawn"), "{error}");
+    assert!(!calls(&fx)
+        .iter()
+        .any(|c| c.starts_with("openshell sandbox create")));
+
+    let fx = fixture();
+    let policy = fx.root.join("policy.yaml");
+    // The stub takes the policy away from under itself and goes on.
+    fs::write(
+        format!("{}.withdraw", fx.log.display()),
+        policy.display().to_string(),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = run(&fx, &|| {}).unwrap();
+    assert_eq!(result.status, ExecutionStatus::Withdrawn);
+    assert!(started.elapsed().as_secs() < 15);
+    assert!(calls(&fx)
+        .iter()
+        .any(|c| c.starts_with("openshell sandbox delete")));
 }
 
 #[test]

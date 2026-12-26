@@ -4,12 +4,8 @@ use crate::{AuthorityEvaluation, AuthorityPolicyBundle, OpaCandidate, PolicyAuth
 use sea_forge_core::{standing::Standing, types::*};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-/// How old an answer may be. A change of policy reaches a running job within
-/// this time and the time its executor takes to ask.
-const FRESH: Duration = Duration::from_millis(500);
+use std::sync::Arc;
+use std::time::Duration;
 
 /// The policy in the file now. One that cannot be read is looked at once more: an
 /// editor may be in the middle of saving it.
@@ -100,6 +96,9 @@ struct Terms {
     memory_scope: Option<String>,
     boundaries: BTreeMap<String, Vec<String>>,
     controls: Vec<String>,
+    /// The rule that asked for approval: who may approve, and what must come
+    /// first. An approval given under other conditions is not one under these.
+    approval: Option<serde_json::Value>,
 }
 
 impl Terms {
@@ -116,14 +115,21 @@ impl Terms {
             memory_scope: rule.and_then(|rule| rule.memory_scope.clone()),
             boundaries: decision.boundary_constraints.clone(),
             controls: decision.compensating_controls.clone(),
+            approval: (decision.verdict == Verdict::Escalate)
+                .then(|| serde_json::to_value((rule, &decision.required_next_steps)).ok())
+                .flatten(),
         }
     }
     /// The effect was started under `self`. It may go on when it would be
     /// started the same way today. Other terms are other authority, and the
     /// executor cannot change them for a job that runs.
     fn stand_under(&self, now: &Terms) -> bool {
-        (now.verdict == Verdict::Allow || now.verdict == self.verdict)
-            && now.verdict != Verdict::Deny
+        let granted = match now.verdict {
+            Verdict::Allow => true,
+            Verdict::Escalate => now.approval.is_some() && now.approval == self.approval,
+            Verdict::Deny => false,
+        };
+        granted
             && now.sandbox_class == self.sandbox_class
             && now.memory_scope == self.memory_scope
             && now.boundaries == self.boundaries
@@ -131,34 +137,10 @@ impl Terms {
     }
 }
 
-struct Seen {
-    at: Option<Instant>,
-    holds: bool,
-}
-
-/// Asks at most once per [`FRESH`]. Once the answer is no it stays no, whatever
-/// the file says later.
-fn asking(ask: impl Fn() -> bool + Send + Sync + 'static) -> Standing {
-    let seen = Mutex::new(Seen {
-        at: None,
-        holds: true,
-    });
-    Standing::while_true(move || {
-        let Ok(mut seen) = seen.lock() else {
-            return false;
-        };
-        if seen.holds && seen.at.is_none_or(|at| at.elapsed() >= FRESH) {
-            seen.holds = ask();
-            seen.at = Some(Instant::now());
-        }
-        seen.holds
-    })
-}
-
 /// For a decision whose question this engine never saw: it stands only under the
 /// very policy the engine was made from.
 pub(crate) fn unchanged(path: PathBuf, hash: String) -> Standing {
-    asking(move || {
+    Standing::while_true(move || {
         load(&path)
             .and_then(|bundle| PolicyAuthorityEngine::new(bundle).ok())
             .is_some_and(|engine| engine.bundle_hash == hash)
@@ -174,5 +156,5 @@ pub(crate) fn watch(
     decision: &AuthorityDecision,
 ) -> Standing {
     let was = Terms::of(bundle, decision);
-    asking(move || asked.again(&path).is_some_and(|now| was.stand_under(&now)))
+    Standing::while_true(move || asked.again(&path).is_some_and(|now| was.stand_under(&now)))
 }

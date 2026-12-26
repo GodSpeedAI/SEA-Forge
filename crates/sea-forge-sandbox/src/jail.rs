@@ -1576,11 +1576,12 @@ mod macos {
         let mut census_attempts = 0u32;
         let mut census_failures = 0u32;
         let mut ended = ExecutionStatus::TimedOut;
+        let watch = h.spec.standing.watch();
         let status = loop {
             let Some(slice) = deadline.checked_duration_since(Instant::now()) else {
                 break None;
             };
-            if !h.spec.standing.holds() {
+            if !watch.holds() {
                 ended = ExecutionStatus::Withdrawn;
                 break None;
             }

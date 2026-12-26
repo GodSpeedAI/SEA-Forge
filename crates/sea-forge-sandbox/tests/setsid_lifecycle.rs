@@ -144,7 +144,7 @@ fn spec(workspace: PathBuf, artifacts: PathBuf) -> SandboxSpec {
         workspace_root: workspace,
         artifacts_root: artifacts,
         network: NetworkPosture::default(),
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     }
 }
 

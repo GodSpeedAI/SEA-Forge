@@ -1,20 +1,21 @@
 # Current status
 
-**Status revision:** 619
+**Status revision:** 620
 
 **Stage:** Withdrawn authority ends what runs under it
 
-**Summary:** The authority engine asks the policy file again before every grant and while a command or a delegated agent runs. When the file no longer allows the action on the same terms, or cannot be read, no grant is issued and the running effect is ended and recorded as withdrawn. All four sandbox kinds share one wait. A digest pin limits authority and no longer preserves a withdrawn right. Stopping an agent no longer waits for its provider to answer. Runs that failed only because GitHub had no Mac free are started again.
+**Summary:** The authority engine asks the policy file again before every grant and while a command or a delegated agent runs. When the file no longer allows the action on the same terms, or cannot be read, no grant is issued and the running effect is ended and recorded as withdrawn. All four sandbox kinds share one wait. A digest pin limits authority and no longer preserves a withdrawn right. Stopping an agent no longer waits for its provider to answer. Runs that failed only because GitHub had no Mac free are started again. One watch, on a thread of its own, asks for whoever carries an effect out; a question without an answer for 30 seconds counts as a no and never delays a time limit. OpenShell commands, approvals and cancellations are asked for in the same way, and an approval holds only while the rule that asked for it is the same.
 
 **Verified:**
 
-- cargo test core, authority, sandbox, runtime, settlement, agent, server, case-runner, extension, thoth and cli: all pass but four tests that depend on this machine
-- The four: a 300 ms timing test under load, two that need a closed port to refuse (WSL drops the connection), one that compares a relative target path
+- cargo test core, authority, runtime, sandbox, agent, case-runner and the affected server suites: all pass; clippy clean for these, cli, extension and thoth
+- sandbox_command_routing: an OpenShell command does not begin once its authority is withdrawn, and one that runs is ended
+- sfwp_case_mutations: a right withdrawn after the policy was loaded approves, completes and adds nothing
+- CI on macOS and Windows for the previous commit: only two model tests failed, which expected the old behaviour, on every system
 - The retry decides correctly on nine past attempts of CI, without starting any
 
 **Limits:**
 
-- The new macOS and Windows paths are compiled and tested only by CI.
 - An OPA verdict given with the original request is not asked for again.
 
 **Next:** Merge this pull request, then let Horizon and Workbench call the retry workflow.

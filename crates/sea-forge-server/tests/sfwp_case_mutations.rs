@@ -1955,7 +1955,8 @@ fn expected(row: Row) -> Expected {
         Expected::Stale(changed)
     } else if row.suspended {
         Expected::Suspended
-    } else if row.rewrite == Rewrite::Granted {
+    } else if matches!(row.rewrite, Rewrite::Granted | Rewrite::Revoked) {
+        // What the loaded policy did not grant, or the file no longer does.
         Expected::Unauthorized
     } else if row.rewrite == Rewrite::Missing {
         Expected::Unloadable
@@ -2282,7 +2283,8 @@ fn expected_decision(row: DecideRow) -> Expected {
         changed.push("policy_bundle");
     }
     let allowed = match row.rewrite {
-        Rewrite::Revoked => !replaced,
+        // Also when it is withdrawn after the load: the grant asks the file again.
+        Rewrite::Revoked => false,
         Rewrite::Granted => replaced,
         _ => true,
     };

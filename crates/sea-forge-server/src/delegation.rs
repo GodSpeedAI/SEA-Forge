@@ -458,10 +458,21 @@ pub(crate) async fn execute_under(
     }
     // The agent works for as long as the policy lets it: a cancel by a person and
     // a withdrawal by policy end it the same way.
-    let standing = grant.standing();
+    // What came first is the reason on record.
+    let ended_by = Arc::new(std::sync::OnceLock::new());
     let cancel = {
-        let standing = standing.clone();
-        move || cancel() || !standing.holds()
+        let (ended_by, standing) = (Arc::clone(&ended_by), grant.standing().watch());
+        move || {
+            let why = if cancel() {
+                "cancelled"
+            } else if !standing.holds() {
+                "authority_withdrawn"
+            } else {
+                return false;
+            };
+            let _ = ended_by.set(why);
+            true
+        }
     };
     grant.authorize(&action, run, item, &config.root)?;
 
@@ -832,11 +843,7 @@ pub(crate) async fn execute_under(
                 }
             }
             DelegationTermination::Cancelled => {
-                let why = if standing.holds() {
-                    "cancelled"
-                } else {
-                    "authority_withdrawn"
-                };
+                let why = *ended_by.get().unwrap_or(&"cancelled");
                 (SettlementStatus::Rejected, vec![why.into()], None)
             }
             DelegationTermination::EndpointError => (

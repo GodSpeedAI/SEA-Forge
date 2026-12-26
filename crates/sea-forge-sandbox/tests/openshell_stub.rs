@@ -233,7 +233,7 @@ fn harness() -> Harness {
         workspace_root: workspace,
         artifacts_root: root.join("artifacts"),
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     Harness {
         _dir: dir,

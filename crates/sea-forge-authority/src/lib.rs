@@ -1676,7 +1676,7 @@ impl PolicyAuthorityEngine {
     /// digest limits what may be granted; it does not keep a withdrawn right.
     fn standing(&self, decision: &AuthorityDecision) -> Result<Standing, ForgeError> {
         let Some(path) = &self.bundle.loaded_from else {
-            return Ok(Standing::default());
+            return Ok(Standing::always());
         };
         let asked = self
             .issued_decisions
@@ -2167,7 +2167,7 @@ impl PolicyAuthorityEngine {
         validated: ValidatedGrant,
     ) -> ActionGrant {
         ActionGrant {
-            standing: Standing::default(),
+            standing: Standing::always(),
             action: action.clone(),
             committed_decision: committed.clone(),
             run_id: decision.run_id.clone(),

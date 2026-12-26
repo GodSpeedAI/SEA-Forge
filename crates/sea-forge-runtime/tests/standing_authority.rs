@@ -125,7 +125,12 @@ impl Cell {
         let beat = self.workspace.join("beat.txt");
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                let started = Instant::now();
                 while !beat.exists() {
+                    // The command never began: its own failure is the one to see.
+                    if started.elapsed() > Duration::from_secs(20) {
+                        return;
+                    }
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 change(&self.policy);

@@ -37,11 +37,13 @@ jobs:
           unassigned=0
           while IFS=$'\t' read -r id conclusion name; do
             [ -n "$id" ] || continue
-            if gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message' \
-              | grep -q 'was not acquired by Runner'; then
+            said="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message')"
+            if grep -q 'was not acquired by Runner' <<<"$said"; then
               echo "no machine: $name"
               unassigned=$((unassigned + 1))
-            elif [ "$name" = gate ]; then
+            # `gate` ran and judged the others. One that got no further than its setup, or ran out of time, says
+            # something else, and counts as a failure of its own.
+            elif [ "$name" = gate ] && [ "$conclusion" = failure ] && [ "$said" = "Process completed with exit code 1." ]; then
               echo "follows from the others: $name"
             else
               echo "ended on its own ($conclusion): $name. Nothing is started again."

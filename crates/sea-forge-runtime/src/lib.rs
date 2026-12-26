@@ -4,6 +4,21 @@ use sea_forge_sandbox::ExecutionSandbox;
 use sea_forge_sandbox::{select_sandbox, NetworkPosture, SandboxClass, SandboxSpec};
 use std::path::Path;
 
+/// Asked right before the start: a grant can be held for a while before it is
+/// used, and what was withdrawn by then does not begin.
+fn still_standing(
+    grant: &sea_forge_authority::ActionGrant,
+) -> Result<sea_forge_core::standing::Standing, ForgeError> {
+    let standing = grant.standing();
+    if standing.holds() {
+        Ok(standing)
+    } else {
+        Err(ForgeError::Input(
+            "authority_withdrawn: the policy no longer grants this action".into(),
+        ))
+    }
+}
+
 pub fn execute(
     grant: sea_forge_authority::ActionGrant,
     request: &ExecutionRequest,
@@ -41,7 +56,7 @@ pub fn execute(
     // boundary) before the grant is consumed by `authorize_execution`. Never
     // from child-controlled request input.
     let network = NetworkPosture::from_granted_ports(grant.network_tcp_ports());
-    let standing = grant.standing();
+    let standing = still_standing(&grant)?;
 
     // F-25.h: capture the decision-time executable identity, then re-resolve
     // argv[0] immediately before the spawn. A binary swapped in between the
@@ -142,7 +157,7 @@ fn execute_authorized(
         workspace_root: workspace.to_path_buf(),
         artifacts_root: artifacts.to_path_buf(),
         network: NetworkPosture::default(),
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let handle = sandbox.prepare(&spec)?;
     let result = sandbox.execute(&handle, request)?;
@@ -238,6 +253,7 @@ pub fn execute_openshell(
         return Err(mismatch("sandbox_image"));
     }
 
+    let standing = still_standing(&grant)?;
     grant.authorize_execution(
         &sea_forge_core::types::AuthorityAction::from(&request.operation),
         sea_forge_authority::ExecutionGrantContext {
@@ -264,7 +280,7 @@ pub fn execute_openshell(
         workspace_root: workspace.to_path_buf(),
         artifacts_root: artifacts.to_path_buf(),
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing,
     };
     let handle = sandbox
         .prepare(&spec)

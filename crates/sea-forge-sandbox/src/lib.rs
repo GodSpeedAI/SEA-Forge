@@ -217,16 +217,17 @@ pub(crate) fn wait_while_standing(
 ) -> std::io::Result<Waited> {
     use wait_timeout::ChildExt;
     let started = std::time::Instant::now();
+    let watch = standing.watch();
     loop {
         let left = limit.saturating_sub(started.elapsed());
         if let Some(status) = child.wait_timeout(left.min(STANDING_INTERVAL))? {
             return Ok(Waited::Exited(status));
         }
-        if !standing.holds() {
-            return Ok(Waited::Ended(ExecutionStatus::Withdrawn));
-        }
         if started.elapsed() >= limit {
             return Ok(Waited::Ended(ExecutionStatus::TimedOut));
+        }
+        if !watch.holds() {
+            return Ok(Waited::Ended(ExecutionStatus::Withdrawn));
         }
     }
 }

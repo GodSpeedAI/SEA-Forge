@@ -544,7 +544,7 @@ fn live_timeout_cancels_the_command() {
         workspace_root: workspace,
         artifacts_root: artifacts,
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let handle = sandbox.prepare(&spec).expect("sandbox prepared");
     assert!(live.sandbox_exists(&name), "sandbox {name} is listed");

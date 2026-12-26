@@ -525,7 +525,7 @@ fn setsid_descendant_survives_the_sweep_but_stays_sandbox_caged() {
         workspace_root: fx.workspace.clone(),
         artifacts_root: fx.artifacts.clone(),
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let handle = jail.prepare(&spec).expect("prepare");
     let result = jail.execute(&handle, &request).expect("execute");

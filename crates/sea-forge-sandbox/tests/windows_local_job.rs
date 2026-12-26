@@ -260,7 +260,7 @@ fn run_with_env(
         workspace_root: dirs.workspace.clone(),
         artifacts_root: dirs.artifacts.clone(),
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let sandbox = LocalSandbox;
     let handle = sandbox.prepare(&spec).expect("prepare");
@@ -282,7 +282,7 @@ fn run(dirs: &Dirs, argv: Vec<String>, timeout_secs: u64) -> ExecutionResult {
         workspace_root: dirs.workspace.clone(),
         artifacts_root: dirs.artifacts.clone(),
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let sandbox = LocalSandbox;
     let handle = sandbox.prepare(&spec).expect("prepare");
@@ -490,7 +490,7 @@ fn child_sees_only_req_env() {
         workspace_root: dirs.workspace.clone(),
         artifacts_root: dirs.artifacts.clone(),
         network: NetworkPosture::Denied,
-        standing: Default::default(),
+        standing: sea_forge_core::standing::Standing::always(),
     };
     let sandbox = LocalSandbox;
     let handle = sandbox.prepare(&spec).expect("prepare");
