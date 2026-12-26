@@ -1,29 +1,31 @@
 # Current status
 
-**Status revision:** 625
+**Status revision:** 626
 
-**Stage:** Withdrawn authority ends what runs under it
+**Stage:** Interaction events for any operator-mapped world
 
-**Summary:** The authority engine asks the policy file again before every grant and while a command or a delegated agent runs. When the file no longer allows the action on the same terms, or cannot be read, no grant is issued and the running effect is ended and recorded as withdrawn. All four sandbox kinds share one wait. A digest pin limits authority and no longer preserves a withdrawn right. Stopping an agent no longer waits for its provider to answer. Runs that failed only because GitHub had no Mac free are started again. One watch, on a thread of its own, asks for whoever carries an effect out; a question without an answer for 30 seconds counts as a no and never delays a time limit. OpenShell commands, approvals and cancellations are asked for in the same way, and an approval holds only while the rule that asked for it is the same. Ending an effect and preventing one are now told apart: a watched effect goes on for an interval after the withdrawal, while a final step asks and acts under the lock that a withdrawal takes. Promotion is such a step, and its record names the guard.
+**Summary:** The interaction emitter is no longer limited to the godspeed-fde-sop world. An operator installs a DomainForge event map and an approved binding under <cell root>/world-event-maps/<world digest>/. The built-in FDE rows go through the same lookup and cannot be overridden. Every refusal is recorded on the unmapped gap row, and a map installed later yields one event per record on the case's next delivery or recovery pass.
 
 **Verified:**
 
-- the retry for jobs without a machine refuses a run that would wait for its own end
-- the retry for jobs without a machine also takes a run that asks for itself; tried without starting anything on five real states of runs
-- tests for withdrawal while an approval is awaited, for approvals and cancellations under required assurance, and for a branch checked out before the last step pass on this computer
-- the sandbox tests type-check for macOS and Windows on this computer; they run in CI
-- cell_episode: 26 passed; a promotion under way does not move the branch once its policy is replaced, and is recorded as atomic when it is not
-- standing: 40 races between withdrawals and final steps, none done late
-- cargo test core, authority, runtime, sandbox, agent, case-runner and the affected server suites: all pass; clippy clean for these, cli, extension and thoth
-- sandbox_command_routing: an OpenShell command does not begin once its authority is withdrawn, and one that runs is ended
-- sfwp_case_mutations: a right withdrawn after the policy was loaded approves, completes and adds nothing
-- CI on macOS and Windows for the previous commit: only two model tests failed, which expected the old behaviour, on every system
-- The retry decides correctly on nine past attempts of CI, without starting any
+- conformance_interaction_events: 18 passed
+- conformance_fde_scenarios: 57 passed, 1 ignored
+- interaction_events unit tests: 2 passed; clippy -p sea-forge-server --all-targets -D warnings and cargo fmt --check clean
 
 **Limits:**
 
-- An OPA verdict given with the original request is not asked for again.
-- A running effect goes on for up to half a second and the time to stop it after a withdrawal. What it does then has happened.
-- A policy file other than the active one, and an active one edited by hand, take no lock: a final step under them is asked for right before, not atomic.
+- The full sea-forge-server suite was not run locally; it runs in CI.
+- Nothing was run against a real DomainForge projection; the file shapes follow the written contract.
+- approved_by is recorded, not authenticated: the files are trusted as far as write access to the cell root is.
+- A late map resolves a case's gaps only when that case is next delivered or recovered.
 
-**Next:** Merge this pull request, then let Horizon and Workbench call the retry workflow.
+**Next:** Open the pull request and let CI run the full suite, then try a map projected by DomainForge.
+
+**Evidence:**
+
+- crates/sea-forge-server/src/sfwp/world_event_map.rs
+- crates/sea-forge-server/tests/conformance_interaction_events.rs
+
+**Spec:** crates/sea-forge-server/src/sfwp/world_event_map.rs
+
+**Ledger:** .agents/OBSERVED_DEBT.md

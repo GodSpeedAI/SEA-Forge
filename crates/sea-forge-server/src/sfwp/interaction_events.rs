@@ -19,16 +19,19 @@
 //! - The default sink ([`SpoolSink`]) appends envelopes to
 //!   `<root>/interaction-events/<case_id>.jsonl` for RealityTrace ingest
 //!   (WP-16). No network transport exists in this crate.
-//! - `semantic_ref` comes from the WP-13 translation map
-//!   (`.sea/interaction/fde-sop/source-translation-map.md`) and only for the
-//!   `godspeed-fde-sop` world. When the frozen episode pins another world, or
-//!   no row maps, nothing is invented: the outbox records an `unmapped` gap
-//!   row and no event is emitted (the schema has no unknown form for
-//!   `semantic_ref`).
+//! - `semantic_ref` comes from [`super::world_event_map`]: the built-in map of
+//!   the `godspeed-fde-sop` world, or an operator-installed map of the exact
+//!   `world_ref` the frozen episode pins. When neither answers, nothing is
+//!   invented: the outbox records an `unmapped` gap row with the reason and no
+//!   event is emitted (the schema has no unknown form for `semantic_ref`).
+//!   Each later reconciliation retries the gap, so a map installed afterwards
+//!   yields the event once, on the case's next delivery or recovery pass; a
+//!   map that is refused appends the new reason.
 
 use super::case_records::{
-    append_line, case_dir, decisions, now_rfc3339, read_lines, records, AppendContext,
+    append_line, case_dir, decisions, now_rfc3339, read_lines, records, AppendContext, RUNS,
 };
+use super::world_event_map;
 use sea_forge_case_runner::case_ops::case_guard::{self, Batch, CommitError, Op};
 use sea_forge_case_runner::case_ops::field_guard::Refusal;
 use serde_json::{json, Value};
@@ -41,54 +44,8 @@ pub const EXTENSION_SCHEMA: &str =
     include_str!("../../contracts/cep/godspeed.interaction_event.v1.json");
 
 const OUTBOX: &str = "field-interaction-outbox.jsonl";
-const SOP_WORLD: &str = "godspeed-fde-sop";
 const SOURCE_LEDGER: &str = "sea-forge.case-ledger";
 const SOURCE_AUTHORITY: &str = "sea-forge.authority";
-
-// ---------------------------------------------------------------------------
-// Translation map rows used by this path (WP-13 `source-translation-map.md`)
-// ---------------------------------------------------------------------------
-
-/// One map row: the SOP clause, the declared concept it resolves to, and the
-/// operation name the event reports.
-struct MapRow {
-    clause: &'static str,
-    semantic_ref: &'static str,
-    operation: &'static str,
-}
-
-/// Only concepts declared in the world are addressable: `Episode` (rows 2.1b,
-/// 7.2d), `evidence::Settlement` (row 7.5a), policy `no_self_settlement` (row
-/// 3.2b). The operations `nav_aim` and `nav_claim` are application-contract
-/// elements, not concepts, so they are reported in `operation`, not in
-/// `semantic_ref`.
-fn map_row(what: &str) -> Option<MapRow> {
-    match what {
-        "episode.frozen" => Some(MapRow {
-            clause: "7.2d",
-            semantic_ref: "godspeed-fde-sop::Episode",
-            operation: "nav_aim",
-        }),
-        "episode.settled" => Some(MapRow {
-            clause: "7.5a",
-            semantic_ref: "godspeed-fde-sop.evidence::Settlement",
-            operation: "nav_claim",
-        }),
-        // An execution of the episode (WP-21a): reported against the Episode like its freeze;
-        // the decision that authorized it travels as `authority.decision_id`.
-        "run.started" => Some(MapRow {
-            clause: "7.2d",
-            semantic_ref: "godspeed-fde-sop::Episode",
-            operation: "nav_aim",
-        }),
-        "decision.no_self_settlement" => Some(MapRow {
-            clause: "3.2b",
-            semantic_ref: "godspeed-fde-sop::no_self_settlement",
-            operation: "nav_claim",
-        }),
-        _ => None,
-    }
-}
 
 // ---------------------------------------------------------------------------
 // declaration_key = concept:<uuidv5(DNS namespace, "namespace::name")>
@@ -181,13 +138,6 @@ pub fn declaration_key(semantic_ref: &str) -> String {
 // Event construction
 // ---------------------------------------------------------------------------
 
-fn world_name(world_ref: &str) -> Option<&str> {
-    world_ref
-        .strip_prefix("world:")?
-        .split_once('@')
-        .map(|(n, _)| n)
-}
-
 /// The facts of an episode that every event about it repeats, read from its
 /// freeze record (the owner's untouched copy of the frozen reference).
 struct Episode {
@@ -243,16 +193,7 @@ struct Source<'a> {
 
 /// Build the envelope, or the reason no schema-valid event can be built.
 fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, String> {
-    let Some(row) = map_row(src.what) else {
-        return Err(format!("no translation-map row for {}", src.what));
-    };
-    if world_name(&ep.world_ref) != Some(SOP_WORLD) {
-        return Err(format!(
-            "episode pins {}, not the {SOP_WORLD} world the translation map covers; \
-             no semantic_ref is invented",
-            ep.world_ref
-        ));
-    }
+    let row = world_event_map::lookup(ctx.root, &ep.world_ref, src.what)?;
     let event_id = event_id(ctx.case_id, src.record_id);
     let context = json!({"case_id": ep.case_id, "plan_item_id": ep.plan_item_id,
                              "episode_ref": ep.episode_ref});
@@ -262,7 +203,7 @@ fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, Strin
     let mut ext = json!({
         "world_ref": ep.world_ref,
         "semantic_ref": row.semantic_ref,
-        "declaration_key": declaration_key(row.semantic_ref),
+        "declaration_key": declaration_key(&row.semantic_ref),
         "actor": {"principal": ctx.principal, "role": ctx.role},
         "operation": row.operation,
         "resource": format!("cases/{}/episodes/{}", ep.case_id, ep.plan_item_id),
@@ -283,6 +224,9 @@ fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, Strin
     }
     if ep.kind == "evaluated" {
         ext["expectation_refs"] = json!(ep.expectation_refs);
+    }
+    if row.from_file {
+        conforms(&ext)?;
     }
     let lineage = if src.decision_id == "not_required" {
         format!("{}:{}/{}", src.system, ctx.case_id, src.record_id)
@@ -307,7 +251,7 @@ fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, Strin
             "compression_notes": [],
             "out_of_scope_entities": [],
             "classification": "internal",
-            "limitations": [format!("semantic_ref from translation-map row {}", row.clause)]
+            "limitations": [row.limitation]
         },
         "completeness_status": "partial",
         "omission_status": "marked",
@@ -339,6 +283,16 @@ fn build(ctx: &AppendContext, ep: &Episode, src: &Source) -> Result<Value, Strin
     }))
 }
 
+/// An operator-supplied name can make an event the schema rejects; such an
+/// event is a gap, not an emission.
+fn conforms(ext: &Value) -> Result<(), String> {
+    let schema: Value = serde_json::from_str(EXTENSION_SCHEMA).map_err(|e| e.to_string())?;
+    let validator = jsonschema::validator_for(&schema).map_err(|e| e.to_string())?;
+    validator.validate(ext).map_err(|e| {
+        format!("the event map yields an event the schema rejects: {e}; nothing is emitted")
+    })
+}
+
 fn event_id(case_id: &str, record_id: &str) -> String {
     format!("ie:{case_id}:{record_id}")
 }
@@ -351,10 +305,17 @@ fn outbox_path(ctx: &AppendContext) -> PathBuf {
     case_dir(ctx.root, ctx.case_id).join(OUTBOX)
 }
 
-fn known(ctx: &AppendContext, id: &str) -> bool {
+/// The latest `(state, reason)` of every event the outbox knows.
+fn states(ctx: &AppendContext) -> BTreeMap<String, (String, Value)> {
     read_lines(&outbox_path(ctx))
         .iter()
-        .any(|l| l["event_id"] == id)
+        .filter_map(|l| {
+            Some((
+                l["event_id"].as_str()?.to_string(),
+                (l["state"].as_str()?.to_string(), l["reason"].clone()),
+            ))
+        })
+        .collect()
 }
 
 fn write_outbox_row(ctx: &AppendContext, row: Value) -> Result<(), CommitError> {
@@ -409,15 +370,27 @@ fn write_owed_row(ctx: &AppendContext, row: Option<Value>) -> Result<bool, Commi
     Ok(true)
 }
 
-/// The outbox row owed for `id`, or `None` when it already exists.
+/// The outbox row owed for `id`, or `None` when it already exists. A gap row
+/// is owed again as the event it could not be before, or when why it cannot be
+/// built has changed (a map was installed and is refused).
 fn outbox_row(
     ctx: &AppendContext,
     id: String,
     source: Value,
     built: Result<Value, String>,
 ) -> Option<Value> {
-    if known(ctx, &id) {
-        return None;
+    match states(ctx).get(&id) {
+        None => {}
+        Some((state, reason)) if state == "unmapped" => {
+            if built
+                .as_ref()
+                .err()
+                .is_some_and(|why| *reason == json!(why))
+            {
+                return None;
+            }
+        }
+        Some(_) => return None,
     }
     Some(match built {
         Ok(envelope) => json!({"event_id": id, "state": "pending", "source": source,
@@ -509,18 +482,34 @@ pub(super) fn decision_row(ctx: &AppendContext, decision: &Value) -> Result<Opti
 pub(super) const OUTBOX_FILE: &str = OUTBOX;
 
 /// Add the outbox row of every ledger record and decision that lacks one (a
-/// crash between the ledger write and the enqueue). Idempotent.
+/// crash between the ledger write and the enqueue), and turn each gap row into
+/// its event when the world now has a map. Idempotent.
 pub fn reconcile_events(ctx: &AppendContext) -> Result<usize, CommitError> {
     let mut added = 0;
+    let states = states(ctx);
+    let state = |source_id: &Value| {
+        let id = event_id(ctx.case_id, source_id.as_str().unwrap_or(""));
+        states.get(&id).map(|(state, _)| state.as_str())
+    };
+    let owed = |source_id: &Value| matches!(state(source_id), None | Some("unmapped"));
     for record in records(ctx) {
-        let id = event_id(ctx.case_id, record["record_id"].as_str().unwrap_or(""));
-        if !known(ctx, &id) && keep_uncertainty(enqueue_record(ctx, &record))? == Some(true) {
+        if owed(&record["record_id"])
+            && keep_uncertainty(enqueue_record(ctx, &record))? == Some(true)
+        {
             added += 1;
         }
     }
     for decision in decisions(ctx) {
-        let id = event_id(ctx.case_id, decision["decision_id"].as_str().unwrap_or(""));
-        if !known(ctx, &id) && keep_uncertainty(enqueue_decision(ctx, &decision))? == Some(true) {
+        if owed(&decision["decision_id"])
+            && keep_uncertainty(enqueue_decision(ctx, &decision))? == Some(true)
+        {
+            added += 1;
+        }
+    }
+    for run in read_lines(&case_dir(ctx.root, ctx.case_id).join(RUNS)) {
+        if state(&run["run_id"]) == Some("unmapped")
+            && keep_uncertainty(enqueue_run(ctx, &run))? == Some(true)
+        {
             added += 1;
         }
     }

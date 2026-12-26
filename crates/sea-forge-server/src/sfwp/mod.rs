@@ -34,6 +34,7 @@ pub mod readiness;
 pub mod run_records;
 pub mod run_views;
 pub mod thoth;
+pub mod world_event_map;
 
 use std::path::Path;
 
