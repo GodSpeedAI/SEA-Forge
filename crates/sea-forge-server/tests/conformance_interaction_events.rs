@@ -775,7 +775,7 @@ fn propose(root: &Path, actor: &ResolvedActor, map: &Value, bound: &Value) -> Va
 
 fn decide_request(digest: &str, decision: &str, expected: Option<&str>) -> Value {
     json!({"verb": "event_binding_decide", "proposal_digest": digest, "decision": decision,
-           "expected_in_force": expected, "reason": "reviewed against the SOP"})
+           "expected_decision": expected, "reason": "reviewed against the SOP"})
 }
 
 fn decide(
@@ -785,11 +785,28 @@ fn decide(
     decision: &str,
     expected: Option<&str>,
 ) -> Value {
+    let seen = last_seen(root, digest, expected);
     call(
         root,
         Some(actor),
-        decide_request(digest, decision, expected),
+        decide_request(digest, decision, seen.as_deref()),
     )
+}
+
+/// The decision a person saw who saw `in_force` in force for the world of the
+/// proposal `digest`. When something else is in force, one that never was.
+fn last_seen(root: &Path, digest: &str, in_force: Option<&str>) -> Option<String> {
+    let out = call(root, None, json!({"verb": "event_binding_list"}));
+    let worlds = out["worlds"].as_array().cloned().unwrap_or_default();
+    let world = worlds.iter().find(|w| {
+        w["proposals"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|p| p["proposal_digest"] == digest))
+    })?;
+    if world["in_force"].as_str() == in_force {
+        return world["last_decision"].as_str().map(String::from);
+    }
+    Some("seen-something-else".into())
 }
 
 fn listed(root: &Path, world_ref: &str) -> Value {
@@ -1401,6 +1418,84 @@ fn a_later_approval_replaces_the_earlier_one_for_later_events_only() {
     // the replaced binding is no longer the one to withdraw
     let out = decide(root.path(), &steward(), &first, "withdraw", Some(&second));
     assert_eq!(out["error_class"], "event_binding_conflict", "{out}");
+}
+
+#[test]
+fn a_decision_answers_the_last_one_the_person_saw_not_equal_content() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let digest = install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    let first = listed(root.path(), &plant)["last_decision"].clone();
+    let out = decide(root.path(), &steward(), &digest, "withdraw", Some(&digest));
+    assert_ne!(out["last_decision"], first, "{out}");
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+    assert_eq!(
+        listed(root.path(), &plant)["last_decision"],
+        out["last_decision"]
+    );
+    // someone who still looks at the first approval of the same content
+    let late = decide_request(&digest, "withdraw", first.as_str());
+    let out = call(root.path(), Some(&steward()), late);
+    assert_eq!(out["error_class"], "event_binding_conflict", "{out}");
+    assert_eq!(listed(root.path(), &plant)["in_force"], json!(digest));
+}
+
+/// Every file of the cell, with its size.
+fn files_of(root: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            }
+            found.push((entry.path(), entry.metadata().unwrap().len()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_request_without_a_grant_writes_nothing() {
+    let plant = world("plant-quality", "ab");
+    let (map, bound) = (
+        event_map("plant-quality", &plant),
+        binding("plant-quality", &plant),
+    );
+    let stranger = person(4001, "human:stranger", ActorRole::RiskManager);
+    let bare = tempfile::tempdir().unwrap();
+    // the first call sets up what every server start does
+    listed_nothing(bare.path());
+    let before = files_of(bare.path());
+    let out = propose(bare.path(), &stranger, &map, &bound);
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    let unknown = decide_request("sha256:00", "approve", None);
+    let out = call(bare.path(), Some(&stranger), unknown);
+    assert_eq!(
+        out["error_class"], "event_binding_unknown_proposal",
+        "{out}"
+    );
+    assert_eq!(files_of(bare.path()), before);
+
+    let root = governed_cell();
+    let out = propose(root.path(), &author(), &map, &bound);
+    let digest = out["proposal_digest"].as_str().unwrap().to_string();
+    let before = files_of(root.path());
+    let out = decide(root.path(), &stranger, &digest, "approve", None);
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    assert_eq!(files_of(root.path()), before);
+}
+
+fn listed_nothing(root: &Path) {
+    let out = call(root, None, json!({"verb": "event_binding_list"}));
+    assert_eq!(out["worlds"], json!([]), "{out}");
 }
 
 #[test]

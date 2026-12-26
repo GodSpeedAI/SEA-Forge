@@ -95,7 +95,7 @@ struct DecisionRecord {
     proposal_digest: String,
     world_ref: String,
     decision: Decision,
-    expected_in_force: Option<String>,
+    expected_decision: Option<String>,
     reason: String,
     decider: Person,
     sole_operator: bool,
@@ -136,6 +136,9 @@ struct Proposal {
 #[derive(Default, Serialize)]
 struct World {
     in_force: Option<String>,
+    /// The entry that last changed what is in force. The same content approved
+    /// again is another decision.
+    last_decision: Option<String>,
     proposals: Vec<Proposal>,
 }
 
@@ -213,6 +216,9 @@ fn replay(entries: &sea_forge_ledger::Entries) -> Result<Book, ForgeError> {
                     }
                 } else if record.decision == Decision::Withdraw {
                     world.in_force = None;
+                }
+                if record.decision != Decision::Refuse {
+                    world.last_decision = Some(entry.entry_ulid.clone());
                 }
                 let proposal = world.proposal(&digest).ok_or_else(|| {
                     ForgeError::Internal(
@@ -307,15 +313,45 @@ fn authorize(
     name: &str,
     act: &str,
 ) -> Result<EventBindingsSurface, ForgeError> {
-    crate::active_policy::publish_if_missing(config, root)?;
-    surface(root)
-        .map_err(|error| denied(format!("the active policy cannot be read: {error}")))?
-        .filter(|s| s.permits(&person.role, name, act))
+    let granted = |surface: Result<Option<EventBindingsSurface>, ForgeError>| {
+        surface
+            .map_err(|error| denied(format!("the active policy cannot be read: {error}")))?
+            .filter(|s| s.permits(&person.role, name, act))
+            .ok_or_else(|| {
+                denied(format!(
+                    "the active policy grants role {} no `{act}` for world {name}",
+                    json!(person.role).as_str().unwrap_or("?")
+                ))
+            })
+    };
+    if !root.join(ACTIVE_POLICY).exists() {
+        // A request that is refused leaves nothing behind, so the policy the
+        // cell would get is asked before it is published.
+        granted(
+            crate::active_policy::configured(config, root)
+                .map(|p| p.policy_surfaces.event_bindings),
+        )?;
+        crate::active_policy::publish_if_missing(config, root)?;
+    }
+    granted(surface(root))
+}
+
+/// The world that holds the proposal, and what the decision asks a grant for.
+fn addressed<'a>(
+    book: &'a mut Book,
+    proposal_digest: &str,
+) -> Result<(&'a String, &'a mut World), ForgeError> {
+    book.iter_mut()
+        .find(|(_, w)| {
+            w.proposals
+                .iter()
+                .any(|p| p.proposal_digest == proposal_digest)
+        })
         .ok_or_else(|| {
-            denied(format!(
-                "the active policy grants role {} no `{act}` for world {name}",
-                json!(person.role).as_str().unwrap_or("?")
-            ))
+            refusal(
+                "event_binding_unknown_proposal",
+                format!("no proposal {proposal_digest}"),
+            )
         })
 }
 
@@ -483,38 +519,33 @@ pub(crate) fn decide(
     actor: &ResolvedActor,
     proposal_digest: &str,
     decision: Decision,
-    expected_in_force: Option<String>,
+    expected_decision: Option<String>,
     reason: &str,
 ) -> Result<Value, ForgeError> {
     if reason.trim().is_empty() {
         return Err(invalid("a decision needs a reason"));
     }
     let person = Person::of(actor);
-    let stream = LedgerStream::open(root, LEDGER, actor.actor_id())?;
-    let _hold = stream.hold()?;
-    stream.verify()?;
-    let entries = stream.read_entries()?;
-    let mut book = replay(&entries)?;
-    let (world_ref, world) = book
-        .iter_mut()
-        .find(|(_, w)| {
-            w.proposals
-                .iter()
-                .any(|p| p.proposal_digest == proposal_digest)
-        })
-        .ok_or_else(|| {
-            refusal(
-                "event_binding_unknown_proposal",
-                format!("no proposal {proposal_digest}"),
-            )
-        })?;
-    let (name, _) = parts(world_ref).ok_or_else(|| invalid("the world_ref is malformed"))?;
     // Refusing takes the same grant as approving.
     let act = match decision {
         Decision::Approve | Decision::Refuse => "approve",
         Decision::Withdraw => "withdraw",
     };
-    let surface = authorize(config, root, &person, name, act)?;
+    let may = |world_ref: &str| {
+        let (name, _) = parts(world_ref).ok_or_else(|| invalid("the world_ref is malformed"))?;
+        authorize(config, root, &person, name, act)
+    };
+    // Asked first of what is there, so a request without a grant writes nothing.
+    may(addressed(&mut read(root)?, proposal_digest)?.0)?;
+    let stream = LedgerStream::open(root, LEDGER, actor.actor_id())?;
+    let _hold = stream.hold()?;
+    stream.verify()?;
+    let entries = stream.read_entries()?;
+    let mut book = replay(&entries)?;
+    let (world_ref, world) = addressed(&mut book, proposal_digest)?;
+    let (name, _) = parts(world_ref).ok_or_else(|| invalid("the world_ref is malformed"))?;
+    let surface = may(world_ref)?;
+    let last_decision = world.last_decision.clone();
     let in_force = world.in_force.clone();
     let proposal = world
         .proposal(proposal_digest)
@@ -525,11 +556,11 @@ pub(crate) fn decide(
         }
         stored(root, world_ref, proposal_digest).map_err(invalid)?;
     }
-    if expected_in_force != in_force {
+    if expected_decision != last_decision {
         return Err(conflict(format!(
-            "expected {} in force, but {} stands",
-            expected_in_force.as_deref().unwrap_or("nothing"),
-            in_force.as_deref().unwrap_or("nothing"),
+            "you saw {} as the last decision for this world, but it is {}",
+            expected_decision.as_deref().unwrap_or("none"),
+            last_decision.as_deref().unwrap_or("none"),
         )));
     }
     match (decision, proposal.state) {
@@ -548,28 +579,29 @@ pub(crate) fn decide(
         }
         _ => {}
     }
-    stream.commit_typed(
+    let committed = stream.commit_typed(
         DECISION,
         vec![proposal_digest.into()],
         &DecisionRecord {
             proposal_digest: proposal_digest.into(),
             world_ref: world_ref.clone(),
             decision,
-            expected_in_force,
+            expected_decision,
             reason: reason.into(),
             decider: person,
             sole_operator: surface.sole_operator,
         },
         vec![],
     )?;
-    let (state, now) = match decision {
-        Decision::Approve => (State::InForce, Some(proposal_digest.to_string())),
-        Decision::Refuse => (State::Refused, in_force),
-        Decision::Withdraw => (State::Withdrawn, None),
+    let made = Some(committed.entry_ulid().to_string());
+    let (state, now, last) = match decision {
+        Decision::Approve => (State::InForce, Some(proposal_digest.to_string()), made),
+        Decision::Refuse => (State::Refused, in_force, last_decision),
+        Decision::Withdraw => (State::Withdrawn, None, made),
     };
     Ok(
         json!({"ok": true, "proposal_digest": proposal_digest, "world_ref": world_ref,
-              "decision": decision, "state": state, "in_force": now,
+              "decision": decision, "state": state, "in_force": now, "last_decision": last,
               "sole_operator": surface.sole_operator}),
     )
 }
@@ -586,6 +618,7 @@ pub(crate) fn list(root: &Path) -> Result<Value, ForgeError> {
                 .find(|p| Some(&p.proposal_digest) == world.in_force.as_ref())
                 .map(|proposal| standing(root, &world_ref, proposal).err());
             json!({"world_ref": world_ref, "in_force": world.in_force,
+                   "last_decision": world.last_decision,
                    "stands": matches!(why, Some(None)), "reason": why.flatten(),
                    "proposals": world.proposals})
         })

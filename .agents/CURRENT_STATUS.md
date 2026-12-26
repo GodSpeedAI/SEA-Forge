@@ -1,15 +1,15 @@
 # Current status
 
-**Status revision:** 630
+**Status revision:** 631
 
-**Stage:** Reference organization
+**Stage:** Decisions name the decision seen
 
-**Summary:** Horizon's lifecycle run takes the Millbrook plant from its procedures to the analysis of what was done; an ignored test here, given that approved organization, shows SEA-Forge reports each of its steps in its own terms and refuses the proposer as approver. The identity tests name accounts the way each platform does, so they compile on Windows.
+**Summary:** A decision on an event binding names the last approval or withdrawal the person saw (expected_decision), not the content in force, so an approval given again cannot be withdrawn unseen. A request without a grant is refused before anything is written, and the policy is not published for it.
 
 **Verified:**
 
-- institution_conformance with the plant: 4 passed; conformance_interaction_events: 40 passed
-- clippy -p sea-forge-server --tests -D warnings and cargo fmt --check clean
+- conformance_interaction_events: 42 passed; institution_conformance: 3 passed, and 1 more with the plant; conformance_sfwp: 30 passed
+- clippy -p sea-forge-server --all-targets -D warnings and cargo fmt --check clean
 
 **Limits:**
 

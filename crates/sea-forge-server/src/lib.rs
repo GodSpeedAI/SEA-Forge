@@ -1552,9 +1552,9 @@ pub enum Request {
     EventBindingDecide {
         proposal_digest: String,
         decision: sfwp::event_bindings::Decision,
-        /// The approval the decider saw in force for this world, if any.
+        /// The world's `last_decision` as the decider saw it, if any.
         #[serde(default)]
-        expected_in_force: Option<String>,
+        expected_decision: Option<String>,
         reason: String,
         #[serde(default)]
         request_id: Option<String>,
@@ -5456,7 +5456,7 @@ pub async fn handle_request_as(
         Request::EventBindingDecide {
             proposal_digest,
             decision,
-            expected_in_force,
+            expected_decision,
             reason,
             request_id,
         } => {
@@ -5471,7 +5471,7 @@ pub async fn handle_request_as(
                             &actor,
                             &proposal_digest,
                             decision,
-                            expected_in_force,
+                            expected_decision,
                             &reason,
                         )
                     })

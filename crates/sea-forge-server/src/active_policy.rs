@@ -16,8 +16,7 @@ pub(crate) use active_policy::ACTIVE_POLICY;
 /// an approval fails closed until the operator installs one.
 pub(crate) fn publish_if_missing(config: &ServerConfig, root: &Path) -> Result<(), ForgeError> {
     active_policy::publish_if_missing(root, || {
-        resolve_policy_path(root, &config.cep_authority.policy)
-            .and_then(|source| AuthorityPolicyBundle::load(&source))
+        configured(config, root)
             .inspect_err(|error| {
                 tracing::warn!(
                     policy = %config.cep_authority.policy,
@@ -26,4 +25,13 @@ pub(crate) fn publish_if_missing(config: &ServerConfig, root: &Path) -> Result<(
             })
             .ok()
     })
+}
+
+/// The configured policy itself. Reads only.
+pub(crate) fn configured(
+    config: &ServerConfig,
+    root: &Path,
+) -> Result<AuthorityPolicyBundle, ForgeError> {
+    resolve_policy_path(root, &config.cep_authority.policy)
+        .and_then(|source| AuthorityPolicyBundle::load(&source))
 }

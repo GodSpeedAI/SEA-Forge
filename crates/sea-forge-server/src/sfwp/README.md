@@ -62,8 +62,9 @@ approvals, delegations, event streaming, readiness, and precondition guards.
   means which declared step of an organization's world.
   - `event_binding_propose {event_map, binding, request_id}` checks the two
     documents, stores them and records who proposed them. Protected.
-  - `event_binding_decide {proposal_digest, decision, expected_in_force,
+  - `event_binding_decide {proposal_digest, decision, expected_decision,
     reason, request_id}` approves, refuses or withdraws. Protected.
+    `expected_decision` is the world's `last_decision` as the decider saw it.
   - `event_binding_list` shows each world's proposals, their state, who acted
     when, and whether the binding in force still stands. It shows no content.
   - `world_event_map.rs` reads only the binding that stands approved. The cell's

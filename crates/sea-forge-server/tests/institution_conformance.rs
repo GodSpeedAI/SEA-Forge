@@ -259,7 +259,7 @@ fn an_approved_binding_reports_the_identities_of_the_readings() {
     let steward = person(2002, "human:steward", ActorRole::DataSteward);
     let rows = readings["records"].as_array().unwrap();
     assert!(!rows.is_empty());
-    let mut in_force = Value::Null;
+    let mut last = Value::Null;
     for (n, row) in rows.iter().enumerate() {
         let operation = row["operation"].as_str().unwrap();
         let out = propose(root.path(), &event_map, &binding(world_ref, operation));
@@ -268,11 +268,11 @@ fn an_approved_binding_reports_the_identities_of_the_readings() {
             root.path(),
             &steward,
             json!({"verb": "event_binding_decide", "proposal_digest": out["proposal_digest"],
-                   "decision": "approve", "expected_in_force": in_force,
+                   "decision": "approve", "expected_decision": last,
                    "reason": "conformance"}),
         );
         assert_eq!(out["state"], "in_force", "{out}");
-        in_force = out["in_force"].clone();
+        last = out["last_decision"].clone();
 
         let case_id = format!("case-{:04}", n + 1);
         work(root.path(), &case_id, world_ref);
@@ -329,7 +329,7 @@ fn any_approved_organization_is_reported_in_its_own_terms() {
     let steward = person(2002, "human:steward", ActorRole::DataSteward);
     let operations = event_map["operations"].as_array().unwrap();
     assert!(!operations.is_empty());
-    let mut in_force = Value::Null;
+    let mut last = Value::Null;
     for (n, row) in operations.iter().enumerate() {
         let out = propose(
             root.path(),
@@ -338,13 +338,13 @@ fn any_approved_organization_is_reported_in_its_own_terms() {
         );
         assert_eq!(out["ok"], true, "{out}");
         let decide = json!({"verb": "event_binding_decide", "proposal_digest": out["proposal_digest"],
-                            "decision": "approve", "expected_in_force": in_force,
+                            "decision": "approve", "expected_decision": last,
                             "reason": "lifecycle"});
         let own = call(root.path(), &author, decide.clone());
         assert_eq!(own["error_class"], "event_binding_denied", "{own}");
         let out = call(root.path(), &steward, decide);
         assert_eq!(out["state"], "in_force", "{out}");
-        in_force = out["in_force"].clone();
+        last = out["last_decision"].clone();
 
         let case_id = format!("case-{:04}", n + 1);
         work(root.path(), &case_id, world_ref);
