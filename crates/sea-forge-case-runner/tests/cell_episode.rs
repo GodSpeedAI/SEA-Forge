@@ -787,6 +787,11 @@ fn authorized_repair_is_executed_settled_and_promoted() {
         ]
     );
     stream.verify().expect("ledger verifies");
+    // This policy is a file that anyone may save over, and the record says so.
+    assert_eq!(
+        payloads(&stream, "workspace_promotion")[0]["withdrawal_guard"],
+        "asked_before"
+    );
 
     let execution_record = &payloads(&stream, "openshell_execution")[0];
     assert_eq!(
@@ -803,6 +808,81 @@ fn authorized_repair_is_executed_settled_and_promoted() {
     let download = calls.find("sandbox download").expect("download logged");
     let delete = calls.find("sandbox delete").expect("delete logged");
     assert!(delete > download, "the sandbox is deleted after download");
+}
+
+/// Runs a promotion up to its final step while the installer has the lock on the
+/// active policy, lets `edit` replace the policy, and gives the lock back. The
+/// checks before the final step take time; this is that time.
+fn promote_while(
+    edit: impl Fn(&str) -> String,
+) -> (Harness, LedgerStream, String, Result<Promotion, ForgeError>) {
+    let h = Harness::new();
+    let stream = h.ledger();
+    let authority = h.path().join("authority");
+    fs::create_dir_all(&authority).unwrap();
+    let active = authority.join("active-policy.json");
+    fs::copy(h.policy(Policy::Standard), &active).unwrap();
+    let base = main_ref(&h.repo());
+    let episode = h
+        .episode(&stream, &active, "run_late", &["sh", "-c", REPAIR])
+        .expect("episode");
+    let request = episode
+        .promotion_request
+        .as_ref()
+        .expect("promotion request");
+    let approval = approve(&stream, request, "security_officer");
+    let lock = sea_forge_core::standing::open_lock(&authority.join(".active-policy.lock")).unwrap();
+    lock.lock().unwrap();
+    let result = std::thread::scope(|scope| {
+        let promotion =
+            scope.spawn(|| promote_with(&h, &stream, &active, "run_late", request, &approval));
+        // Once the approval is used the grant was given: only the final step asks now.
+        while !kinds(&stream).contains(&"approval_grant_consumption".to_string())
+            && !promotion.is_finished()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        if promotion.is_finished() {
+            panic!("it did not wait: {:?}", promotion.join().unwrap());
+        }
+        let text = fs::read_to_string(&active).unwrap();
+        fs::write(&active, edit(&text)).unwrap();
+        drop(lock);
+        promotion.join().unwrap()
+    });
+    (h, stream, base, result)
+}
+
+#[test]
+fn a_promotion_under_way_is_not_done_once_its_policy_is_replaced() {
+    let (h, stream, base, result) = promote_while(|text| {
+        let denies = text.replace(
+            "name: promote-changeset\n    verdict: allow",
+            "name: promote-changeset\n    verdict: deny",
+        );
+        assert_ne!(denies, text);
+        denies
+    });
+    let error = result.expect_err("the policy no longer grants it");
+    assert_eq!(error.class(), "authority_withdrawn");
+    assert_eq!(main_ref(&h.repo()), base, "the branch did not move");
+    assert_eq!(
+        payloads(&stream, "workspace_promotion")[0]["error"]["class"],
+        "authority_withdrawn"
+    );
+}
+
+/// The same wait, with the policy as it was. The record says that no withdrawal
+/// could have come in between.
+#[test]
+fn a_promotion_under_the_active_policy_is_atomic_with_its_withdrawal() {
+    let (h, stream, _, result) = promote_while(str::to_owned);
+    assert_eq!(main_ref(&h.repo()), result.expect("still granted").current);
+    assert_eq!(
+        payloads(&stream, "workspace_promotion")[0]["withdrawal_guard"],
+        "atomic"
+    );
 }
 
 // ── 2. A denied execution creates no sandbox and touches nothing ──

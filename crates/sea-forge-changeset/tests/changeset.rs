@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use sea_forge_changeset::{
-    capture_base, collect, export_base, promote, validate, BaseIdentity, ChangeEntry, ChangeRules,
+    capture_base, collect, export_base, prepare, validate, BaseIdentity, ChangeEntry, ChangeRules,
     ChangeStatus, Changeset, ChangesetError, Finding, Promotion, PromotionAuthorization,
     ProtectedDecision, Validation,
 };
@@ -113,6 +113,15 @@ fn start(root: &Path) -> (PathBuf, BaseIdentity, PathBuf, PathBuf) {
     let work = root.join("work");
     export_base(&repo, &base, &staging, &work).expect("export base");
     (repo, base, staging, work)
+}
+
+fn promote(
+    repo: &Path,
+    changeset: &Changeset,
+    staging: &Path,
+    authorization: &PromotionAuthorization,
+) -> Result<Promotion, ChangesetError> {
+    prepare(repo, changeset, staging, authorization)?.commit()
 }
 
 fn authorize(cs: &Changeset) -> PromotionAuthorization {

@@ -140,11 +140,20 @@ impl Terms {
 /// For a decision whose question this engine never saw: it stands only under the
 /// very policy the engine was made from.
 pub(crate) fn unchanged(path: PathBuf, hash: String) -> Standing {
-    Standing::while_true(move || {
+    let lock = crate::active_policy::lock_of(&path);
+    let standing = Standing::while_true(move || {
         load(&path)
             .and_then(|bundle| PolicyAuthorityEngine::new(bundle).ok())
             .is_some_and(|engine| engine.bundle_hash == hash)
-    })
+    });
+    with(standing, lock)
+}
+
+fn with(standing: Standing, lock: Option<PathBuf>) -> Standing {
+    match lock {
+        Some(lock) => standing.locked_by(lock),
+        None => standing,
+    }
 }
 
 /// Holds while the policy at `path` still grants `asked` on the terms of
@@ -156,5 +165,9 @@ pub(crate) fn watch(
     decision: &AuthorityDecision,
 ) -> Standing {
     let was = Terms::of(bundle, decision);
-    Standing::while_true(move || asked.again(&path).is_some_and(|now| was.stand_under(&now)))
+    let lock = crate::active_policy::lock_of(&path);
+    with(
+        Standing::while_true(move || asked.again(&path).is_some_and(|now| was.stand_under(&now))),
+        lock,
+    )
 }

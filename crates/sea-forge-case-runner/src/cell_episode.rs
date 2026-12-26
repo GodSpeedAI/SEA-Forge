@@ -31,7 +31,7 @@ use sea_forge_authority::{
     AuthorityEvaluation, AuthorityPolicyBundle, OpaBinding, OpaCandidate, PolicyAuthorityEngine,
 };
 use sea_forge_changeset::{
-    capture_base, collect, export_base, promote, validate, BaseIdentity, ChangeRules, Changeset,
+    capture_base, collect, export_base, prepare, validate, BaseIdentity, ChangeRules, Changeset,
     ChangesetError, Promotion, PromotionAuthorization, ProtectedDecision, Validation,
 };
 use sea_forge_core::{errors::ForgeError, types::*};
@@ -316,13 +316,14 @@ pub fn staging_dir(run_dir: &Path) -> PathBuf {
 
 /// Perform an approved promotion. The approval is consumed only after the
 /// request has been checked against the changeset, and the authoritative ref
-/// moves only inside `promote`, by compare-and-swap.
+/// moves only in `Prepared::commit`, by compare-and-swap, and only while the
+/// authority for it stands ([`sea_forge_core::standing::Standing::finally`]).
 ///
 /// Errors: `promotion_binding_mismatch` when the request does not describe its
 /// own changeset or this repository (checked before the approval is consumed);
 /// any authority error from `grant_after_approval`; and the changeset class
 /// (for example `stale_base`) when the ref cannot be moved. Each promotion
-/// attempt that reaches `promote` is recorded as `workspace_promotion`.
+/// attempt that reaches `prepare` is recorded as `workspace_promotion`.
 #[allow(clippy::too_many_arguments)]
 pub fn promote_cell_changeset(
     policy_path: &Path,
@@ -404,9 +405,28 @@ pub fn promote_cell_changeset(
         approval.approval.approval_id.clone(),
     ];
     let subject = vec![run_id.into(), plan_item_id.into()];
-    match promote(&repository_path, changeset, staging, &authorization) {
-        Ok(promotion) => {
-            stream.commit_typed("workspace_promotion", subject, &promotion, refs)?;
+    // Checking and copying take time. Only the move of the branch cannot be
+    // taken back, so authority is asked for with that move and not before it.
+    let promoted =
+        prepare(&repository_path, changeset, staging, &authorization).and_then(|last| match grant
+            .standing()
+            .finally(|| last.commit())
+        {
+            Ok(Some((promotion, guard))) => Ok((promotion?, guard)),
+            Ok(None) => Err(ChangesetError::new(
+                "authority_withdrawn",
+                "the policy no longer grants this promotion",
+            )),
+            Err(error) => Err(ChangesetError::new(
+                "authority_unknown",
+                format!("the policy could not be locked: {error}"),
+            )),
+        });
+    match promoted {
+        Ok((promotion, guard)) => {
+            let mut payload = serde_json::to_value(&promotion)?;
+            payload["withdrawal_guard"] = guard.as_str().into();
+            stream.commit_typed("workspace_promotion", subject, &payload, refs)?;
             Ok(promotion)
         }
         Err(error) => {
