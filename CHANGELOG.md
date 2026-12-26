@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.10.0...v0.11.0) (2026-12-26)
+
+
+### Features
+
+* **authority:** withdrawn authority ends what runs under it ([#297](https://github.com/GodSpeedAI/SEA-Forge/issues/297)) ([0fd7277](https://github.com/GodSpeedAI/SEA-Forge/commit/0fd7277aa49ffd94d12eff97c02cac9cb8aa13aa))
+
 ## [0.10.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.9.1...v0.10.0) (2026-12-25)
 
 
