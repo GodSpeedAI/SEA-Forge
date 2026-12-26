@@ -22,6 +22,9 @@ CEP boundary contracts, MCP serving, and Postgres session brokering.
   - Configuration: `ServerConfig` — `src/config.rs:ServerConfig` (loaded from
     `SEA_FORGE_ROOT` / `SEA_FORGE_SOCKET` / `<root>/server.yaml`).
   - SFWP layer: `src/sfwp` — see [./src/sfwp/README.md](./src/sfwp/README.md).
+  - Event bindings (ADR-019): the verbs `event_binding_propose`,
+    `event_binding_decide` and `event_binding_list` —
+    see [./src/sfwp/README.md](./src/sfwp/README.md).
   - MCP serving: `src/mcp.rs:run` and the `sea-forge-mcp` binary —
     see [./src/bin/README.md](./src/bin/README.md).
 - Example programs: [./examples/README.md](./examples/README.md)

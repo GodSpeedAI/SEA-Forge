@@ -586,6 +586,11 @@ pub struct PolicySurfaces {
     /// M11 (E13 §8.2): self-disclosure policy surface. Absent ⇒ deny-all.
     #[serde(default)]
     pub self_disclosure: SelfDisclosureSurface,
+    /// ADR-019: who may propose, approve and withdraw event bindings. Absent
+    /// ⇒ nothing is allowed. Skipped when absent so that bundles without it
+    /// keep their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_bindings: Option<EventBindingsSurface>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -802,6 +807,87 @@ impl SelfDisclosureSurface {
             grant.actor_role == actor_role && grant.claim_classes.iter().any(|c| c == claim_class)
         })
     }
+}
+
+// ── ADR-019: event_bindings policy surface ──
+
+/// The acts an `event_bindings` grant may allow.
+pub const EVENT_BINDING_ACTS: &[&str] = &["propose", "approve", "withdraw"];
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct EventBindingGrant {
+    pub name: String,
+    pub actor_role: ActorRole,
+    /// Exact world names. There is no wildcard.
+    pub worlds: Vec<String>,
+    pub may: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct EventBindingsSurface {
+    #[serde(default = "deny_mode")]
+    pub mode: String,
+    /// A one-person cell: the proposer may approve, and every approval says so.
+    #[serde(default)]
+    pub sole_operator: bool,
+    #[serde(default)]
+    pub grants: Vec<EventBindingGrant>,
+}
+
+impl EventBindingsSurface {
+    pub fn validate(&self) -> Result<(), ForgeError> {
+        if self.mode != "deny-by-default" {
+            return Err(schema("event_bindings.mode must be deny-by-default".into()));
+        }
+        for grant in &self.grants {
+            let refuse = |why: String| {
+                Err(schema(format!(
+                    "event_bindings grant '{}': {why}",
+                    grant.name
+                )))
+            };
+            if grant.worlds.is_empty() {
+                return refuse("names no world".into());
+            }
+            if let Some(world) = grant.worlds.iter().find(|w| !plain_world_name(w)) {
+                return refuse(format!("'{world}' is not a plain world name"));
+            }
+            let program = matches!(
+                grant.actor_role,
+                ActorRole::Agent
+                    | ActorRole::Service
+                    | ActorRole::System
+                    | ActorRole::AutomatedAgent
+            );
+            for act in &grant.may {
+                if !EVENT_BINDING_ACTS.contains(&act.as_str()) {
+                    return refuse(format!("unknown act '{act}'"));
+                }
+                if program && act != "propose" {
+                    return refuse(format!("a program role may not {act}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `role` may do `act` for the world named `world`.
+    pub fn permits(&self, role: &ActorRole, world: &str, act: &str) -> bool {
+        self.grants.iter().any(|grant| {
+            grant.actor_role == *role
+                && grant.worlds.iter().any(|w| w == world)
+                && grant.may.iter().any(|a| a == act)
+        })
+    }
+}
+
+fn plain_world_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn schema(message: String) -> ForgeError {
@@ -1130,6 +1216,13 @@ impl AuthorityPolicyBundle {
                 path: path.into(),
                 message: e.to_string(),
             })?;
+        if let Some(surface) = &self.policy_surfaces.event_bindings {
+            surface.validate().map_err(|e| ForgeError::Config {
+                class: "schema_error",
+                path: path.into(),
+                message: e.to_string(),
+            })?;
+        }
         let mut names = HashSet::new();
         let mut authority_refs = HashSet::new();
         for descriptor in &self.settlement_authorities {

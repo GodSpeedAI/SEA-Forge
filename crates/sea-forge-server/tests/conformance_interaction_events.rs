@@ -3,15 +3,23 @@
 //! on the path yields exactly one schema-valid interaction event through a
 //! durable outbox; delivery failure never blocks the write; replay is idempotent.
 
+use sea_forge_authority::{active_policy, AuthorityPolicyBundle};
+use sea_forge_core::types::ActorRole;
+use sea_forge_server::identity::{
+    ActorClaim, IdentityBinding, IdentityBindings, PeerIdentity, ResolvedActor,
+};
 use sea_forge_server::sfwp::case_records::{append, AppendContext, FileIndex};
 use sea_forge_server::sfwp::interaction_events::{
     declaration_key, deliver_events, reconcile_events, InteractionSink, SpoolSink, EXTENSION_SCHEMA,
 };
+use sea_forge_server::{handle_request_as, Request, ServerConfig, ServerState};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
 
 fn contracts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/fde")
@@ -529,7 +537,8 @@ fn an_episode_in_another_world_records_a_gap_and_invents_no_semantic_ref() {
 }
 
 // ---------------------------------------------------------------------------
-// Worlds other than the built-in one: operator-installed event maps
+// Worlds other than the built-in one: bindings approved through the verbs
+// (ADR-019)
 // ---------------------------------------------------------------------------
 
 const CASE: &str = "case-0001";
@@ -643,8 +652,7 @@ fn event_map(namespace: &str, world_ref: &str) -> Value {
 }
 
 fn binding(namespace: &str, world_ref: &str) -> Value {
-    json!({"schema_version": "sea-forge-event-binding/v1", "world_ref": world_ref,
-           "approved_by": "human:operator", "approved_at": "2026-12-26T09:00:00Z",
+    json!({"schema_version": "sea-forge-event-binding/v2", "world_ref": world_ref,
            "bindings": {
                "episode.frozen": {"operation": "inspect"},
                "run.started": {"operation": "inspect"},
@@ -654,16 +662,186 @@ fn binding(namespace: &str, world_ref: &str) -> Value {
                    "operation": "refuse_self_review"}}})
 }
 
+/// The same binding with freezes and runs reported as `sign_off`.
+fn second_binding(namespace: &str, world_ref: &str) -> Value {
+    let mut bound = binding(namespace, world_ref);
+    bound["bindings"]["episode.frozen"]["operation"] = json!("sign_off");
+    bound
+}
+
+/// Operators propose, data stewards approve and withdraw; `extra` is appended
+/// to the grants.
+fn policy(sole_operator: bool, extra: &str) -> String {
+    format!(
+        r#"version: "0.1"
+rules: []
+policy_surfaces:
+  event_bindings:
+    sole_operator: {sole_operator}
+    grants:
+      - name: authors
+        actor_role: operator
+        worlds: [plant-quality, lab, godspeed-fde-sop]
+        may: [propose]
+      - name: stewards
+        actor_role: R-DS
+        worlds: [plant-quality, lab, godspeed-fde-sop]
+        may: [approve, withdraw]
+{extra}"#
+    )
+}
+
+fn load_policy(text: &str) -> Result<AuthorityPolicyBundle, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.yaml");
+    fs::write(&path, text).unwrap();
+    AuthorityPolicyBundle::load(&path).map_err(|e| e.to_string())
+}
+
+fn set_policy(root: &Path, text: &str) {
+    active_policy::install(root, &load_policy(text).unwrap()).unwrap();
+}
+
+/// A cell whose active policy is [`policy`].
+fn governed_cell() -> tempfile::TempDir {
+    let root = cell();
+    set_policy(root.path(), &policy(false, ""));
+    root
+}
+
+fn person(uid: u32, actor_id: &str, role: ActorRole) -> ResolvedActor {
+    let bindings = IdentityBindings {
+        bindings: vec![IdentityBinding {
+            uid: Some(uid),
+            sid: None,
+            actor_id: actor_id.into(),
+            roles: vec![role.clone()],
+        }],
+    };
+    let claim = ActorClaim {
+        actor_id: actor_id.into(),
+        role,
+    };
+    bindings
+        .resolve(Some(&claim), Some(PeerIdentity { uid }))
+        .unwrap()
+}
+
+fn author() -> ResolvedActor {
+    person(2001, "human:author", ActorRole::Operator)
+}
+
+fn steward() -> ResolvedActor {
+    person(2002, "human:steward", ActorRole::DataSteward)
+}
+
+/// One request, as the server runs it once the identity gate has passed. The
+/// state is opened anew each time, so nothing survives in memory between calls.
+fn call(root: &Path, actor: Option<&ResolvedActor>, request: Value) -> Value {
+    let state = Arc::new(
+        ServerState::new(ServerConfig {
+            socket_path: root.join("unused.sock"),
+            root: root.to_path_buf(),
+            ..ServerConfig::default()
+        })
+        .unwrap(),
+    );
+    let request: Request = serde_json::from_value(request).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(handle_request_as(request, &state, actor))
+}
+
+fn propose(root: &Path, actor: &ResolvedActor, map: &Value, bound: &Value) -> Value {
+    call(
+        root,
+        Some(actor),
+        json!({"verb": "event_binding_propose", "event_map": map, "binding": bound}),
+    )
+}
+
+fn decide_request(digest: &str, decision: &str, expected: Option<&str>) -> Value {
+    json!({"verb": "event_binding_decide", "proposal_digest": digest, "decision": decision,
+           "expected_in_force": expected, "reason": "reviewed against the SOP"})
+}
+
+fn decide(
+    root: &Path,
+    actor: &ResolvedActor,
+    digest: &str,
+    decision: &str,
+    expected: Option<&str>,
+) -> Value {
+    call(
+        root,
+        Some(actor),
+        decide_request(digest, decision, expected),
+    )
+}
+
+fn listed(root: &Path, world_ref: &str) -> Value {
+    let out = call(root, None, json!({"verb": "event_binding_list"}));
+    assert_eq!(out["ok"], true, "{out}");
+    out["worlds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["world_ref"] == world_ref)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn proposed(root: &Path, map: &Value, bound: &Value) -> String {
+    let out = propose(root, &author(), map, bound);
+    assert_eq!(out["ok"], true, "{out}");
+    out["proposal_digest"].as_str().unwrap().to_string()
+}
+
+/// Propose as the author and approve as the steward, over whatever stands.
+fn install(root: &Path, world_ref: &str, map: &Value, bound: &Value) -> String {
+    let digest = proposed(root, map, bound);
+    let standing = listed(root, world_ref)["in_force"].clone();
+    let out = decide(root, &steward(), &digest, "approve", standing.as_str());
+    assert_eq!(out["state"], "in_force", "{out}");
+    digest
+}
+
 fn map_dir(root: &Path, world_ref: &str) -> PathBuf {
     root.join("world-event-maps")
         .join(world_ref.split_once("@sha256:").unwrap().1)
 }
 
-fn install(root: &Path, world_ref: &str, map: &Value, bound: &Value) {
-    let dir = map_dir(root, world_ref);
-    fs::create_dir_all(&dir).unwrap();
+fn proposal_dir(root: &Path, world_ref: &str, digest: &str) -> PathBuf {
+    map_dir(root, world_ref).join(digest.strip_prefix("sha256:").unwrap())
+}
+
+/// Files put in place by hand, with no approval in the ledger.
+fn drop_files(dir: &Path, map: &Value, bound: &Value) {
+    fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("event-map.json"), map.to_string()).unwrap();
     fs::write(dir.join("binding.json"), bound.to_string()).unwrap();
+}
+
+/// The reason on the newest gap row of the case.
+fn last_gap(root: &Path) -> String {
+    let rows = outbox(root, CASE);
+    let last = rows.last().unwrap();
+    assert_eq!(last["state"], "unmapped", "{rows:?}");
+    last["reason"].as_str().unwrap().to_string()
+}
+
+fn limitations(root: &Path) -> Vec<String> {
+    envelopes_of(root, CASE)
+        .iter()
+        .map(|e| {
+            e["boundary_record"]["limitations"][0]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
 }
 
 fn reconcile_case(root: &Path, case_id: &str) -> usize {
@@ -702,10 +880,10 @@ fn triple(a: &str, b: &str, c: &str) -> (String, String, String) {
 }
 
 #[test]
-fn a_second_world_emits_from_its_installed_map() {
-    let root = cell();
+fn a_second_world_emits_from_its_approved_binding() {
+    let root = governed_cell();
     let plant = world("plant-quality", "ab");
-    install(
+    let digest = install(
         root.path(),
         &plant,
         &event_map("plant-quality", &plant),
@@ -724,10 +902,13 @@ fn a_second_world_emits_from_its_installed_map() {
             triple("rec-0002", "plant-quality.evidence::Verdict", "sign_off"),
         ]
     );
-    let limits: Vec<String> = envelopes_of(root.path(), CASE)
-        .iter()
-        .map(|e| e["boundary_record"]["limitations"][0].to_string())
-        .collect();
+    let limits = limitations(root.path());
+    assert!(
+        limits
+            .iter()
+            .all(|l| l.contains(&format!("approved as {digest}")) && !l.contains("sole-operator")),
+        "{limits:?}"
+    );
     assert!(
         limits
             .iter()
@@ -750,14 +931,13 @@ fn a_second_world_emits_from_its_installed_map() {
 
 #[test]
 fn a_file_map_cannot_override_the_built_in_world() {
-    let root = cell();
+    let root = governed_cell();
     let sop = world("godspeed-fde-sop", "ab");
-    install(
-        root.path(),
-        &sop,
-        &event_map("godspeed-fde-sop", &sop),
-        &binding("godspeed-fde-sop", &sop),
-    );
+    let map = event_map("godspeed-fde-sop", &sop);
+    let bound = binding("godspeed-fde-sop", &sop);
+    let out = propose(root.path(), &author(), &map, &bound);
+    assert_eq!(out["error_class"], "event_binding_invalid", "{out}");
+    drop_files(&map_dir(root.path(), &sop), &map, &bound);
     episode_in(root.path(), CASE, &sop, false);
     assert_eq!(
         reported(root.path(), CASE),
@@ -769,32 +949,15 @@ fn a_file_map_cannot_override_the_built_in_world() {
     );
 }
 
-/// Each refusal records its own reason on the gap row and emits nothing; the
-/// corrected map then yields exactly one event.
+/// Every content rule is applied when the documents are proposed, and a
+/// refused proposal stores and records nothing.
 #[test]
-fn every_refusal_is_a_gap_with_its_own_reason() {
-    let root = cell();
+fn a_proposal_with_bad_content_is_refused_and_leaves_nothing() {
+    let root = governed_cell();
     let plant = world("plant-quality", "ab");
-    episode_in(root.path(), CASE, &plant, false);
-    let dir = map_dir(root.path(), &plant);
     let good_map = event_map("plant-quality", &plant);
     let good = binding("plant-quality", &plant);
     let other = world("plant-quality", "cd");
-
-    let refused = |expect: &str| {
-        reconcile_case(root.path(), CASE);
-        let rows = outbox(root.path(), CASE);
-        let last = rows.last().unwrap();
-        assert_eq!(last["state"], "unmapped", "{rows:?}");
-        let reason = last["reason"].as_str().unwrap();
-        assert!(reason.contains(expect), "want {expect:?}, got {reason:?}");
-        assert!(reason.contains(&plant), "{reason}");
-        // an unchanged refusal is not recorded twice
-        let count = rows.len();
-        assert_eq!(reconcile_case(root.path(), CASE), 0);
-        assert_eq!(outbox(root.path(), CASE).len(), count);
-    };
-    refused("no event map is installed");
 
     let edit = |base: &Value, f: &dyn Fn(&mut Value)| {
         let mut v = base.clone();
@@ -802,38 +965,37 @@ fn every_refusal_is_a_gap_with_its_own_reason() {
         v
     };
     let case = |map: &Value, bound: &Value, expect: &str| {
-        install(root.path(), &plant, map, bound);
-        refused(expect);
+        let out = propose(root.path(), &author(), map, bound);
+        assert_eq!(out["error_class"], "event_binding_invalid", "{out}");
+        let error = out["error"].as_str().unwrap();
+        assert!(error.contains(expect), "want {expect:?}, got {error:?}");
     };
     case(
         &edit(&good_map, &|m| m["world_ref"] = json!(other)),
         &good,
-        "event-map.json names",
+        "stale or foreign",
     );
     case(
         &good_map,
         &edit(&good, &|b| b["world_ref"] = json!(other)),
-        "binding.json names",
+        "stale or foreign",
     );
     case(
         &edit(&good_map, &|m| m["schema_version"] = json!("v2")),
         &good,
-        "event-map.json has an unknown schema_version",
-    );
-    case(
-        &good_map,
-        &edit(&good, &|b| b["schema_version"] = json!("v2")),
-        "binding.json has an unknown schema_version",
+        "the event map has an unknown schema_version",
     );
     case(
         &good_map,
         &edit(&good, &|b| {
-            b["bindings"]
-                .as_object_mut()
-                .unwrap()
-                .remove("episode.frozen");
+            b["schema_version"] = json!("sea-forge-event-binding/v1")
         }),
-        "no binding for episode.frozen",
+        "the binding has an unknown schema_version",
+    );
+    case(
+        &good_map,
+        &edit(&good, &|b| b["approved_by"] = json!("human:operator")),
+        "unknown field",
     );
     case(
         &good_map,
@@ -845,7 +1007,14 @@ fn every_refusal_is_a_gap_with_its_own_reason() {
     case(
         &good_map,
         &edit(&good, &|b| {
-            b["bindings"]["episode.frozen"]["semantic_ref"] = json!("plant-quality::Ghost")
+            b["bindings"]["run.started"]["operation"] = json!("")
+        }),
+        "empty operation",
+    );
+    case(
+        &good_map,
+        &edit(&good, &|b| {
+            b["bindings"]["episode.settled"]["semantic_ref"] = json!("plant-quality::Ghost")
         }),
         "semantic_ref plant-quality::Ghost is not declared",
     );
@@ -871,48 +1040,481 @@ fn every_refusal_is_a_gap_with_its_own_reason() {
         );
     }
     case(
-        &good_map,
-        &edit(&good, &|b| b["approved_by"] = json!("")),
-        "empty approved_by",
+        &edit(&good_map, &|m| m["pad"] = json!(" ".repeat(1024 * 1024))),
+        &good,
+        "larger than 1 MiB",
     );
-    case(
-        &good_map,
-        &edit(&good, &|b| b["approved_at"] = json!("yesterday")),
-        "approved_at is not an RFC3339 time",
+    assert!(!root.path().join("world-event-maps").exists());
+    assert_eq!(listed(root.path(), &plant), Value::Null);
+}
+
+#[test]
+fn loose_files_have_no_effect_and_the_gap_says_nobody_approved_them() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    episode_in(root.path(), CASE, &plant, false);
+    assert!(last_gap(root.path()).contains("no event binding is approved"));
+    let map = event_map("plant-quality", &plant);
+    let mut bound = binding("plant-quality", &plant);
+    bound["approved_by"] = json!("human:operator");
+    drop_files(&map_dir(root.path(), &plant), &map, &bound);
+    reconcile_case(root.path(), CASE);
+    assert!(last_gap(root.path()).contains("nobody approved them"));
+    // a proposal that nobody has decided on has no effect either
+    proposed(root.path(), &map, &binding("plant-quality", &plant));
+    reconcile_case(root.path(), CASE);
+    assert!(last_gap(root.path()).contains("nobody approved it"));
+    assert!(envelopes_of(root.path(), CASE).is_empty());
+}
+
+#[test]
+fn a_policy_without_the_surface_allows_nothing() {
+    let root = cell();
+    let plant = world("plant-quality", "ab");
+    let map = event_map("plant-quality", &plant);
+    let bound = binding("plant-quality", &plant);
+    set_policy(root.path(), "version: \"0.1\"\nrules: []\n");
+    let out = propose(root.path(), &author(), &map, &bound);
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    // neither does it approve or withdraw what was proposed before
+    set_policy(root.path(), &policy(false, ""));
+    let digest = proposed(root.path(), &map, &bound);
+    set_policy(root.path(), "version: \"0.1\"\nrules: []\n");
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    // a cell with no policy at all allows nothing
+    let bare = cell();
+    let out = propose(bare.path(), &author(), &map, &bound);
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    assert!(!bare.path().join("world-event-maps").exists());
+}
+
+#[test]
+fn a_grant_covers_only_the_worlds_and_acts_it_names() {
+    let root = cell();
+    let plant = world("plant-quality", "ab");
+    set_policy(
+        root.path(),
+        r#"version: "0.1"
+rules: []
+policy_surfaces:
+  event_bindings:
+    grants:
+      - {name: authors, actor_role: operator, worlds: [plant-quality], may: [propose]}
+      - {name: elsewhere, actor_role: R-DS, worlds: [lab], may: [approve, withdraw]}
+      - {name: withdrawers, actor_role: R-SO, worlds: [plant-quality], may: [withdraw]}
+"#,
     );
+    let digest = proposed(
+        root.path(),
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    let officer = person(2003, "human:officer", ActorRole::SecurityOfficer);
+    for actor in [&steward(), &officer] {
+        for decision in ["approve", "refuse"] {
+            let out = decide(root.path(), actor, &digest, decision, None);
+            assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+        }
+    }
+    // the steward holds no propose at all
+    let out = propose(
+        root.path(),
+        &steward(),
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    assert_eq!(listed(root.path(), &plant)["in_force"], Value::Null);
+}
 
-    install(root.path(), &plant, &good_map, &good);
-    let huge = format!("{good_map}{}", " ".repeat(1024 * 1024));
-    fs::write(dir.join("event-map.json"), huge).unwrap();
-    refused("event-map.json is larger than 1 MiB");
+#[test]
+fn a_policy_that_lets_a_program_approve_or_names_no_world_does_not_load() {
+    let grant = |role: &str, worlds: &str, may: &str| {
+        load_policy(&format!(
+            "version: \"0.1\"\nrules: []\npolicy_surfaces:\n  event_bindings:\n    grants:\n      \
+             - {{name: g, actor_role: {role}, worlds: {worlds}, may: {may}}}\n"
+        ))
+    };
+    for role in ["agent", "service", "system", "R-AA"] {
+        assert!(grant(role, "[lab]", "[propose]").is_ok(), "{role}");
+        for act in ["approve", "withdraw"] {
+            let error = grant(role, "[lab]", &format!("[{act}]")).unwrap_err();
+            assert!(error.contains("program role"), "{error}");
+        }
+    }
+    for (worlds, may) in [
+        ("[\"*\"]", "[propose]"),
+        ("[\"plant-*\"]", "[propose]"),
+        ("[]", "[propose]"),
+        ("[lab]", "[delete]"),
+    ] {
+        assert!(grant("operator", worlds, may).is_err(), "{worlds} {may}");
+    }
+    for surface in ["{mode: allow}", "{wildcard: true}"] {
+        let text =
+            format!("version: \"0.1\"\nrules: []\npolicy_surfaces:\n  event_bindings: {surface}\n");
+        assert!(load_policy(&text).is_err(), "{surface}");
+    }
+}
 
-    fs::remove_file(dir.join("event-map.json")).unwrap();
-    refused("event-map.json is missing");
+/// The policy hash is over the serialized bundle, so an absent surface must not
+/// appear in it.
+#[test]
+fn a_policy_without_the_surface_serializes_as_it_did_before() {
+    let bundle = load_policy("version: \"0.1\"\nrules: []\n").unwrap();
+    assert!(bundle.policy_surfaces.event_bindings.is_none());
+    let surfaces = serde_json::to_value(&bundle.policy_surfaces).unwrap();
+    let mut keys: Vec<&String> = surfaces.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "external_api",
+            "file",
+            "git_commit",
+            "github_pr",
+            "prompt_risk",
+            "self_disclosure"
+        ]
+    );
+}
 
-    #[cfg(unix)]
-    {
-        let elsewhere = root.path().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        fs::write(elsewhere.join("event-map.json"), good_map.to_string()).unwrap();
-        fs::write(elsewhere.join("binding.json"), good.to_string()).unwrap();
-        std::os::unix::fs::symlink(elsewhere.join("event-map.json"), dir.join("event-map.json"))
-            .unwrap();
-        refused("event-map.json is a symlink");
-        fs::remove_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
-        refused("is a symlink");
-        fs::remove_file(&dir).unwrap();
+#[test]
+fn nobody_approves_their_own_proposal_unless_the_cell_has_a_sole_operator() {
+    let root = cell();
+    let plant = world("plant-quality", "ab");
+    let both =
+        "      - {name: both, actor_role: operator, worlds: [plant-quality], may: [approve]}\n";
+    set_policy(root.path(), &policy(false, both));
+    let map = event_map("plant-quality", &plant);
+    let bound = binding("plant-quality", &plant);
+    let digest = proposed(root.path(), &map, &bound);
+    let out = decide(root.path(), &author(), &digest, "approve", None);
+    assert_eq!(out["error_class"], "event_binding_denied", "{out}");
+    assert!(out["error"].as_str().unwrap().contains("own proposal"));
+    // having someone else propose the same content does not launder it
+    let second = person(2004, "human:second", ActorRole::Operator);
+    propose(root.path(), &second, &map, &bound);
+    for actor in [&author(), &second] {
+        let out = decide(root.path(), actor, &digest, "approve", None);
+        assert_eq!(out["error_class"], "event_binding_denied", "{out}");
     }
 
+    set_policy(root.path(), &policy(true, both));
+    let out = decide(root.path(), &author(), &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+    assert_eq!(out["sole_operator"], true);
+    assert_eq!(
+        listed(root.path(), &plant)["proposals"][0]["sole_operator"],
+        true
+    );
+    episode_in(root.path(), CASE, &plant, false);
+    assert!(limitations(root.path())[0].contains("sole-operator approval"));
+}
+
+#[test]
+fn an_approval_covers_exactly_the_stored_bytes() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let map = event_map("plant-quality", &plant);
+    let bound = binding("plant-quality", &plant);
+    let digest = proposed(root.path(), &map, &bound);
+    let dir = proposal_dir(root.path(), &plant, &digest);
+    let file = dir.join("binding.json");
+    let approved = fs::read_to_string(&file).unwrap();
+    // changed before the decision: not approved
+    fs::write(&file, format!("{approved} ")).unwrap();
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["error_class"], "event_binding_invalid", "{out}");
+    fs::write(&file, &approved).unwrap();
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+
+    episode_in(root.path(), CASE, &plant, false);
+    let refused = |expect: &str| {
+        fs::remove_file(
+            root.path()
+                .join("cases/case-0001/field-interaction-outbox.jsonl"),
+        )
+        .unwrap();
+        reconcile_case(root.path(), CASE);
+        let gap = last_gap(root.path());
+        assert!(gap.contains(expect), "want {expect:?}, got {gap:?}");
+    };
+    fs::write(&file, approved.replacen("sign_off", "sign_ofg", 1)).unwrap();
+    refused("digest changed");
+    fs::write(&file, format!("{approved} ")).unwrap();
+    refused("its bytes changed");
+    fs::write(&file, " ".repeat(1024 * 1024 + 1)).unwrap();
+    refused("larger than 1 MiB");
+    fs::remove_file(&file).unwrap();
+    refused("is missing");
+    #[cfg(unix)]
+    {
+        let elsewhere = root.path().join("elsewhere.json");
+        fs::write(&elsewhere, &approved).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        refused("is a symlink");
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, &approved).unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &dir).unwrap();
+        refused("is a symlink");
+    }
+}
+
+#[test]
+fn a_tampered_ledger_approves_nothing() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    let entries = root.path().join("ledgers/event-bindings/entries.jsonl");
+    let text = fs::read_to_string(&entries).unwrap();
+    fs::write(&entries, text.replace("human:steward", "human:someone")).unwrap();
+    episode_in(root.path(), CASE, &plant, false);
+    assert!(last_gap(root.path()).contains("event-binding ledger is refused"));
+}
+
+#[test]
+fn an_approval_does_not_cover_another_version_of_the_world() {
+    let root = governed_cell();
+    let old = world("plant-quality", "ab");
+    let new = world("plant-quality", "cd");
+    let digest = install(
+        root.path(),
+        &old,
+        &event_map("plant-quality", &old),
+        &binding("plant-quality", &old),
+    );
+    episode_in(root.path(), CASE, &new, false);
     assert!(envelopes_of(root.path(), CASE).is_empty());
-    install(root.path(), &plant, &good_map, &good);
+    // copying the approved files into the new digest's directory does not help
+    let out = Command::new("cp")
+        .arg("-r")
+        .arg(proposal_dir(root.path(), &old, &digest))
+        .arg(map_dir(root.path(), &new))
+        .status()
+        .unwrap();
+    assert!(out.success());
+    reconcile_case(root.path(), CASE);
+    assert!(envelopes_of(root.path(), CASE).is_empty());
+    assert!(last_gap(root.path()).contains("nobody approved them"));
+}
+
+#[test]
+fn of_two_deciders_who_saw_the_same_approval_only_one_succeeds() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let map = event_map("plant-quality", &plant);
+    let first = proposed(root.path(), &map, &binding("plant-quality", &plant));
+    let second = proposed(root.path(), &map, &second_binding("plant-quality", &plant));
+    let state = Arc::new(
+        ServerState::new(ServerConfig {
+            socket_path: root.path().join("unused.sock"),
+            root: root.path().to_path_buf(),
+            ..ServerConfig::default()
+        })
+        .unwrap(),
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let other = person(2005, "human:other-steward", ActorRole::DataSteward);
+    let one = steward();
+    let request = |digest: &str| -> Request {
+        serde_json::from_value(decide_request(digest, "approve", None)).unwrap()
+    };
+    let (a, b) = runtime.block_on(async {
+        tokio::join!(
+            handle_request_as(request(&first), &state, Some(&one)),
+            handle_request_as(request(&second), &state, Some(&other)),
+        )
+    });
+    let won: Vec<&Value> = [&a, &b].into_iter().filter(|r| r["ok"] == true).collect();
+    assert_eq!(won.len(), 1, "{a} {b}");
+    let lost = if a["ok"] == true { &b } else { &a };
+    assert_eq!(lost["error_class"], "event_binding_conflict", "{lost}");
+    assert_eq!(
+        listed(root.path(), &plant)["in_force"],
+        won[0]["proposal_digest"]
+    );
+}
+
+#[test]
+fn a_later_approval_replaces_the_earlier_one_for_later_events_only() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let map = event_map("plant-quality", &plant);
+    let first = install(root.path(), &plant, &map, &binding("plant-quality", &plant));
+    episode_in(root.path(), CASE, &plant, false);
+    let before = envelopes_of(root.path(), CASE);
+    let second = install(
+        root.path(),
+        &plant,
+        &map,
+        &second_binding("plant-quality", &plant),
+    );
+    let world_view = listed(root.path(), &plant);
+    assert_eq!(world_view["in_force"], json!(second));
+    assert_eq!(world_view["proposals"][0]["state"], "replaced");
+    assert_eq!(world_view["proposals"][1]["state"], "in_force");
+
+    episode_in(root.path(), "case-0002", &plant, false);
+    reconcile_case(root.path(), CASE);
+    assert_eq!(envelopes_of(root.path(), CASE), before);
+    assert!(limitations(root.path())[0].contains(&first));
+    assert_eq!(
+        reported(root.path(), "case-0002"),
+        [triple(
+            "rec-0001",
+            "plant-quality.evidence::Verdict",
+            "sign_off"
+        )]
+    );
+    // the replaced binding is no longer the one to withdraw
+    let out = decide(root.path(), &steward(), &first, "withdraw", Some(&second));
+    assert_eq!(out["error_class"], "event_binding_conflict", "{out}");
+}
+
+#[test]
+fn a_withdrawn_approval_leaves_a_gap_until_it_is_given_again() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let digest = install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    episode_in(root.path(), "case-0002", &plant, false);
+    let earlier = envelopes_of(root.path(), "case-0002");
+    assert_eq!(earlier.len(), 1);
+    let out = decide(root.path(), &steward(), &digest, "withdraw", Some(&digest));
+    assert_eq!(out["state"], "withdrawn", "{out}");
+    assert_eq!(out["in_force"], Value::Null);
+    // what was already reported stays as it was
+    assert_eq!(reconcile_case(root.path(), "case-0002"), 0);
+    assert_eq!(envelopes_of(root.path(), "case-0002"), earlier);
+    episode_in(root.path(), CASE, &plant, false);
+    assert!(last_gap(root.path()).contains("the approval was withdrawn"));
+    assert!(envelopes_of(root.path(), CASE).is_empty());
+
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+    assert_eq!(reconcile_case(root.path(), CASE), 1);
+    assert_eq!(reconcile_case(root.path(), CASE), 0);
+    assert_eq!(envelopes_of(root.path(), CASE).len(), 1);
+}
+
+#[test]
+fn a_refused_proposal_needs_proposing_again() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let map = event_map("plant-quality", &plant);
+    let bound = binding("plant-quality", &plant);
+    let digest = proposed(root.path(), &map, &bound);
+    let out = decide(root.path(), &steward(), &digest, "refuse", None);
+    assert_eq!(out["state"], "refused", "{out}");
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["error_class"], "event_binding_conflict", "{out}");
+    episode_in(root.path(), CASE, &plant, false);
+    assert!(last_gap(root.path()).contains("was refused"));
+    let again = propose(root.path(), &author(), &map, &bound);
+    assert_eq!(again["state"], "proposed", "{again}");
+    let out = decide(root.path(), &steward(), &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+}
+
+#[test]
+fn authority_must_still_stand_when_the_approval_is_used() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let digest = install(
+        root.path(),
+        &plant,
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    set_policy(
+        root.path(),
+        "version: \"0.1\"\nrules: []\npolicy_surfaces:\n  event_bindings:\n    grants:\n      \
+         - {name: s, actor_role: R-DS, worlds: [lab], may: [approve]}\n",
+    );
+    episode_in(root.path(), CASE, &plant, false);
+    let gap = last_gap(root.path());
+    assert!(
+        gap.contains(&digest) && gap.contains("no `approve`"),
+        "{gap}"
+    );
+    set_policy(root.path(), &policy(false, ""));
     assert_eq!(reconcile_case(root.path(), CASE), 1);
     assert_eq!(envelopes_of(root.path(), CASE).len(), 1);
 }
 
 #[test]
+fn a_delegated_act_records_which_gateway_spoke_for_the_actor() {
+    let root = governed_cell();
+    let plant = world("plant-quality", "ab");
+    let bindings = IdentityBindings {
+        bindings: [
+            (3000, "gateway", ActorRole::Service),
+            (3001, "human:remote-steward", ActorRole::DataSteward),
+        ]
+        .into_iter()
+        .map(|(uid, actor_id, role)| IdentityBinding {
+            uid: Some(uid),
+            sid: None,
+            actor_id: actor_id.into(),
+            roles: vec![role],
+        })
+        .collect(),
+    };
+    let gateway: sea_forge_server::config::GatewayConfig =
+        serde_json::from_value(json!({"uid": 3000, "delegable_actors": ["human:remote-steward"]}))
+            .unwrap();
+    let claim = |actor_id: &str, role| ActorClaim {
+        actor_id: actor_id.into(),
+        role,
+    };
+    let remote = bindings
+        .resolve_delegated(
+            Some(&claim("gateway", ActorRole::Service)),
+            Some(&claim("human:remote-steward", ActorRole::DataSteward)),
+            Some(&gateway),
+            Some(PeerIdentity { uid: 3000 }),
+        )
+        .unwrap();
+    let digest = proposed(
+        root.path(),
+        &event_map("plant-quality", &plant),
+        &binding("plant-quality", &plant),
+    );
+    let out = decide(root.path(), &remote, &digest, "approve", None);
+    assert_eq!(out["state"], "in_force", "{out}");
+    let view = listed(root.path(), &plant);
+    let decided = &view["proposals"][0]["decided_by"];
+    assert_eq!(decided["actor_id"], "human:remote-steward");
+    assert_eq!(decided["role"], "R-DS");
+    assert_eq!(decided["delegated_by"]["gateway_actor_id"], "gateway");
+    assert_eq!(
+        view["proposals"][0]["proposed_by"][0]["actor_id"],
+        "human:author"
+    );
+}
+
+/// Each refusal records its reason once on the gap row.
+#[test]
 fn a_name_the_schema_rejects_is_a_gap_not_an_event() {
-    let root = cell();
+    let root = governed_cell();
     let plant = world("plant-quality", "ab");
     let spaced = "plant-quality::Inspection Report";
     let mut map = event_map("plant-quality", &plant);
@@ -922,45 +1524,14 @@ fn a_name_the_schema_rejects_is_a_gap_not_an_event() {
     episode_in(root.path(), CASE, &plant, false);
     let rows = outbox(root.path(), CASE);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["state"], "unmapped");
-    assert!(rows[0]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("the schema rejects"));
+    assert!(last_gap(root.path()).contains("the schema rejects"));
+    assert_eq!(reconcile_case(root.path(), CASE), 0);
+    assert_eq!(outbox(root.path(), CASE).len(), 1);
 }
 
 #[test]
-fn a_map_for_a_superseded_world_does_not_cover_the_new_one() {
-    let root = cell();
-    let old = world("plant-quality", "ab");
-    let new = world("plant-quality", "cd");
-    install(
-        root.path(),
-        &old,
-        &event_map("plant-quality", &old),
-        &binding("plant-quality", &old),
-    );
-    episode_in(root.path(), CASE, &new, false);
-    assert!(envelopes_of(root.path(), CASE).is_empty());
-    // copying the old files into the new digest's directory does not help
-    install(
-        root.path(),
-        &new,
-        &event_map("plant-quality", &old),
-        &binding("plant-quality", &old),
-    );
-    reconcile_case(root.path(), CASE);
-    assert!(envelopes_of(root.path(), CASE).is_empty());
-    let rows = outbox(root.path(), CASE);
-    assert!(rows.last().unwrap()["reason"]
-        .as_str()
-        .unwrap()
-        .contains("stale"));
-}
-
-#[test]
-fn a_map_installed_late_yields_exactly_one_event_for_each_record() {
-    let root = cell();
+fn an_approval_given_late_yields_exactly_one_event_for_each_record() {
+    let root = governed_cell();
     let plant = world("plant-quality", "ab");
     let episode_ref = episode_in(root.path(), CASE, &plant, true);
     let run = json!({"run_id": "run-0001", "case_id": CASE, "episode_ref": episode_ref,
@@ -1002,7 +1573,7 @@ fn a_map_installed_late_yields_exactly_one_event_for_each_record() {
 
 #[test]
 fn two_worlds_in_one_cell_do_not_leak_into_each_other() {
-    let root = cell();
+    let root = governed_cell();
     let plant = world("plant-quality", "ab");
     let lab = world("lab", "cd");
     for (name, world_ref) in [("plant-quality", &plant), ("lab", &lab)] {
@@ -1031,4 +1602,129 @@ fn two_worlds_in_one_cell_do_not_leak_into_each_other() {
         ext(&envelopes_of(root.path(), "case-0002")[0])["world_ref"],
         lab
     );
+}
+
+/// Over the socket: the identity gate, admission and a restarted server.
+#[cfg(unix)]
+mod over_the_socket {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, Stdio};
+
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A server whose one bound actor is this test's uid, an operator who may
+    /// do all three acts in a sole-operator cell. The policy is the configured
+    /// one, so the server publishes it as the active policy itself.
+    fn start(root: &Path) -> Server {
+        fs::write(
+            root.join("policy.yaml"),
+            policy(
+                true,
+                "      - {name: sole, actor_role: operator, worlds: [plant-quality], \
+                 may: [approve, withdraw]}\n",
+            ),
+        )
+        .unwrap();
+        let mut config = ServerConfig {
+            socket_path: root.join("s.sock"),
+            root: root.to_path_buf(),
+            identity: IdentityBindings::local_operator("operator_local"),
+            ..ServerConfig::default()
+        };
+        config.cep_authority.policy = "policy.yaml".into();
+        fs::write(
+            root.join("server.yaml"),
+            serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        let _ = fs::remove_file(&config.socket_path);
+        let server = Server(
+            Command::new(env!("CARGO_BIN_EXE_sea-forge-server"))
+                .env("SEA_FORGE_ROOT", root)
+                .env_remove("SEA_FORGE_SOCKET")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        for _ in 0..500 {
+            if UnixStream::connect(&config.socket_path).is_ok() {
+                return server;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the server did not start");
+    }
+
+    fn send(root: &Path, request: &Value) -> Value {
+        let mut stream = UnixStream::connect(root.join("s.sock")).unwrap();
+        stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn by(actor_id: &str, mut request: Value, request_id: &str) -> Value {
+        request["actor"] = json!({"actor_id": actor_id, "role": "operator"});
+        request["request_id"] = json!(request_id);
+        request
+    }
+
+    fn decisions_in_ledger(root: &Path) -> usize {
+        fs::read_to_string(root.join("ledgers/event-bindings/entries.jsonl"))
+            .unwrap()
+            .lines()
+            .count()
+    }
+
+    #[test]
+    fn the_gate_refuses_strangers_replays_record_once_and_approval_survives_a_restart() {
+        let root = cell();
+        let plant = world("plant-quality", "ab");
+        let server = start(root.path());
+        let propose = json!({"verb": "event_binding_propose",
+                             "event_map": event_map("plant-quality", &plant),
+                             "binding": binding("plant-quality", &plant)});
+
+        let mut anonymous = propose.clone();
+        anonymous["request_id"] = json!("p-0");
+        let out = send(root.path(), &anonymous);
+        assert_eq!(out["error_class"], "identity_required", "{out}");
+        let out = send(root.path(), &by("intruder", propose.clone(), "p-0"));
+        assert_eq!(out["error_class"], "identity_not_bound", "{out}");
+        assert!(!root.path().join("world-event-maps").exists());
+
+        let request = by("operator_local", propose, "p-1");
+        let first = send(root.path(), &request);
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(send(root.path(), &request), first);
+        let digest = first["proposal_digest"].as_str().unwrap().to_string();
+
+        let decide = decide_request(&digest, "approve", None);
+        let out = send(root.path(), &by("intruder", decide.clone(), "d-1"));
+        assert_eq!(out["error_class"], "identity_not_bound", "{out}");
+        let request = by("operator_local", decide, "d-2");
+        let approved = send(root.path(), &request);
+        assert_eq!(approved["state"], "in_force", "{approved}");
+        assert_eq!(send(root.path(), &request), approved);
+        assert_eq!(decisions_in_ledger(root.path()), 2);
+
+        drop(server);
+        let _server = start(root.path());
+        assert_eq!(send(root.path(), &request), approved);
+        let out = send(root.path(), &json!({"verb": "event_binding_list"}));
+        assert_eq!(out["worlds"][0]["in_force"], json!(digest), "{out}");
+        episode_in(root.path(), CASE, &plant, false);
+        assert_eq!(envelopes_of(root.path(), CASE).len(), 1);
+        assert_eq!(decisions_in_ledger(root.path()), 2);
+    }
 }

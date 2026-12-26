@@ -1,31 +1,31 @@
 # Current status
 
-**Status revision:** 626
+**Status revision:** 627
 
-**Stage:** Interaction events for any operator-mapped world
+**Stage:** Event bindings need an authorized approval
 
-**Summary:** The interaction emitter is no longer limited to the godspeed-fde-sop world. An operator installs a DomainForge event map and an approved binding under <cell root>/world-event-maps/<world digest>/. The built-in FDE rows go through the same lookup and cannot be overridden. Every refusal is recorded on the unmapped gap row, and a map installed later yields one event per record on the case's next delivery or recovery pass.
+**Summary:** A world-event binding now has effect only while an approval by an authenticated, authorized person stands in the event-bindings ledger (ADR-019). New protected verbs event_binding_propose and event_binding_decide, read-only event_binding_list, and the deny-by-default policy surface event_bindings. binding.json files placed by hand are ignored.
 
 **Verified:**
 
-- conformance_interaction_events: 18 passed
-- conformance_fde_scenarios: 57 passed, 1 ignored
-- interaction_events unit tests: 2 passed; clippy -p sea-forge-server --all-targets -D warnings and cargo fmt --check clean
+- conformance_interaction_events: 33 passed
+- conformance_sfwp: 30 passed
+- sea-forge-server lib tests: 276 passed, 1 ignored; sea-forge-authority lib tests: 67 passed
+- clippy -D warnings for both crates and cargo fmt --check clean
 
 **Limits:**
 
-- The full sea-forge-server suite was not run locally; it runs in CI.
-- Nothing was run against a real DomainForge projection; the file shapes follow the written contract.
-- approved_by is recorded, not authenticated: the files are trusted as far as write access to the cell root is.
-- A late map resolves a case's gaps only when that case is next delivered or recovered.
+- The full suite was not run locally; it runs in CI.
+- The event-bindings ledger entries are hash-chained but not signed, so someone who can rewrite the ledger files can forge an approval. ADR-019 Limits says a signing key is also needed; that needs a decision.
+- A self-approval given under sole_operator keeps standing if sole_operator is later turned off, while the role keeps approve.
 
-**Next:** Open the pull request and let CI run the full suite, then try a map projected by DomainForge.
+**Next:** Lead review of the branch before push.
 
 **Evidence:**
 
-- crates/sea-forge-server/src/sfwp/world_event_map.rs
+- crates/sea-forge-server/src/sfwp/event_bindings.rs
 - crates/sea-forge-server/tests/conformance_interaction_events.rs
 
-**Spec:** crates/sea-forge-server/src/sfwp/world_event_map.rs
+**Spec:** docs/decisions/ADR-019-event-binding-authority.md
 
 **Ledger:** .agents/OBSERVED_DEBT.md

@@ -58,6 +58,16 @@ approvals, delegations, event streaming, readiness, and precondition guards.
   (`correlation.rs:payload_hash`), `RequestCorrelationStore`
   (`correlation.rs:RequestCorrelationStore`), `RequestStatus`,
   `RequestRecord`, `DedupeVerdict`.
+- Event bindings (ADR-019): `event_bindings.rs`. A binding says which record
+  means which declared step of an organization's world.
+  - `event_binding_propose {event_map, binding, request_id}` checks the two
+    documents, stores them and records who proposed them. Protected.
+  - `event_binding_decide {proposal_digest, decision, expected_in_force,
+    reason, request_id}` approves, refuses or withdraws. Protected.
+  - `event_binding_list` shows each world's proposals, their state, and who
+    acted when. It shows no content.
+  - `world_event_map.rs` reads only the binding that stands approved. The cell's
+    active policy says who may act (`policy_surfaces.event_bindings`).
 - Thoth read-only surface: `thoth.rs` (answer views built over
   `sea-forge-thoth` service results).
 - Internal codec: `continuation_codec` (private; continuation-key encoding).
@@ -77,6 +87,8 @@ approvals, delegations, event streaming, readiness, and precondition guards.
   lengths (`mod.rs:MAX_RECORD_BYTES`).
 - Precondition evaluation is bounded: at most `MAX_PRECONDITION_RECORDS` (16)
   records per guard (`precondition.rs:MAX_PRECONDITION_RECORDS`).
+- A binding has effect only while an approval by an authorized person stands in
+  the `event-bindings` ledger. Files alone have no effect.
 - Views are read-only projections over the cell directory; only
   `case_mutations` and `events.rs:append_event` mutate case state, and every
   mutation must pass authority/precondition checks at the server layer.
@@ -88,6 +100,8 @@ approvals, delegations, event streaming, readiness, and precondition guards.
   (`mod.rs:MAX_RECORD_BYTES`, `run_views.rs`, `case_views.rs`).
 - Disk writes (append): `events.rs:append_event` appends frames to the events
   ledger via `LedgerStream` (`events.rs:open_events_ledger`).
+- `event_bindings.rs` writes proposed documents under
+  `<root>/world-event-maps/` and appends to the `event-bindings` ledger.
 - Mutations (`case_mutations.rs`) drive case state transitions that the server
   persists to the cell's ledger and case files.
 
