@@ -20,6 +20,8 @@ for i, r in said.items():
     e = [x for x in r.get("evidence", []) if x.get("kind") in need[i]]
     lacks = [k for k in need[i] if k not in {x["kind"] for x in e}]
     ok = r["verdict"] == "pass" and not lacks and all(c.get("proved") is True for c in r.get("clauses", []))
+    if s[i].get("accepted_by") and ok and s[i].get("revision") == sys.argv[2]: continue  # accepted at this very revision
+    for k in ("accepted_by", "accepted_at"): s[i][k] = None  # what was accepted is not what was checked now
     s[i].update(status="FAILED" if r["verdict"] == "fail" else "IMPLEMENTED BUT UNVERIFIED" if ok else "PARTIALLY IMPLEMENTED",
                 evidence=e, implemented_by="Claude Opus 5.6", evidence_by="GitHub Actions and the runs named in the evidence", revision=sys.argv[2],
                 verified_by="gpt-6.3-astra through codex, read-only" if ok else None, missing=r.get("missing") or None)

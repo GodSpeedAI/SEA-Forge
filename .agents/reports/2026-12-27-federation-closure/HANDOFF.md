@@ -1,6 +1,6 @@
 # Continue here
 
-**State: incomplete.** Independent checking of the 123 requirements has begun. An independent model judged the 73 that need only code, tests or the running programs: **3 pass** (TWIN-6, ORCH-6, HUM-3, waiting for the owner to accept them), **27 fail**, **43 not proved**. The other 50 have not been judged. 0 are settled. To hand this to a new agent, paste `START-PROMPT.md`.
+**State: incomplete.** Independent checking of the 123 requirements has begun. An independent model judged the 73 that need only code, tests or the running programs: **3 pass** (TWIN-6, ORCH-6, HUM-3, accepted by the owner), **27 fail**, **43 not proved**. The other 50 have not been judged. 3 of 123 are settled. To hand this to a new agent, paste `START-PROMPT.md`.
 
 The remaining work is GodSpeedAI/SEA-Forge **#305** with its open tickets. Closed: #306, #307, #309, #310, #311. Each ticket's newest comment says what was done, what was found and what is left.
 

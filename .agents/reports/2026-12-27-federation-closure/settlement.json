@@ -89,7 +89,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A reference .sea model containing every required kind, a trace showing each kind reaches its runtime consumer, and a passing integration run using the actual source text and DomainForge with both products. The run must compare the model digests and demonstrate rejection of invalid source. Matching copied JSON fixtures cannot establish those claims."
+  "missing": "A reference .sea model containing every required kind, a trace showing each kind reaches its runtime consumer, and a passing integration run using the actual source text and DomainForge with both products. The run must compare the model digests and demonstrate rejection of invalid source. Matching copied JSON fixtures cannot establish those claims.",
+  "accepted_at": null
  },
  "TWIN-2": {
   "status": "FAILED",
@@ -137,7 +138,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Execution-derived commitments and attributable resource use, plus a run comparing all five displayed categories against the same team's underlying records before and after execution. Attempt edits to every derived field and verify persisted records and a freshly loaded view remain unchanged. The Horizon improvement test uses a stand-in Workbench and real local storage, so it establishes only a narrow rejection."
+  "missing": "Execution-derived commitments and attributable resource use, plus a run comparing all five displayed categories against the same team's underlying records before and after execution. Attempt edits to every derived field and verify persisted records and a freshly loaded view remain unchanged. The Horizon improvement test uses a stand-in Workbench and real local storage, so it establishes only a narrow rejection.",
+  "accepted_at": null
  },
  "TWIN-3": {
   "status": "FAILED",
@@ -180,7 +182,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Mandatory provenance across all served organizational facts, correction of predicted proposal conflicts labelled observed, and populated tests covering all four standings in agent responses and human views. Persistence and settlement tests must demonstrate that simulated and inferred data cannot be promoted through any supported path."
+  "missing": "Mandatory provenance across all served organizational facts, correction of predicted proposal conflicts labelled observed, and populated tests covering all four standings in agent responses and human views. Persistence and settlement tests must demonstrate that simulated and inferred data cannot be promoted through any supported path.",
+  "accepted_at": null
  },
  "TWIN-4": {
   "status": "FAILED",
@@ -218,7 +221,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "An accessible orchestrator simulation operation and a passing run exercising it alongside the human operation. Repeat the same change against differing real execution histories, compare consequences, and verify unchanged live records for both callers. The Horizon test uses SQLite with a simulated Workbench client. The browser simulation is marked skip in results/horizon-ci-8b68cbf-test--shard-2-.txt:433."
+  "missing": "An accessible orchestrator simulation operation and a passing run exercising it alongside the human operation. Repeat the same change against differing real execution histories, compare consequences, and verify unchanged live records for both callers. The Horizon test uses SQLite with a simulated Workbench client. The browser simulation is marked skip in results/horizon-ci-8b68cbf-test--shard-2-.txt:433.",
+  "accepted_at": null
  },
  "TWIN-5": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -246,10 +250,11 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing deterministic test of the permission rule and returned data shape, plus integration assertions for actual team identities, duties, capabilities and limits received by a permitted agent. An unauthorized and a revoked agent must attempt the operation directly and receive no organizational data. The Horizon test checks outgoing permission terms only. The final-version journey repeat in results/ticket-313.md:92 explicitly leaves journey G unproved."
+  "missing": "A passing deterministic test of the permission rule and returned data shape, plus integration assertions for actual team identities, duties, capabilities and limits received by a permitted agent. An unauthorized and a revoked agent must attempt the operation directly and receive no organizational data. The Horizon test checks outgoing permission terms only. The final-version journey repeat in results/ticket-313.md:92 explicitly leaves journey G unproved.",
+  "accepted_at": null
  },
  "TWIN-6": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "VERIFIED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
   "evidence": [
@@ -292,9 +297,10 @@
   "implemented_by": "Claude Opus 5.6",
   "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": "gpt-6.3-astra through codex, read-only",
-  "accepted_by": null,
+  "accepted_by": "the owner",
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": null
+  "missing": null,
+  "accepted_at": "2026-12-27T23:03Z"
  },
  "MAND-1": {
   "status": "FAILED",
@@ -337,7 +343,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Require every specified rule explicitly and reject each omission. Enforce mandate evidence requirements at settlement. Provide deterministic and integration assertions for each rule, including omitted payment, intervention, end, envelope and evidence rules, and a settlement attempt with unmet evidence."
+  "missing": "Require every specified rule explicitly and reject each omission. Enforce mandate evidence requirements at settlement. Provide deterministic and integration assertions for each rule, including omitted payment, intervention, end, envelope and evidence rules, and a settlement attempt with unmet evidence.",
+  "accepted_at": null
  },
  "MAND-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -370,7 +377,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing deterministic test without real services that maps two event identities to distinct cases and verifies that settling either case leaves the other's settlement independent. The integration evidence does not replace this required evidence kind."
+  "missing": "A passing deterministic test without real services that maps two event identities to distinct cases and verifies that settling either case leaves the other's settlement independent. The integration evidence does not replace this required evidence kind.",
+  "accepted_at": null
  },
  "MAND-3": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -413,7 +421,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A real run on the stated revision with a model-capable team, recorded start and end times for dormancy, and provider call counts establishing zero calls throughout that interval. Record the same team's response to non-matching and matching events. The ticket's aggregate model-call counts do not establish idle consumption."
+  "missing": "A real run on the stated revision with a model-capable team, recorded start and end times for dormancy, and provider call counts establishing zero calls throughout that interval. Record the same team's response to non-matching and matching events. The ticket's aggregate model-call counts do not establish idle consumption.",
+  "accepted_at": null
  },
  "MAND-4": {
   "status": "FAILED",
@@ -456,7 +465,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Bind fresh authority to the applicable expiry, termination or revision so an earlier approval cannot silently bypass a later restriction. Preserve old terms beyond the 20-entry history cap. Add deterministic and integration tests covering pre-existing approvals, revision during an open case, enforcement at its next step and retention across more than 20 revisions."
+  "missing": "Bind fresh authority to the applicable expiry, termination or revision so an earlier approval cannot silently bypass a later restriction. Preserve old terms beyond the 20-entry history cap. Add deterministic and integration tests covering pre-existing approvals, revision during an open case, enforcement at its next step and retention across more than 20 revisions.",
+  "accepted_at": null
  },
  "MAND-5": {
   "status": "MISSING",
@@ -516,7 +526,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Reject mixed evidence containing missing or mismatched citations even when three other citations qualify. Establish that the comparison supports the proposed concern. Add deterministic proposal-level tests and integration assertions for those cases. The deterministic comparison test alone does not establish proposal refusal. Workbench-generated proposals also bypass the minimum and comparison checks through found=true."
+  "missing": "Reject mixed evidence containing missing or mismatched citations even when three other citations qualify. Establish that the comparison supports the proposed concern. Add deterministic proposal-level tests and integration assertions for those cases. The deterministic comparison test alone does not establish proposal refusal. Workbench-generated proposals also bypass the minimum and comparison checks through found=true.",
+  "accepted_at": null
  },
  "MAND-8": {
   "status": "FAILED",
@@ -549,7 +560,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Compute and record all five answers before recording a proposal. Make the authority answer agree with the actual decision for delegated temporary work. Add independent deterministic tests of all five rules and integration assertions comparing the persisted answers with the resulting actions. The existing examples establish a majority without duty creation only for the demonstrated scenarios."
+  "missing": "Compute and record all five answers before recording a proposal. Make the authority answer agree with the actual decision for delegated temporary work. Add independent deterministic tests of all five rules and integration assertions comparing the persisted answers with the resulting actions. The existing examples establish a majority without duty creation only for the demonstrated scenarios.",
+  "accepted_at": null
  },
  "MAND-9": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -582,7 +594,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Add deterministic tests of delegated retirement, tightening and widening classification. The available deterministic test covers stale revisions only. Read back the automatic retirement's persisted ended status, reason and approval record, and verify that wider changes remain unapplied pending a person's answer."
+  "missing": "Add deterministic tests of delegated retirement, tightening and widening classification. The available deterministic test covers stale revisions only. Read back the automatic retirement's persisted ended status, reason and approval record, and verify that wider changes remain unapplied pending a person's answer.",
+  "accepted_at": null
  },
  "MAND-10": {
   "status": "MISSING",
@@ -648,7 +661,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A deterministic persistence and restoration test, plus a full process restart run at f8593fb with a pre-existing team, active mandate and populated history. Compare team and mandate IDs, bindings, duty terms, prior case identities and history before and after restart. The release ticket explicitly leaves standing-duty upgrades untested."
+  "missing": "A deterministic persistence and restoration test, plus a full process restart run at f8593fb with a pre-existing team, active mandate and populated history. Compare team and mandate IDs, bindings, duty terms, prior case identities and history before and after restart. The release ticket explicitly leaves standing-duty upgrades untested.",
+  "accepted_at": null
  },
  "ORCH-3": {
   "status": "FAILED",
@@ -691,7 +705,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Support and demonstrate replacement of the actual lead during unfinished work. Enforce current-holder authority independently of a stale digest. Add deterministic and integration tests applying different replacement limits to the original case, explicitly delivering and rejecting the former worker's result and former lead's command, and confirming continuity. The existing Orchestrator transfer test has no ongoing case, and the deterministic test covers movement preconditions only."
+  "missing": "Support and demonstrate replacement of the actual lead during unfinished work. Enforce current-holder authority independently of a stale digest. Add deterministic and integration tests applying different replacement limits to the original case, explicitly delivering and rejecting the former worker's result and former lead's command, and confirming continuity. The existing Orchestrator transfer test has no ongoing case, and the deterministic test covers movement preconditions only.",
+  "accepted_at": null
  },
  "ORCH-4": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -734,7 +749,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing case with exclusively Expert role holders, including an independent Expert settler, that reaches done through the common institution lifecycle. The deterministic evidence also needs to cover that configuration's settlement rules. Program-only execution cannot establish agent-only settlement."
+  "missing": "A passing case with exclusively Expert role holders, including an independent Expert settler, that reaches done through the common institution lifecycle. The deterministic evidence also needs to cover that configuration's settlement rules. Program-only execution cannot establish agent-only settlement.",
+  "accepted_at": null
  },
  "ORCH-5": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -767,10 +783,11 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A fixed-input, service-free test of formation and dissolution authority, and an integration run initiated through an actual orchestrator return that completes the lifecycle. Resolve the authorized dissolution issue explicitly left open in ticket-307, then verify that direct, delegated and scheduled work cannot start after retirement while the record remains readable."
+  "missing": "A fixed-input, service-free test of formation and dissolution authority, and an integration run initiated through an actual orchestrator return that completes the lifecycle. Resolve the authorized dissolution issue explicitly left open in ticket-307, then verify that direct, delegated and scheduled work cannot start after retirement while the record remains readable.",
+  "accepted_at": null
  },
  "ORCH-6": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "VERIFIED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts, plan.ts; src/experts/",
   "evidence": [
@@ -818,9 +835,10 @@
   "implemented_by": "Claude Opus 5.6",
   "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": "gpt-6.3-astra through codex, read-only",
-  "accepted_by": null,
+  "accepted_by": "the owner",
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": null
+  "missing": null,
+  "accepted_at": "2026-12-27T23:03Z"
  },
  "ORCH-7": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -879,7 +897,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "An integration run connecting an actual repository change and a due schedule to the enabled production evaluator, with exactly one resulting case per trigger in the owning institution. Separate Git-reader and manually driven evaluator tests leave that connection unproved. Service-free deterministic coverage of event matching and deduplication is also missing. results/ticket-313.md:92 explicitly leaves journey B unproved on the requested revisions."
+  "missing": "An integration run connecting an actual repository change and a due schedule to the enabled production evaluator, with exactly one resulting case per trigger in the owning institution. Separate Git-reader and manually driven evaluator tests leave that connection unproved. Service-free deterministic coverage of event matching and deduplication is also missing. results/ticket-313.md:92 explicitly leaves journey B unproved on the requested revisions.",
+  "accepted_at": null
  },
  "NERV-2": {
   "status": "FAILED",
@@ -947,7 +966,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Enforce the remaining spending allowance before and during work, including delegated and concurrent assignments. The existing exhausted-token test injects an already exhausted counter and cannot establish a hard spending ceiling. Add deterministic and integration checks at the depth and spending boundaries, trace every accepted event through completion or recorded disposition, and supply an f8593fb idle measurement with instrumented model-call counts. The older ticket-314 measurement cannot establish the requested revision's behavior."
+  "missing": "Enforce the remaining spending allowance before and during work, including delegated and concurrent assignments. The existing exhausted-token test injects an already exhausted counter and cannot establish a hard spending ceiling. Add deterministic and integration checks at the depth and spending boundaries, trace every accepted event through completion or recorded disposition, and supply an f8593fb idle measurement with instrumented model-call counts. The older ticket-314 measurement cannot establish the requested revision's behavior.",
+  "accepted_at": null
  },
  "NERV-3": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -970,7 +990,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Separate deterministic evidence for the three sensing and deduplication rules. The passing test asserts exact case counts across repeated evaluations with a listening mandate, but uses a real Workbench server and store (workbench/test/expert-helpers.ts:69 and workbench/test/standing-helpers.ts:39-50). It qualifies as integration. No passing service-free test covering these three rules was found."
+  "missing": "Separate deterministic evidence for the three sensing and deduplication rules. The passing test asserts exact case counts across repeated evaluations with a listening mandate, but uses a real Workbench server and store (workbench/test/expert-helpers.ts:69 and workbench/test/standing-helpers.ts:39-50). It qualifies as integration. No passing service-free test covering these three rules was found.",
+  "accepted_at": null
  },
  "NERV-4": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -998,7 +1019,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing deterministic test reconstructing all three kinds of state solely from case records, and an integration test that establishes the messages are gone before reading back the request, commitment and settlement. The existing assertions establish case relationships and returned results only."
+  "missing": "A passing deterministic test reconstructing all three kinds of state solely from case records, and an integration test that establishes the messages are gone before reading back the request, commitment and settlement. The existing assertions establish case relationships and returned results only.",
+  "accepted_at": null
  },
  "NERV-5": {
   "status": "FAILED",
@@ -1041,7 +1063,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The shared Team transcript implementation contradicts the conversation-exclusion clause. It needs separation of addressed Expert traffic from the human transcript, deterministic exclusion tests, and a multi-team integration and browser run that inventories the messages, checks both human surfaces and opens every message through inspection. The final-revision journey report in results/ticket-313.md does not report these checks."
+  "missing": "The shared Team transcript implementation contradicts the conversation-exclusion clause. It needs separation of addressed Expert traffic from the human transcript, deterministic exclusion tests, and a multi-team integration and browser run that inventories the messages, checks both human surfaces and opens every message through inspection. The final-revision journey report in results/ticket-313.md does not report these checks.",
+  "accepted_at": null
  },
  "FED-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1095,7 +1118,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A service-free deterministic test of exact-request binding and authorization ordering, plus a run with SEA-Forge 0118350 that checks both committed allow entries against the actual request and establishes their presence before transmission and execution respectively. The simulated-authority test compares allows and request claims after completion. The live CI job pins 069f719. The two-machine report in results/ticket-312.md explicitly used an earlier Workbench revision, c7345130, and supplies no paired allow entries or timing proof."
+  "missing": "A service-free deterministic test of exact-request binding and authorization ordering, plus a run with SEA-Forge 0118350 that checks both committed allow entries against the actual request and establishes their presence before transmission and execution respectively. The simulated-authority test compares allows and request claims after completion. The live CI job pins 069f719. The two-machine report in results/ticket-312.md explicitly used an earlier Workbench revision, c7345130, and supplies no paired allow entries or timing proof.",
+  "accepted_at": null
  },
  "FED-3": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1133,7 +1157,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The live scenario establishes the refusal behavior on the CI stack, whose SEA-Forge pin is 069f719 rather than the supplied 0118350. A live result on 0118350 and independent service-free deterministic evidence of the receiving denial rule are still needed. The simulated-authority journey uses real servers and HTTP (workbench/test/cell-helpers.ts:14-45). The earlier run in results/ticket-312.md cannot establish the supplied revisions."
+  "missing": "The live scenario establishes the refusal behavior on the CI stack, whose SEA-Forge pin is 069f719 rather than the supplied 0118350. A live result on 0118350 and independent service-free deterministic evidence of the receiving denial rule are still needed. The simulated-authority journey uses real servers and HTTP (workbench/test/cell-helpers.ts:14-45). The earlier run in results/ticket-312.md cannot establish the supplied revisions.",
+  "accepted_at": null
  },
  "FED-4": {
   "status": "FAILED",
@@ -1166,7 +1191,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The implementation must refuse a request explicitly naming another team without opening any case. Separate deterministic tests and live SEA-Forge tests must establish wrong-team refusal, excess-scope refusal and preservation of scope through handoff. The cited HTTP tests use real Workbench applications with an in-memory authority, as shown in workbench/test/cell-helpers.ts:28-41,79-85."
+  "missing": "The implementation must refuse a request explicitly naming another team without opening any case. Separate deterministic tests and live SEA-Forge tests must establish wrong-team refusal, excess-scope refusal and preservation of scope through handoff. The cited HTTP tests use real Workbench applications with an in-memory authority, as shown in workbench/test/cell-helpers.ts:28-41,79-85.",
+  "accepted_at": null
  },
  "FED-5": {
   "status": "FAILED",
@@ -1199,7 +1225,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Prevent reuse of an unstarted step's permit after revocation. The passing gate test ages permits by ten minutes, leaving the five-minute reuse window untested. Supply independent deterministic tests and live SEA-Forge revocation and expiry tests that count subsequent starts and check both sides' reasons, including interruption between saving permission and starting work. Ticket-312.md:23-27 concerns an earlier revision and records a reporting limitation."
+  "missing": "Prevent reuse of an unstarted step's permit after revocation. The passing gate test ages permits by ten minutes, leaving the five-minute reuse window untested. Supply independent deterministic tests and live SEA-Forge revocation and expiry tests that count subsequent starts and check both sides' reasons, including interruption between saving permission and starting work. Ticket-312.md:23-27 concerns an earlier revision and records a reporting limitation.",
+  "accepted_at": null
  },
  "FED-6": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1232,7 +1259,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Provide independent deterministic tests and a live test retaining the escalation policy throughout. Verify one consumed approval, exactly one execution after repeated delivery, and refusal when that approval is presented for another request. The substitute authority implements its own approval binding and consumption in workbench/test/support/seaForgeBook.ts:22-37. Neither excluded J-CELL-GATE test was used."
+  "missing": "Provide independent deterministic tests and a live test retaining the escalation policy throughout. Verify one consumed approval, exactly one execution after repeated delivery, and refusal when that approval is presented for another request. The substitute authority implements its own approval binding and consumption in workbench/test/support/seaForgeBook.ts:22-37. Neither excluded J-CELL-GATE test was used.",
+  "accepted_at": null
  },
  "FED-7": {
   "status": "FAILED",
@@ -1265,7 +1293,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The asking cell needs verifiable binding of the actual executing ledger records to the request, including their existence and integrity. Supply independent fixed-input tests and a live run rejecting correctly signed results with nonexistent, altered or substituted records whose reference fields remain syntactically valid. Ticket-312.md:16-27 reports successful settlement on c7345130, without those rejection checks."
+  "missing": "The asking cell needs verifiable binding of the actual executing ledger records to the request, including their existence and integrity. Supply independent fixed-input tests and a live run rejecting correctly signed results with nonexistent, altered or substituted records whose reference fields remain syntactically valid. Ticket-312.md:16-27 reports successful settlement on c7345130, without those rejection checks.",
+  "accepted_at": null
  },
  "FED-8": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1298,7 +1327,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Provide independent deterministic replay tests and a successful live run on f8593fb with abrupt process kills of each side at all three specified points. Replay both requests and completed results through the receiving applications. For every scenario, independently count durable cases, actual consequential effects and real ledger settlements. Ticket-312.md:20-27 covers only a working-side kill on c7345130. Ticket-313.md:76,92 records an earlier success and an inconclusive target-revision repeat."
+  "missing": "Provide independent deterministic replay tests and a successful live run on f8593fb with abrupt process kills of each side at all three specified points. Replay both requests and completed results through the receiving applications. For every scenario, independently count durable cases, actual consequential effects and real ledger settlements. Ticket-312.md:20-27 covers only a working-side kill on c7345130. Ticket-313.md:76,92 records an earlier success and an inconclusive target-revision repeat.",
+  "accepted_at": null
  },
  "FED-9": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1331,7 +1361,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing deterministic test without real services for unavailable authority, permit scope, expiry and enforcement. A live outage test must attempt fresh work while SEA-Forge is down, inspect the waiting state during the outage, verify recovery, and establish that offline execution cannot exceed or outlive its enforceable decision. The simulated-authority tests use real Workbench servers and storage, so they do not supply the separate deterministic evidence."
+  "missing": "A passing deterministic test without real services for unavailable authority, permit scope, expiry and enforcement. A live outage test must attempt fresh work while SEA-Forge is down, inspect the waiting state during the outage, verify recovery, and establish that offline execution cannot exceed or outlive its enforceable decision. The simulated-authority tests use real Workbench servers and storage, so they do not supply the separate deterministic evidence.",
+  "accepted_at": null
  },
  "FED-10": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1370,7 +1401,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The missing-record recovery path must preserve enough information to notify the peer when the requester loses its case. Passing tests must actually remove previously accepted case records on each side and verify the other Workbench records the loss. The deterministic retry test establishes acknowledgement handling only."
+  "missing": "The missing-record recovery path must preserve enough information to notify the peer when the requester loses its case. Passing tests must actually remove previously accepted case records on each side and verify the other Workbench records the loss. The deterministic retry test establishes acknowledgement handling only.",
+  "accepted_at": null
  },
  "FED-12": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1398,7 +1430,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Deterministic allocation, expiry and reacquisition tests without real services. The duplicate-resource invitation test covers input validation only. Integration assertions must establish exclusive ownership across local and remote claimants after release, including a returning former holder and competing reacquisition."
+  "missing": "Deterministic allocation, expiry and reacquisition tests without real services. The duplicate-resource invitation test covers input validation only. Integration assertions must establish exclusive ownership across local and remote claimants after release, including a returning former holder and competing reacquisition.",
+  "accepted_at": null
  },
  "FED-13": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1421,7 +1454,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Separate passing deterministic tests with fixed inputs and no real services for withdrawal, expiry, renewal and preservation of team definitions. The passing boundary test uses a real Workbench host, storage and HTTP client, as shown in workbench/test/cell-helpers.ts:49-65,79-85. Its simulated authority and edited expiry do not make it a service-free test."
+  "missing": "Separate passing deterministic tests with fixed inputs and no real services for withdrawal, expiry, renewal and preservation of team definitions. The passing boundary test uses a real Workbench host, storage and HTTP client, as shown in workbench/test/cell-helpers.ts:49-65,79-85. Its simulated authority and edited expiry do not make it a service-free test.",
+  "accepted_at": null
  },
  "FED-14": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1444,7 +1478,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A deterministic test for model invariance under topology changes, plus a run showing the same team executing on two real cells and the moved role executing on its destination. Compare defined institution.worldRef and institution.manifestDigest values before and after every change. results/ticket-312.md:16-27 reports an earlier revision and does not demonstrate these topology changes. The matching-revision repeat in results/ticket-313.md reports that D/E timed out."
+  "missing": "A deterministic test for model invariance under topology changes, plus a run showing the same team executing on two real cells and the moved role executing on its destination. Compare defined institution.worldRef and institution.manifestDigest values before and after every change. results/ticket-312.md:16-27 reports an earlier revision and does not demonstrate these topology changes. The matching-revision repeat in results/ticket-313.md reports that D/E timed out.",
+  "accepted_at": null
  },
  "FED-15": {
   "status": "FAILED",
@@ -1472,7 +1507,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Reject expired discovery permissions before returning offer details and prevent placement from remotely withdrawn cached offers. Supply deterministic freshness, authorization and placement tests, including withdrawal without restarting, and a discovery-to-placement run with real SEA-Forge. The passing HTTP test uses in-memory authority substitutes at workbench/test/cell-helpers.ts:28-42 and workbench/test/support/seaForgeBook.ts:1-3. Ticket 312 reports an earlier revision and does not establish these discovery guarantees."
+  "missing": "Reject expired discovery permissions before returning offer details and prevent placement from remotely withdrawn cached offers. Supply deterministic freshness, authorization and placement tests, including withdrawal without restarting, and a discovery-to-placement run with real SEA-Forge. The passing HTTP test uses in-memory authority substitutes at workbench/test/cell-helpers.ts:28-42 and workbench/test/support/seaForgeBook.ts:1-3. Ticket 312 reports an earlier revision and does not establish these discovery guarantees.",
+  "accepted_at": null
  },
  "FED-16": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1500,7 +1536,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Supply the authoritative ten properties, a passing assertion-level mapping for each, deterministic rule tests, a sustained disconnection with independently verified queues and recovery on both sides, and a third running cell. Supply the NATS/JetStream decision record tied to those results and evidence of fixes and retests for identified gaps. Ticket 312 explicitly limits its two-machine run to c7345130 before the final fixes."
+  "missing": "Supply the authoritative ten properties, a passing assertion-level mapping for each, deterministic rule tests, a sustained disconnection with independently verified queues and recovery on both sides, and a third running cell. Supply the NATS/JetStream decision record tied to those results and evidence of fixes and retests for identified gaps. Ticket 312 explicitly limits its two-machine run to c7345130 before the final fixes.",
+  "accepted_at": null
  },
  "HUM-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1538,7 +1575,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Establish the M1 section 9 mapping and provide running-system tests for judgment, blocked work, exception, permission, clash, change, discovery and risk. Each must assert generation, unique presentation, successful resolution and removal. Provide a review covering all decision surfaces and ruling out independently maintained decision lists."
+  "missing": "Establish the M1 section 9 mapping and provide running-system tests for judgment, blocked work, exception, permission, clash, change, discovery and risk. Each must assert generation, unique presentation, successful resolution and removal. Provide a review covering all decision surfaces and ruling out independently maintained decision lists.",
+  "accepted_at": null
  },
  "HUM-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1552,7 +1590,7 @@
   "revision": null
  },
  "HUM-3": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "VERIFIED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Horizon src/ui/desk/organization/; Horizon src/ui/desk/views/Decide.tsx",
   "evidence": [
@@ -1580,9 +1618,10 @@
   "implemented_by": "Claude Opus 5.6",
   "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": "gpt-6.3-astra through codex, read-only",
-  "accepted_by": null,
+  "accepted_by": "the owner",
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": null
+  "missing": null,
+  "accepted_at": "2026-12-27T23:03Z"
  },
  "HUM-4": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1643,7 +1682,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A joint integration run on f8593fb and 8b68cbf against one real Workbench store. Create or modify a mandate through Horizon, assert the same identifier and changed values in Workbench, then change it through Workbench and verify the refreshed Horizon record. The available journey and release tickets do not report those checks."
+  "missing": "A joint integration run on f8593fb and 8b68cbf against one real Workbench store. Create or modify a mandate through Horizon, assert the same identifier and changed values in Workbench, then change it through Workbench and verify the refreshed Horizon record. The available journey and release tickets do not report those checks.",
+  "accepted_at": null
  },
  "HUM-8": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1702,7 +1742,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Enforce separation using authenticated human identities as well as declared participants. Prove refusal when one actual actor answers differently named roles locally and across teams. Supply a passing cross-machine negative test with overlapping workers and a distinct-worker positive control. Neither excluded J-CELL-GATE test was relied on."
+  "missing": "Enforce separation using authenticated human identities as well as declared participants. Prove refusal when one actual actor answers differently named roles locally and across teams. Supply a passing cross-machine negative test with overlapping workers and a distinct-worker positive control. Neither excluded J-CELL-GATE test was relied on.",
+  "accepted_at": null
  },
  "EVID-2": {
   "status": "IMPLEMENTED BUT UNVERIFIED",
@@ -1751,7 +1792,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Remove the unconditional done-to-settled conversion. Review every persisted record, event, projection and user-facing view against all five distinctions. Supply deterministic and integration tests covering independent states, including completed work with pending or rejected settlement, settlement without acceptance, and permission without completion. The passing tests cover individual paths and do not establish the universal claim."
+  "missing": "Remove the unconditional done-to-settled conversion. Review every persisted record, event, projection and user-facing view against all five distinctions. Supply deterministic and integration tests covering independent states, including completed work with pending or rejected settlement, settlement without acceptance, and permission without completion. The passing tests cover individual paths and do not establish the universal claim.",
+  "accepted_at": null
  },
  "EVID-4": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1794,7 +1836,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Supply a correlated runtime trace for one real settled case showing the pre-work expectation commitment, CEP criterion and revision, RealityTrace observation and evidence references, and settlement. Supply service-free deterministic negative tests and real integration assertions for independent changes to the criterion and observation. The existing negative tests establish narrower protections for expected text and cached evidence."
+  "missing": "Supply a correlated runtime trace for one real settled case showing the pre-work expectation commitment, CEP criterion and revision, RealityTrace observation and evidence references, and settlement. Supply service-free deterministic negative tests and real integration assertions for independent changes to the criterion and observation. The existing negative tests establish narrower protections for expected text and cached evidence.",
+  "accepted_at": null
  },
  "CONF-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1817,7 +1860,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing deterministic test with fixed claims, capacity and authority records must assert exactly one resource matter and its correct decision holder. Both cited tests use withExpertApp, which starts a real server and remote client with temporary storage at workbench/test/expert-helpers.ts:52-80. They therefore supply integration evidence only."
+  "missing": "A passing deterministic test with fixed claims, capacity and authority records must assert exactly one resource matter and its correct decision holder. Both cited tests use withExpertApp, which starts a real server and remote client with temporary storage at workbench/test/expert-helpers.ts:52-80. They therefore supply integration evidence only.",
+  "accepted_at": null
  },
  "CONF-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1845,7 +1889,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Supply a service-free deterministic test with independent purposes and resources, explicit incompatible effects, a traceable twin relation and evidence assertions. Demonstrate the relation arriving from DomainForge and independently remove the relation and effect from the original records, checking withdrawal of the existing finding each time. The passing Workbench fixtures use a real server and storage and cannot satisfy the deterministic evidence requirement."
+  "missing": "Supply a service-free deterministic test with independent purposes and resources, explicit incompatible effects, a traceable twin relation and evidence assertions. Demonstrate the relation arriving from DomainForge and independently remove the relation and effect from the original records, checking withdrawal of the existing finding each time. The passing Workbench fixtures use a real server and storage and cannot satisfy the deterministic evidence requirement.",
+  "accepted_at": null
  },
  "CONF-3": {
   "status": "MISSING",
@@ -1874,7 +1919,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Passing deterministic tests with fixed inputs and no real services for evidence validation, uncertainty and passivity, including priority, repeated reports, yielding and collision with an observed conflict. The passing server-backed journey provides integration evidence only."
+  "missing": "Passing deterministic tests with fixed inputs and no real services for evidence validation, uncertainty and passivity, including priority, repeated reports, yielding and collision with an observed conflict. The passing server-backed journey provides integration evidence only.",
+  "accepted_at": null
  },
  "CONF-5": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1918,7 +1964,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The implementation needs a bounded negotiation with a single terminal settlement or escalation, including repeated and reworded reports. Passing deterministic and integration tests must exercise the boundary, replay an automatically settled priority conflict and count actual agent starts. The current implementation contradicts the required escalation sequence."
+  "missing": "The implementation needs a bounded negotiation with a single terminal settlement or escalation, including repeated and reworded reports. Passing deterministic and integration tests must exercise the boundary, replay an automatically settled priority conflict and count actual agent starts. The current implementation contradicts the required escalation sequence.",
+  "accepted_at": null
  },
  "CONF-7": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1956,7 +2003,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A deterministic case with two distinct teams and assertions for each team's consequences, plus an integration run using the real organizational twin and displaying those consequences as hypothetical. The existing fixture proves two duties of one team. The Workbench hypothetical-duty test concerns discovering a clash, not trying its resolution."
+  "missing": "A deterministic case with two distinct teams and assertions for each team's consequences, plus an integration run using the real organizational twin and displaying those consequences as hypothetical. The existing fixture proves two duties of one team. The Workbench hypothetical-duty test concerns discovering a clash, not trying its resolution.",
+  "accepted_at": null
  },
  "BUR-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2004,7 +2052,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A verified mapping to M1 section 12, passing positive and near-case tests for all ten Workbench findings, assertions of exactly one supported simplification proposal per finding, and a revision-specific run tracing one such proposal through application to recorded before-and-after burden measurements."
+  "missing": "A verified mapping to M1 section 12, passing positive and near-case tests for all ten Workbench findings, assertions of exactly one supported simplification proposal per finding, and a revision-specific run tracing one such proposal through application to recorded before-and-after burden measurements.",
+  "accepted_at": null
  },
  "BUR-2": {
   "status": "FAILED",
@@ -2027,7 +2076,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Enforce the approving person's authority on both answer paths. The ticket acknowledges the missing identity-to-role link. Passing deterministic tests must cover widening, weaker criteria and safeguard removal through standing permission, another team and another cell, including rejection of an unauthorized human approval and verification that protected state remains unchanged. The existing server-backed tests cannot supply the required deterministic evidence."
+  "missing": "Enforce the approving person's authority on both answer paths. The ticket acknowledges the missing identity-to-role link. Passing deterministic tests must cover widening, weaker criteria and safeguard removal through standing permission, another team and another cell, including rejection of an unauthorized human approval and verification that protected state remains unchanged. The existing server-backed tests cannot supply the required deterministic evidence.",
+  "accepted_at": null
  },
  "BUR-3": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2075,7 +2125,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Recorded agreement sufficient to justify delegation, an attributable governed adoption decision, and a revision-identified run connecting the actual sensor, Workbench and release checks through adoption and reversal. The fresh post-reversal event must be real to resolve the stated ticket limit."
+  "missing": "Recorded agreement sufficient to justify delegation, an attributable governed adoption decision, and a revision-identified run connecting the actual sensor, Workbench and release checks through adoption and reversal. The fresh post-reversal event must be real to resolve the stated ticket limit.",
+  "accepted_at": null
  },
  "IMP-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2103,7 +2154,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A demonstrably pre-evaluation freeze covering all required items, verifiable authorized baseline records, and a digest for the adopted candidate's held-out part. The study also needs a traceable relationship between its frozen sensor and the supplied final implementation."
+  "missing": "A demonstrably pre-evaluation freeze covering all required items, verifiable authorized baseline records, and a digest for the adopted candidate's held-out part. The study also needs a traceable relationship between its frozen sensor and the supplied final implementation.",
+  "accepted_at": null
  },
  "IMP-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2136,7 +2188,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The actual M2 section 10 cause list and inspectable records supporting the selected authority diagnosis, including the owner's standing decision and evidence distinguishing agreement from unanswered requests."
+  "missing": "The actual M2 section 10 cause list and inspectable records supporting the selected authority diagnosis, including the owner's standing decision and evidence distinguishing agreement from unanswered requests.",
+  "accepted_at": null
  },
  "IMP-3": {
   "status": "MISSING",
@@ -2180,7 +2233,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A revision-identified bounded real run with attributable approval of the exact change, before-and-after burden and settlement measurements, withdrawal records, and a fresh real release showing that the earlier question returns and automatic starts cease."
+  "missing": "A revision-identified bounded real run with attributable approval of the exact change, before-and-after burden and settlement measurements, withdrawal records, and a fresh real release showing that the earlier question returns and automatic starts cease.",
+  "accepted_at": null
  },
  "SCALE-1": {
   "status": "FAILED",
@@ -2203,7 +2257,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "An instrumented benchmark on f8593fb at all five sizes with authority, evidence and coordination enabled together, complete throughput and separate queue, event and coordination latency distributions, and documented workload-matched comparisons with earlier runs."
+  "missing": "An instrumented benchmark on f8593fb at all five sizes with authority, evidence and coordination enabled together, complete throughput and separate queue, event and coordination latency distributions, and documented workload-matched comparisons with earlier runs.",
+  "accepted_at": null
  },
  "SCALE-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2231,7 +2286,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A revision-matched benchmark and integration run at multiple load levels with real SEA-Forge 0118350 decisions enabled and disabled, reporting latency and resource use separately for authority, evidence and settlement."
+  "missing": "A revision-matched benchmark and integration run at multiple load levels with real SEA-Forge 0118350 decisions enabled and disabled, reporting latency and resource use separately for authority, evidence and settlement.",
+  "accepted_at": null
  },
  "SCALE-3": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2254,7 +2310,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Revision-matched integration runs for all five scenarios at 3,000 or more participants, with scenario-specific latency distributions, recovery and reconciliation times, and event-by-event verification of exactly one intended settlement or accounted-for outcome."
+  "missing": "Revision-matched integration runs for all five scenarios at 3,000 or more participants, with scenario-specific latency distributions, recovery and reconciliation times, and event-by-event verification of exactly one intended settlement or accounted-for outcome.",
+  "accepted_at": null
  },
  "SCALE-4": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2277,7 +2334,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A matched f8593fb run counting messages, reads and writes per verified settled case at 30 and 30,000 participants, with existing-team p95 tracked as teams join. Explain and correct any excessive growth, then repeat the measurements."
+  "missing": "A matched f8593fb run counting messages, reads and writes per verified settled case at 30 and 30,000 participants, with existing-team p95 tracked as teams join. Explain and correct any excessive growth, then repeat the measurements.",
+  "accepted_at": null
  },
  "SCALE-5": {
   "status": "FAILED",
@@ -2305,7 +2363,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Change the benchmark to interleave unauthorized and legitimate traffic, verify specific authorization denials and absence of unauthorized effects, and run against real SEA-Forge. At every size report verified useful independent settlements, cost and human interventions per such settlement, coordination and administrative ratios, and measured processor, memory and storage consumption."
+  "missing": "Change the benchmark to interleave unauthorized and legitimate traffic, verify specific authorization denials and absence of unauthorized effects, and run against real SEA-Forge. At every size report verified useful independent settlements, cost and human interventions per such settlement, coordination and administrative ratios, and measured processor, memory and storage consumption.",
+  "accepted_at": null
  },
  "SCALE-6": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2328,7 +2387,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Measurements establishing the dominant bottleneck, an identified implementation change, comparable before and after integration results, and review plus regression evidence that real authority decisions, independent settlement and recovery guarantees were preserved."
+  "missing": "Measurements establishing the dominant bottleneck, an identified implementation change, comparable before and after integration results, and review plus regression evidence that real authority decisions, independent settlement and recovery guarantees were preserved.",
+  "accepted_at": null
  },
  "JRN-A": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2548,7 +2608,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A dated preregistration and matched before-and-after measurements for all ten items under real concurrent work with both products, 3,000 teams and long histories. Supply actual typing and switching p95 values, tolerance comparisons, delayed-dependency checks and comprehensive idle measurements. The separate ticket run explicitly leaves contention, resource use and before-and-after improvement outstanding."
+  "missing": "A dated preregistration and matched before-and-after measurements for all ten items under real concurrent work with both products, 3,000 teams and long histories. Supply actual typing and switching p95 values, tolerance comparisons, delayed-dependency checks and comprehensive idle measurements. The separate ticket run explicitly leaves contention, resource use and before-and-after improvement outstanding.",
+  "accepted_at": null
  },
  "UX-11": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2591,7 +2652,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A complete changed-screen inventory matched to passing automated accessibility checks in both themes, keyboard-only completion of every journey without programmatic focus shortcuts, and assertions verifying reduced-motion behavior throughout the changed screens in both products. The deterministic label assertion covers only one control."
+  "missing": "A complete changed-screen inventory matched to passing automated accessibility checks in both themes, keyboard-only completion of every journey without programmatic focus shortcuts, and assertions verifying reduced-motion behavior throughout the changed screens in both products. The deterministic label assertion covers only one control.",
+  "accepted_at": null
  },
  "UX-12": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2663,7 +2725,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Merged diffs or equivalent revision-specific evidence tracing each justified extension to the existing shared components, contracts, journeys, benchmark, accessibility and visual checks, guidance and agent design skills. Establish design-system continuity and normal-suite execution of the full set. The broken-screen demonstrations establish detection for the particular injected defects."
+  "missing": "Merged diffs or equivalent revision-specific evidence tracing each justified extension to the existing shared components, contracts, journeys, benchmark, accessibility and visual checks, guidance and agent design skills. Establish design-system continuity and normal-suite execution of the full set. The broken-screen demonstrations establish detection for the particular injected defects.",
+  "accepted_at": null
  },
  "PRIV-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2686,7 +2749,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A dated incident chronology establishing that containment was effective before the first subsequent external model call, including the interval immediately following discovery. The incident record gives a cutoff, and the later journey ticket establishes a subsequent run, but neither establishes uninterrupted ordering."
+  "missing": "A dated incident chronology establishing that containment was effective before the first subsequent external model call, including the interval immediately following discovery. The incident record gives a cutoff, and the later journey ticket establishes a subsequent run, but neither establishes uninterrupted ordering.",
+  "accepted_at": null
  },
  "PRIV-2": {
   "status": "FAILED",
@@ -2724,7 +2788,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Enforce isolation from personal and externally selected configuration on every applicable model path, including the direct harness, and establish the inventory of paths actually used. Supply deterministic tests for configuration isolation and passing provider-side request captures with planted sources and positive controls on those paths. The existing bridge capture was skipped, and the passing digest and authorization tests do not detect downstream context injection."
+  "missing": "Enforce isolation from personal and externally selected configuration on every applicable model path, including the direct harness, and establish the inventory of paths actually used. Supply deterministic tests for configuration isolation and passing provider-side request captures with planted sources and positive controls on those paths. The existing bridge capture was skipped, and the passing digest and authorization tests do not detect downstream context injection.",
+  "accepted_at": null
  },
  "PRIV-3": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -2762,7 +2827,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A passing live test against SEA-Forge 0118350 showing refusal for the wrong provider and the wrong information class, with zero additional requests received. The passing HTTP test substitutes a fixed authority. A deterministic policy test for the provider and class combinations also needs a passing result. The builder's cited bridge at workbench/scripts/opencode-bridge.ts:94-99 checks model cost eligibility only."
+  "missing": "A passing live test against SEA-Forge 0118350 showing refusal for the wrong provider and the wrong information class, with zero additional requests received. The passing HTTP test substitutes a fixed authority. A deterministic policy test for the provider and class combinations also needs a passing result. The builder's cited bridge at workbench/scripts/opencode-bridge.ts:94-99 checks model cost eligibility only.",
+  "accepted_at": null
  },
  "VER-1": {
   "status": "MISSING",
@@ -2806,7 +2872,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The complete eleven-field specification and populated locations for every row, independently traceable approval and change chronology, and a check that detects changes to the published requirements as well as the embedded table."
+  "missing": "The complete eleven-field specification and populated locations for every row, independently traceable approval and change chronology, and a check that detects changes to the published requirements as well as the embedded table.",
+  "accepted_at": null
  },
  "VER-3": {
   "status": "FAILED",
@@ -2849,7 +2916,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Separate, passing final-revision logs for all affected SEA-Forge tests, all required live Workbench suites using SEA-Forge 0118350, remaining cross-repository conformance and regression suites, and a complete skip inventory with reasons and evidence that each required behavior was exercised."
+  "missing": "Separate, passing final-revision logs for all affected SEA-Forge tests, all required live Workbench suites using SEA-Forge 0118350, remaining cross-repository conformance and regression suites, and a complete skip inventory with reasons and evidence that each required behavior was exercised.",
+  "accepted_at": null
  },
  "VER-4": {
   "status": "FAILED",
@@ -2877,7 +2945,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Populate all five attributable roles for each requirement and supply the requested negative check test demonstrating rejection of implementer-only verification. No such passing check test is supplied."
+  "missing": "Populate all five attributable roles for each requirement and supply the requested negative check test demonstrating rejection of implementer-only verification. No such passing check test is supplied.",
+  "accepted_at": null
  },
  "VER-5": {
   "status": "FAILED",
@@ -2910,7 +2979,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "The M2 section 18 specification and final check output with all seven required figures, verification that evidence belongs to the final revisions, an enforced open-material-defect condition, and a complete incomplete-mission report covering every blocker, attempts made and remaining step."
+  "missing": "The M2 section 18 specification and final check output with all seven required figures, verification that evidence belongs to the final revisions, an enforced open-material-defect condition, and a complete incomplete-mission report covering every blocker, attempts made and remaining step.",
+  "accepted_at": null
  },
  "VER-6": {
   "status": "MISSING",
@@ -2965,7 +3035,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A complete inventory of recurring lessons across the repositories, with each lesson mapped to a named test, contract or executable check. Each mapping needs inspection of the actual assertions or enforcement logic and corresponding passing deterministic results. Individual regression tests cannot establish that every recurring lesson is covered."
+  "missing": "A complete inventory of recurring lessons across the repositories, with each lesson mapped to a named test, contract or executable check. Each mapping needs inspection of the actual assertions or enforcement logic and corresponding passing deterministic results. Individual regression tests cannot establish that every recurring lesson is covered.",
+  "accepted_at": null
  },
  "DOC-1": {
   "status": "IMPLEMENTED BUT UNVERIFIED",
@@ -3035,7 +3106,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "Final release PR merge records and required check conclusions tied to the merged commits, reconciliation of the older dependency and verification pins with the intended release combination, and clean regeneration or drift-check results for generated files. The older pins warrant investigation, but their presence alone does not establish that the release policy required upgrading them."
+  "missing": "Final release PR merge records and required check conclusions tied to the merged commits, reconciliation of the older dependency and verification pins with the intended release combination, and clean regeneration or drift-check results for generated files. The older pins warrant investigation, but their presence alone does not establish that the release policy required upgrading them.",
+  "accepted_at": null
  },
  "REL-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -3078,7 +3150,8 @@
   "verified_by": null,
   "accepted_by": null,
   "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
-  "missing": "A revision-specific cross-version run log using published packages and pre-existing teams, standing duties, identifiable cases and nondefault settings. Record the original IDs and values, verify them after upgrade and restart, and explicitly record a newly opened case reaching settlement. The existing ticket excludes duty migration and does not report the required settings comparison or final-revision case settlement."
+  "missing": "A revision-specific cross-version run log using published packages and pre-existing teams, standing duties, identifiable cases and nondefault settings. Record the original IDs and values, verify them after upgrade and restart, and explicitly record a newly opened case reaching settlement. The existing ticket excludes duty migration and does not report the required settings comparison or final-revision case settlement.",
+  "accepted_at": null
  },
  "UX-17": {
   "status": "PARTIALLY IMPLEMENTED",
