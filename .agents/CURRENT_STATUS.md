@@ -1,29 +1,17 @@
 # Current status
 
-**Status revision:** 631
-
-**Stage:** Decisions name the decision seen
-
-**Summary:** A decision on an event binding names the last approval or withdrawal the person saw (expected_decision), not the content in force, so an approval given again cannot be withdrawn unseen. A request without a grant is refused before anything is written, and the policy is not published for it.
-
+**Status revision:** 632
+**Stage:** Acceptance contract of the federated organization frozen
+**Summary:** The requirements of both missions and the product addendum are one table with a criterion each, approved by a reviewer who implements nothing, before any correcting change. matrix.py check fails when a criterion changes, evidence is missing or a requirement is not verified.
 **Verified:**
-
-- conformance_interaction_events: 42 passed; institution_conformance: 3 passed, and 1 more with the plant; conformance_sfwp: 30 passed
-- clippy -p sea-forge-server --all-targets -D warnings and cargo fmt --check clean
-
+- matrix.py build: 123 requirements; matrix.py report: 0 of 123 verified at the start
 **Limits:**
-
-- The plant is reported in the test harness, not by a running service.
-- Windows was not run locally; CI decides.
-
-**Next:** Merge after DomainForge #199.
-
+- Nothing is implemented by this change.
+- What providers kept from the reported context disclosure cannot be established from here.
+**Next:** Implement and verify the open requirements and settle them in settlement.json.
 **Evidence:**
-
-- crates/sea-forge-server/src/sfwp/interaction_events.rs
-- crates/sea-forge-server/src/sfwp/event_bindings.rs
-- crates/sea-forge-server/tests/conformance_interaction_events.rs
-
-**Spec:** docs/decisions/ADR-019-event-binding-authority.md
-
+- .agents/reports/2026-12-27-federation-closure/matrix.py
+- .agents/reports/2026-12-27-federation-closure/FROZEN.json
+- .agents/reports/2026-12-27-federation-closure/INCIDENT-context-disclosure.md
+**Spec:** .agents/reports/2026-12-27-federation-closure/requirements.json
 **Ledger:** .agents/OBSERVED_DEBT.md
