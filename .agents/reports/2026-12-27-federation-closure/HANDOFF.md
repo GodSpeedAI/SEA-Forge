@@ -7,7 +7,7 @@ The remaining work is GodSpeedAI/SEA-Forge **#305** with tickets **#306 to #318*
 ## Before starting
 1. Read #305, then the ticket and its comments.
 2. Read `CONTRACTS.md` here for the shapes the parts share. Never edit `requirements.json` or `FROZEN.json`.
-3. `python3 matrix.py check`, `python3 matrix.py report`.
+3. In this folder: `python3 matrix.py check`, then `python3 matrix.py report`.
 
 ## Branches, all pushed
 | Repository | Branch | Ticket |

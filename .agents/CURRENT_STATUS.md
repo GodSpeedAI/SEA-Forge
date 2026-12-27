@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 639
+**Status revision:** 640
 **Stage:** Federation closure: remaining work is ticketed
 **Summary:** The remaining work of the federated organization is in #305 to #318. The three improvement candidates have written results: two failed, one passed and was tried and taken back on real release checks. 0 of 123 requirements are settled.
 **Verified:**
