@@ -488,8 +488,25 @@ fn a_prefix_refuses_the_rest_of_a_family_ahead_of_a_broad_allow() {
 #[test]
 fn a_prefix_is_rejected_where_it_has_no_meaning() {
     for (kind, extra) in [
-        ("write_file", "    resource_prefix: \"a\"\n"),
+        ("write_file", "    resource_prefix: \"a:\"\n"),
         ("cognate_capability", "    resource_prefix: \"\"\n"),
+        // Would also cover a neighbour, `context.sender`.
+        (
+            "cognate_capability",
+            "    resource_prefix: \"context.send\"\n",
+        ),
+        (
+            "cognate_capability",
+            "    resource_prefix: \"context.send: \"\n",
+        ),
+        (
+            "cognate_capability",
+            "    resource_prefix: \" context.send:\"\n",
+        ),
+        (
+            "cognate_capability",
+            "    resources: [\"a:b\"]\n    resource_prefix: \"a:\"\n",
+        ),
     ] {
         let yaml = format!("version: \"0.1\"\nrules:\n{}", rule("r", kind, extra));
         let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&yaml).unwrap();

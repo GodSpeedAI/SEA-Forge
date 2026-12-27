@@ -1,0 +1,22 @@
+{
+ "frozen_at": "2026-12-27T03:29:07+00:00",
+ "PROTOCOL-2.md": "sha256:dd0cdabb408eec842961b8ff53994205150c5a28578281fa7d5f3734801f2a9a",
+ "scripts/watch-checks.ts (Workbench)": "sha256:ac5778a4a0479bc64a1aa59258563a7851534faabe7c83703f8a1ada1d91204f",
+ "fetch2.py": "sha256:7ae078e8764732c76953288b5b8de6aa2c08cb0791ed9e122e813a2750592373",
+ "collect.ts": "sha256:3be5eccd35fa4e615261e9fc6877c35bef7be9e134bfb55a5365a82d7ca1d810",
+ "sample.py": "sha256:4ce6befc746a8c2dac66525f3c25393864348bcb878183cf26c17cc7f8a78821",
+ "dev.json": "sha256:253458628f3a9d959589dac2288ea8229ca1cf89b63d8715d178f254955abf98",
+ "dev.events.json": "sha256:5cc491b7d7af4d1cf5ab89f85aeb438775a1409da8a96ca4e14ece4c8b7d8de9",
+ "development": {
+  "failures": 1045,
+  "asked_after": 618,
+  "folded": 427,
+  "folded_on_main": 42
+ },
+ "first_candidate_held_out": {
+  "failures": 614,
+  "asked_after": 558,
+  "folded": 56,
+  "verdict": "failed: 9.1 percent fewer, 15 needed"
+ }
+}
