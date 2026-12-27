@@ -2,7 +2,7 @@
 
 About 25 minutes in Horizon and Workbench, on your own data or a copy. It is not a test of you. Nothing here is passed by an agent on your behalf: 21 requirements wait for what you yourself say.
 
-**Before you start:** both products at the versions named in the result file, a team started, and one responsibility running, so that there is something to see. Whoever prepares it does not help while you do it.
+**Before you start:** Workbench 0.5.2 and Horizon 0.8.1 or later, a team started, and one responsibility running, so that there is something to see. Whoever prepares it does not help while you do it.
 
 For each part, say **yes**, **no** or **almost**, and one sentence why. Your own words are recorded, with your name and the time.
 
@@ -24,4 +24,6 @@ For each part, say **yes**, **no** or **almost**, and one sentence why. Your own
 ## Known before you look
 - Setting up a responsibility by hand takes seven actions. By your own words in Horizon it should take fewer.
 - Several questions of the same kind have the same title in Workbench's list.
+- Answering takes two presses, because an answer cannot be taken back.
+- The Inspector on the right is empty until something is opened, and "Ask about the focus" can answer in internal words.
 - When a rule on another machine refuses work, only the asking side says so.
