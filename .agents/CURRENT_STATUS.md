@@ -1,14 +1,15 @@
 # Current status
 
-**Status revision:** 633
-**Stage:** A policy rule can cover a family of resources by prefix
-**Summary:** PolicyRule gains resource_prefix, so an owner can name the few resources allowed and refuse the rest of that family ahead of a broader allow. Workbench uses it to say which model providers may get anything at all.
+**Status revision:** 634
+**Stage:** Federation closure stopped part way, handed off
+**Summary:** The usage limit was reached. No requirement is verified yet. HANDOFF.md says where each part is and what comes next.
 **Verified:**
-- cargo fmt: clean; the tests run on the Jetson and in CI, results on the pull request
+- cep_authority 36 passed and conformance_m7 10 passed on the Jetson
 **Limits:**
-- The remote build worker is out of disk space, so nothing was compiled there.
-**Next:** SEA-Forge decides about work between cells; see the acceptance contract.
+- 0 of 123 requirements are verified.
+- Four tracks in Workbench and Horizon are unfinished, uncommitted and unreviewed.
+**Next:** Follow HANDOFF.md.
 **Evidence:**
-- crates/sea-forge-authority/tests/cep_authority.rs
+- .agents/reports/2026-12-27-federation-closure/HANDOFF.md
 **Spec:** .agents/reports/2026-12-27-federation-closure/requirements.json
 **Ledger:** .agents/OBSERVED_DEBT.md
