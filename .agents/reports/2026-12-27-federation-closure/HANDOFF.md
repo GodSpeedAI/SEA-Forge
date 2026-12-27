@@ -1,31 +1,29 @@
-# Handoff, 2026-12-27 01:45Z: INCOMPLETE
+# Continue here
 
-**0 of 123 requirements are verified.** The work stopped because the usage limit was reached. Nothing in Workbench or Horizon has been merged or pushed.
-The criteria are frozen (`FROZEN.json`): do not change them.
+**State: incomplete.** `settlement.json` is empty: 0 of 123 requirements are settled. Much is built; none of it has been settled by somebody who did not build it.
 
-## Where things are
+The remaining work is GodSpeedAI/SEA-Forge **#305** with tickets **#306 to #318**. Each ticket lists what it waits for. Take any whose blockers are closed. The review findings are comments on #306 and #307.
 
-| What | Where | State |
-| --- | --- | --- |
-| Contract, `resource_prefix` rule | SEA-Forge draft PR #303, `~/projects/_wt/fo/sea-rs` | 36 + 10 tests pass on the Jetson; CI was still running |
-| Model providers decided by SEA-Forge; bridge test; check sensor | `~/projects/_wt/fo/cognate-workbench` (`feat/federation-closure`), not pushed | Own tests pass; the full suite was not run |
-| A. SEA-Forge boundary between cells | `../wb-cells` (`feat/fc-cells`) | Only started: `authority.ts`, uncommitted, unreviewed |
-| B. Proposed changes and conflicts | `../wb-changes` (`feat/fc-changes`) | Large part written, uncommitted, unreviewed; `service.ts` was next; no tests known to pass |
-| C. Horizon experience | `../hz-desk` (`feat/fc-desk`) | Baseline walk committed (21a1067); server side started, uncommitted, unreviewed |
-| D. Workbench page | `../wb-ui` (`feat/fc-ui`) | Not started |
+## Before starting
+1. Read #305, then the ticket and its comments.
+2. Read `CONTRACTS.md` here for the shapes the parts share. Never edit `requirements.json` or `FROZEN.json`.
+3. In this folder: `python3 matrix.py check`, then `python3 matrix.py report`.
 
-Local copies of the mission texts, implementer brief and study records: `~/projects/sea-rs/.agents/reports/2026-12-27-federation-closure-local/` (not for committing).
+## Branches, all pushed
+| Repository | Branch | Ticket |
+|---|---|---|
+| Cognate-Workbench | `feat/federation-closure` | #309, integration |
+| Cognate-Workbench | `feat/fc-cells` | #306 |
+| Cognate-Workbench | `feat/fc-changes` | #307 |
+| Cognate-Workbench | `feat/fc-ui` | #308 |
+| Horizon | `feat/fc-desk` | #310 |
+| SEA-Forge | `feat/federation-closure-2` | this record and the study results |
 
-## Next, in this order
+On the machine where this was made they are worktrees under `~/projects/_wt/fo/`. Private working files, never to be committed, are in `.agents/reports/2026-12-27-federation-closure-local/` of the main checkout.
 
-1. Read the diffs of B and C before trusting them, then finish A, B, C, D by `CONTRACTS.md` and `BRIEF-COMMON.md`.
-2. Study: run `study/collect.ts dev` (its cache may be partial; it goes on from there), fill in and freeze `study/PROTOCOL.md`, and only then `collect.ts heldout`. The held-out runs' job names were fetched, but nobody has looked at their outcomes or logs.
-3. Jetson: `tailscale serve` works without root since 2026-12-27. Use another port and `serve --https=PORT off`, never `reset`. `~/fc-scratch-20261227` has Bun, Workbench and the ARM SEA-Forge server. Only the machine that does the work needs a door, so the Jetson can host while the laptop asks.
-4. Integrate; then the seven journeys, scale, six personas, critic, reviews and releases, as the matrix asks.
-
-## Known obstacles
-
-- The `remote-build` worker has 2.3 GiB free and needs 3. Its key may not clean it; an admin there can remove `~/.cache/sccache` and `~/.cargo/registry`. The owner has agreed to clearing the caches.
-- Windows programs cannot be started from WSL now (`accept4 failed 110`), so the laptop cannot host through Windows Tailscale.
-- `gh api` refuses logs with colour codes unless given `--allow-escape-sequences`.
-- `context.send:` is only enforced where the policy has the two provider rules in Workbench's `docs/sea-forge-authority.md`; a policy that allows every capability allows every provider.
+## Easy to get wrong
+- Two machines: use a `tailscale serve` port of its own and turn off only that one. `serve reset` would remove the owner's entries.
+- `context.send` and all `cell.work.*` questions need a SEA-Forge with `resource_prefix`, 0.13.0 or a build of main.
+- Independent readers need the diff and the claims inline. Give them no tools and nothing private.
+- 21 requirements need the owner's own judgement (#317). No agent can settle them.
+- `INCIDENT-context-disclosure.md`: what the provider kept cannot be established, so the incident is contained, not resolved.
