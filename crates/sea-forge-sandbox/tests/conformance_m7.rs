@@ -154,6 +154,7 @@ fn rule(verdict: Verdict, argv0: Option<&str>, env: Option<&str>) -> PolicyRule 
         degraded_mode: None,
         subjects: None,
         resources: None,
+        resource_prefix: None,
     }
 }
 

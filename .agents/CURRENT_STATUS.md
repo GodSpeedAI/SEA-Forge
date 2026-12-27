@@ -1,17 +1,14 @@
 # Current status
 
-**Status revision:** 632
-**Stage:** Acceptance contract of the federated organization frozen
-**Summary:** The requirements of both missions and the product addendum are one table with a criterion each, approved by a reviewer who implements nothing, before any correcting change. matrix.py check fails when a criterion changes, evidence is missing or a requirement is not verified.
+**Status revision:** 633
+**Stage:** A policy rule can cover a family of resources by prefix
+**Summary:** PolicyRule gains resource_prefix, so an owner can name the few resources allowed and refuse the rest of that family ahead of a broader allow. Workbench uses it to say which model providers may get anything at all.
 **Verified:**
-- matrix.py build: 123 requirements; matrix.py report: 0 of 123 verified at the start
+- cargo fmt: clean; the tests run on the Jetson and in CI, results on the pull request
 **Limits:**
-- Nothing is implemented by this change.
-- What providers kept from the reported context disclosure cannot be established from here.
-**Next:** Implement and verify the open requirements and settle them in settlement.json.
+- The remote build worker is out of disk space, so nothing was compiled there.
+**Next:** SEA-Forge decides about work between cells; see the acceptance contract.
 **Evidence:**
-- .agents/reports/2026-12-27-federation-closure/matrix.py
-- .agents/reports/2026-12-27-federation-closure/FROZEN.json
-- .agents/reports/2026-12-27-federation-closure/INCIDENT-context-disclosure.md
+- crates/sea-forge-authority/tests/cep_authority.rs
 **Spec:** .agents/reports/2026-12-27-federation-closure/requirements.json
 **Ledger:** .agents/OBSERVED_DEBT.md
