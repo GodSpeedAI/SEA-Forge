@@ -1,16 +1,17 @@
 # Current status
 
-**Status revision:** 637
-**Stage:** Two candidates failed on held-out records; a third is frozen
-**Summary:** Folding failing checks saves about 10 percent on two held-out sets where 15 were needed, so it is not adopted. A different repeated question, whether the checks of a robot's release may start, is frozen as the third study.
+**Status revision:** 638
+**Stage:** Six kinds of assurance are kept apart; the third study passed
+**Summary:** The owner asked that code, deterministic tests, integration, live-model runs and human acceptance never stand in for one another. assurance.json says which each requirement needs and matrix.py refuses a verified row that lacks one; only a person can give human acceptance. The third study asks 1 question where 129 were asked; its blind judge found nothing hidden.
 **Verified:**
-- second held-out part: 384 failures, 345 looks after
-- development part of the third: 65 questions before, 2 after
+- matrix.py check refuses a UX row without human acceptance
+- held-out: 129 held release commits, 128 familiar; judge: 0 of 40 wrong, 6 of 6 planted cases caught
 **Limits:**
 - 0 of 123 requirements are verified.
-**Next:** Judge the third candidate; finish the four tracks.
+- 21 requirements need a person to use the running products.
+**Next:** Bounded real use of the third candidate; finish the four tracks.
 **Evidence:**
-- .agents/reports/2026-12-27-federation-closure/study/PROTOCOL-3.md
-- .agents/reports/2026-12-27-federation-closure/study/FROZEN-3.json
+- .agents/reports/2026-12-27-federation-closure/assurance.json
+- .agents/reports/2026-12-27-federation-closure/matrix.py
 **Spec:** .agents/reports/2026-12-27-federation-closure/requirements.json
 **Ledger:** .agents/OBSERVED_DEBT.md

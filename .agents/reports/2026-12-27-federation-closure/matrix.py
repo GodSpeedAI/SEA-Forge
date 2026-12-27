@@ -168,6 +168,22 @@ def drift():
     was = frozen["criteria"]
     return [f"{i}: criterion changed, added or removed after the freeze" for i in sorted(set(now) | set(was)) if now.get(i) != was.get(i)]
 
+def assurance_problems(i, s, need):
+    """Each needed kind has evidence of its own. One kind never stands in for another."""
+    out, have = [], {}
+    for e in s.get("evidence", []):
+        if not isinstance(e, dict) or e.get("kind") not in need["kinds"] or not e.get("ref"):
+            out.append(f"{i}: evidence without a kind and a reference: {e}")
+            continue
+        have.setdefault(e["kind"], []).append(e)
+        if e["ref"].startswith("evidence/") and not (HERE / e["ref"].split("#")[0]).exists():
+            out.append(f"{i}: {e['ref']} does not exist")
+        if e["kind"] == "human" and not (e.get("person") and e.get("at") and e.get("said")):
+            out.append(f"{i}: human acceptance needs the person, the time and what they said")
+        if e["kind"] == "live-model" and not e.get("model"):
+            out.append(f"{i}: a live-model run needs the name of the model")
+    return out, [k for k in need["needs"][i] if k not in have]
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "report"
     if cmd == "build":
@@ -181,25 +197,33 @@ def main():
             sys.exit("already frozen")
         (HERE / "FROZEN.json").write_text(json.dumps({"approved_by": sys.argv[2], "at": sys.argv[3], "criteria": {r["id"]: digest(r) for r in rows()}}, indent=1) + "\n")
         return
-    settled, problems = load("settlement.json", {}), drift()
+    settled, problems, need = load("settlement.json", {}), drift(), load("assurance.json", None)
+    lacking = {}
     counts = {}
     for r in rows():
         s = settled.get(r["id"], {"status": "MISSING"})
         if s["status"] not in STATUSES:
             problems.append(f"{r['id']}: unknown status {s['status']}")
+        wrong, lacks = assurance_problems(r["id"], s, need)
+        problems += wrong
+        for k in lacks:
+            lacking.setdefault(k, []).append(r["id"])
         if s["status"] == "VERIFIED":
+            if lacks:
+                problems.append(f"{r['id']}: VERIFIED without {', '.join(lacks)}")
             missing = [k for k in ("implementation", "evidence", "implemented_by", "evidence_by", "verified_by", "accepted_by", "revision") if not s.get(k)]
             if missing:
                 problems.append(f"{r['id']}: VERIFIED needs {', '.join(missing)}")
             if s.get("verified_by") and s.get("verified_by") == s.get("implemented_by"):
                 problems.append(f"{r['id']}: verified by whoever implemented it")
-            for e in s.get("evidence", []):
-                if e.startswith("evidence/") and not (HERE / e.split("#")[0]).exists():
-                    problems.append(f"{r['id']}: {e} does not exist")
         counts.setdefault(s["status"], []).append(r["id"])
     total = len(rows())
     for k, v in sorted(counts.items()):
         print(f"{k}: {len(v)}" + ("" if k == "VERIFIED" else "  " + " ".join(v)))
+    print("\nassurance, each kind by itself:")
+    for k in need["kinds"]:
+        wanted = [i for i in need["needs"] if k in need["needs"][i]]
+        print(f"  {k}: {len(wanted) - len(lacking.get(k, []))}/{len(wanted)}")
     print(f"verified mission coverage: {len(counts.get('VERIFIED', []))}/{total}")
     for p in problems:
         print("PROBLEM", p)

@@ -1,0 +1,622 @@
+{
+ "why": "Asked for by the owner on 2026-12-27: different forms of assurance are not interchangeable. This only adds to the frozen criteria.",
+ "kinds": {
+  "code": "Implementation evidence: the code or record itself, at a revision. Says that it exists, not that it works.",
+  "deterministic": "Deterministic tests: fixed inputs, no real services. Say that the rules are right.",
+  "integration": "Integration: the real programs together (servers, SEA-Forge, network, browser, storage). Say that the parts work together. No claim about models or about ease of use.",
+  "live-model": "Live-model execution: a real model did the thinking. A fixed or scripted stand-in never counts.",
+  "critic": "An independent critic, a program that implemented nothing, worked with the running product or read the final record. A simulated user is this, and never human.",
+  "human": "Human acceptance: a person used the running product and said so, with name and time. Only a person can give it. No test, model or critic stands in for it."
+ },
+ "needs": {
+  "DISC-1": [
+   "code",
+   "critic"
+  ],
+  "ARCH-1": [
+   "code",
+   "critic"
+  ],
+  "ARCH-2": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "ARCH-3": [
+   "code",
+   "deterministic",
+   "integration",
+   "critic"
+  ],
+  "TWIN-1": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "TWIN-2": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "TWIN-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "TWIN-4": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "TWIN-5": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "TWIN-6": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-1": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-2": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-4": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-5": [
+   "code",
+   "deterministic",
+   "integration",
+   "live-model"
+  ],
+  "MAND-6": [
+   "code",
+   "deterministic",
+   "integration",
+   "live-model"
+  ],
+  "MAND-7": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-8": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-9": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "MAND-10": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "MAND-11": [
+   "code",
+   "deterministic",
+   "integration",
+   "live-model"
+  ],
+  "ORCH-1": [
+   "code",
+   "deterministic",
+   "integration",
+   "live-model"
+  ],
+  "ORCH-2": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "ORCH-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "ORCH-4": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "ORCH-5": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "ORCH-6": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "ORCH-7": [
+   "code",
+   "deterministic",
+   "integration",
+   "live-model"
+  ],
+  "NERV-1": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "NERV-2": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "NERV-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "NERV-4": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "NERV-5": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-1": [
+   "code",
+   "integration",
+   "critic"
+  ],
+  "FED-2": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-4": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-5": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-6": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-7": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-8": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-9": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-10": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "FED-11": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-12": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-13": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-14": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-15": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "FED-16": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "HUM-1": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "HUM-2": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "HUM-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "HUM-4": [
+   "code",
+   "integration",
+   "human"
+  ],
+  "HUM-5": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "HUM-6": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "HUM-7": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "HUM-8": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "EVID-1": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "EVID-2": [
+   "code",
+   "deterministic",
+   "integration",
+   "human"
+  ],
+  "EVID-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "EVID-4": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "CONF-1": [
+   "code",
+   "deterministic"
+  ],
+  "CONF-2": [
+   "code",
+   "deterministic"
+  ],
+  "CONF-3": [
+   "code",
+   "deterministic",
+   "live-model",
+   "critic"
+  ],
+  "CONF-4": [
+   "code",
+   "deterministic"
+  ],
+  "CONF-5": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "CONF-6": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "CONF-7": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "BUR-1": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "BUR-2": [
+   "code",
+   "deterministic"
+  ],
+  "BUR-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "IMP-1": [
+   "code"
+  ],
+  "IMP-2": [
+   "code"
+  ],
+  "IMP-3": [
+   "code",
+   "integration",
+   "critic"
+  ],
+  "IMP-4": [
+   "code",
+   "integration"
+  ],
+  "SCALE-1": [
+   "code",
+   "integration"
+  ],
+  "SCALE-2": [
+   "code",
+   "integration"
+  ],
+  "SCALE-3": [
+   "code",
+   "integration"
+  ],
+  "SCALE-4": [
+   "code",
+   "integration"
+  ],
+  "SCALE-5": [
+   "code",
+   "integration"
+  ],
+  "SCALE-6": [
+   "code",
+   "integration"
+  ],
+  "JRN-A": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-B": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-C": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-D": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-E": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-F": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-G": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "JRN-V": [
+   "code",
+   "integration",
+   "live-model"
+  ],
+  "UX-1": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-2": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-3": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-4": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-5": [
+   "code",
+   "integration",
+   "live-model",
+   "critic",
+   "human"
+  ],
+  "UX-6": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-7": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-8": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-9": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-10": [
+   "code",
+   "integration"
+  ],
+  "UX-11": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "UX-12": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-13": [
+   "code",
+   "deterministic",
+   "integration",
+   "critic"
+  ],
+  "UX-14": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-15": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-16": [
+   "code",
+   "deterministic"
+  ],
+  "UX-17": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "UX-18": [
+   "code",
+   "integration",
+   "live-model",
+   "critic",
+   "human"
+  ],
+  "UX-19": [
+   "code",
+   "integration",
+   "critic",
+   "human"
+  ],
+  "PRIV-1": [
+   "code"
+  ],
+  "PRIV-2": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "PRIV-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "VER-1": [
+   "code",
+   "critic"
+  ],
+  "VER-2": [
+   "code"
+  ],
+  "VER-3": [
+   "code",
+   "deterministic",
+   "integration"
+  ],
+  "VER-4": [
+   "code"
+  ],
+  "VER-5": [
+   "code"
+  ],
+  "VER-6": [
+   "code",
+   "critic"
+  ],
+  "DUR-1": [
+   "code",
+   "critic"
+  ],
+  "DUR-2": [
+   "code",
+   "deterministic"
+  ],
+  "DOC-1": [
+   "code",
+   "critic"
+  ],
+  "DOC-2": [
+   "code",
+   "critic"
+  ],
+  "REL-1": [
+   "code"
+  ],
+  "REL-2": [
+   "code",
+   "integration"
+  ]
+ }
+}
