@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 645
+**Status revision:** 646
 **Stage:** Federation closure: an independent model has judged 73 of 123 requirements; handed over
 **Summary:** Workbench 0.5.2 and Horizon 0.8.1 are published. An independent model judged the 73 requirements that need only code, tests or the running programs: 3 pass and the owner accepted them, 27 fail, 43 are not proved. The other 50 have not been judged. 3 of 123 are settled. Each gap is in a ticket. The owner's walkthrough now has steps and an answer sheet.
 **Verified:**
