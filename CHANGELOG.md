@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.12.0...v0.13.0) (2026-12-27)
+
+
+### Features
+
+* **authority:** a policy rule can cover a family of resources by prefix ([#303](https://github.com/GodSpeedAI/SEA-Forge/issues/303)) ([9e4889a](https://github.com/GodSpeedAI/SEA-Forge/commit/9e4889a8424045affa2828140b83c340532586ef))
+
 ## [0.12.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.11.0...v0.12.0) (2026-12-26)
 
 
