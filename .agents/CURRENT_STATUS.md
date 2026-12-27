@@ -1,8 +1,8 @@
 # Current status
 
-**Status revision:** 643
+**Status revision:** 644
 **Stage:** Federation closure: an independent model has judged 73 of 123 requirements; handed over
-**Summary:** Workbench 0.5.2 and Horizon 0.8.1 are published. An independent model judged the 73 requirements that need only code, tests or the running programs: 3 pass and wait for the owner's acceptance, 27 fail, 43 are not proved. The other 50 have not been judged. 0 of 123 are settled. Each gap is in a ticket.
+**Summary:** Workbench 0.5.2 and Horizon 0.8.1 are published. An independent model judged the 73 requirements that need only code, tests or the running programs: 3 pass and wait for the owner's acceptance, 27 fail, 43 are not proved. The other 50 have not been judged. 0 of 123 are settled. Each gap is in a ticket. The owner's walkthrough now has steps and an answer sheet.
 **Verified:**
 - published archives, clean and upgraded: results on #315
 - critic round: results on #316
@@ -20,5 +20,6 @@
 - .agents/reports/2026-12-27-federation-closure/HANDOFF.md
 - .agents/reports/2026-12-27-federation-closure/START-PROMPT.md
 - .agents/reports/2026-12-27-federation-closure/verify/verdicts.json
+- .agents/reports/2026-12-27-federation-closure/WALKTHROUGH.md
 **Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/305
 **Ledger:** .agents/OBSERVED_DEBT.md
