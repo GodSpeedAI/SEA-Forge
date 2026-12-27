@@ -1,0 +1,17 @@
+{
+ "frozen_at": "2026-12-27T03:21:48+00:00",
+ "PROTOCOL.md": "sha256:2b5aa3cdd700a45190b0834109174d4027a6b260fbc5ae17d5641747cf19aeea",
+ "scripts/watch-checks.ts (Workbench)": "sha256:e03ad8494caf1e9986666b41f3c9d7d8ea3fa59aab283cc919a2735fcb0ddf7c",
+ "collect.ts": "sha256:f6b5c16a0c85d8dd7dd162a0b9cc11e2d6c6008e9d5c02694c3d4a422b1e01e7",
+ "sample.py": "sha256:29fd09426578cf6e828a4601812faa45fac4e1a932f64b2e067b1ed9fff249ec",
+ "dev.json": "sha256:253458628f3a9d959589dac2288ea8229ca1cf89b63d8715d178f254955abf98",
+ "heldout.json": "sha256:c45e8e043db6b41e18805e24b5797626397b7e84eee09f543c4ac116b9f944a4",
+ "dev.events.json": "sha256:ec191077349de78f10b7700a3ef3cfde2ee89ac256b72abbecee7e103fa2cb57",
+ "development": {
+  "runs": 5437,
+  "failures": 1045,
+  "asked_after": 807,
+  "folded": 238,
+  "folded_on_main": 42
+ }
+}

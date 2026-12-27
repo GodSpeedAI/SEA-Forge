@@ -960,6 +960,12 @@ pub struct PolicyRule {
     /// serialized form when absent so existing bundle hashes do not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Vec<String>>,
+    /// Restrict a `cognate_action` / `cognate_capability` rule to resources that start with this
+    /// text, which ends in `:`, `/` or `.` so that it names a whole family and no neighbour. Lets a policy
+    /// name the few it allows and then refuse the rest of that family ahead of a broader allow. The bare
+    /// family name is not part of the family. Not together with `resources`. Omitted from the serialized form when absent so bundle hashes do not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_prefix: Option<String>,
 }
 
 impl AuthorityPolicyBundle {
@@ -1502,6 +1508,20 @@ impl AuthorityPolicyBundle {
                 {
                     return Err(schema(
                         "resources applies only to cognate actions, capabilities or request status audit and must be non-empty".into(),
+                    ));
+                }
+            }
+            if let Some(prefix) = &rule.resource_prefix {
+                if !matches!(
+                    rule.operation_kind.as_str(),
+                    "cognate_action" | "cognate_capability"
+                ) || rule.resources.is_some()
+                    || !prefix.ends_with([':', '/', '.'])
+                    || prefix.chars().any(|c| !c.is_ascii_graphic())
+                {
+                    // A prefix that matches nothing would leave a refusal open, so a mistyped one is refused here.
+                    return Err(schema(
+                        "resource_prefix applies only to cognate_action / cognate_capability, not together with resources, and must be printable ASCII ending in ':', '/' or '.'".into(),
                     ));
                 }
             }
@@ -3282,6 +3302,10 @@ fn matches_rule_inner(
                                 .resources
                                 .as_ref()
                                 .is_none_or(|allowed| allowed.iter().any(|r| r == resource_id))
+                            && rule
+                                .resource_prefix
+                                .as_ref()
+                                .is_none_or(|prefix| resource_id.starts_with(prefix.as_str()))
                     }
                     _ => true,
                 }

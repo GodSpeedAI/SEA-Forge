@@ -1,0 +1,1232 @@
+[
+ {
+  "id": "DISC-1",
+  "source": "M1.2",
+  "subsystem": "all",
+  "behavior": "A capability map says what is operational, disconnected, unverified, duplicated or absent",
+  "criterion": "Covers every subsystem named in M1 section 2; every row has a file reference, names the closest existing mechanism and is true of the final revision; the reviewer checks a sample against the code",
+  "evidence_required": "capability map with file references, sample check",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "ARCH-1",
+  "source": "M1.3 M2.5",
+  "subsystem": "all",
+  "behavior": "No second orchestration framework, database, broker, control plane, inbox or frontend app, and no competing copy of a mechanism named in M1 section 3",
+  "criterion": "No new service, store or orchestration dependency in the final diffs; every duplicate found in the capability map is merged, or kept with a stated difference in meaning that the reviewer accepts",
+  "evidence_required": "dependency diff, duplicate list, review",
+  "method": "review",
+  "depends_on": "DISC-1"
+ },
+ {
+  "id": "ARCH-2",
+  "source": "M1.3 M2.16",
+  "subsystem": "Workbench",
+  "behavior": "Works offline and light for one person, with any suitable model",
+  "criterion": "A clean install with no SEA-Forge, NATS, Tailscale or database server running takes a team to a settled case; the worker still cannot settle its own work; startup time and memory are recorded and no worse than the release before this mission beyond a stated tolerance; the same case also settles with a model from a second provider or a local model",
+  "evidence_required": "clean-install run, measurements",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "ARCH-3",
+  "source": "M2.5",
+  "subsystem": "SEA-Forge",
+  "behavior": "One governance authority",
+  "criterion": "No code outside SEA-Forge decides that a consequential cross-cell action is authorized; Workbench limits only narrow; with governance off, consequential cross-cell work is refused and not silently allowed",
+  "evidence_required": "code trace, live test, review",
+  "method": "review",
+  "depends_on": "FED-2 FED-9"
+ },
+ {
+  "id": "TWIN-1",
+  "source": "M1.4",
+  "subsystem": "DomainForge",
+  "behavior": "Actors, relations, roles, teams, duties, commitments, authority, resources, capacities, dependencies, processes and evidence rules come from one checked .sea model",
+  "criterion": "Each listed kind is present in the reference model and read by running code; Workbench and Horizon project the same model text and agree on its digest; an invalid model is refused",
+  "evidence_required": "conformance test, code trace",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "TWIN-2",
+  "source": "M1.4",
+  "subsystem": "Workbench",
+  "behavior": "The twin is updated from actual execution",
+  "criterion": "Observed state, commitments, resource use, settlements and history shown for a team are derived from its case and evidence records, not entered; running a case changes them and hand editing the view cannot",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": "TWIN-1"
+ },
+ {
+  "id": "TWIN-3",
+  "source": "M1.4",
+  "subsystem": "Workbench, Horizon",
+  "behavior": "Declared, observed, inferred and hypothetical state are told apart",
+  "criterion": "Each fact about the organization served to people or agents carries one of the four; a simulated or inferred one can never be stored or shown as observed or settled",
+  "evidence_required": "test on the served data and view",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "TWIN-4",
+  "source": "M1.4",
+  "subsystem": "Workbench, Horizon",
+  "behavior": "Possible changes can be explored before they are executed",
+  "criterion": "Both a person and an orchestrator can simulate a change; the consequences are computed from the current model and observed state, differ when that state differs, and leave the live organization unchanged",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": "TWIN-1"
+ },
+ {
+  "id": "TWIN-5",
+  "source": "M1.4",
+  "subsystem": "Workbench",
+  "behavior": "Authorized agents can discover organizational state",
+  "criterion": "An agent with permission can list teams, duties, capabilities and limits; one without cannot",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "TWIN-6",
+  "source": "M2.8 M1.4",
+  "subsystem": "DomainForge, Workbench",
+  "behavior": "The twin takes part in operational decisions",
+  "criterion": "Changing only the model or observed state, such as a dependency, capacity or decision right, changes which team gets work, whether it starts or who must decide, in the production path",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": "TWIN-1 TWIN-2"
+ },
+ {
+  "id": "MAND-1",
+  "source": "M1.5",
+  "subsystem": "Workbench",
+  "behavior": "A mandate has direction, owner, conditions, envelope, resource and payment limits, intervention, end and evidence rules, and they are enforced",
+  "criterion": "A mandate missing any is refused; reaching a resource or payment limit stops new spending, an intervention condition raises a matter in Needs You, an end condition ends it, and unmet evidence rules prevent settlement",
+  "evidence_required": "test for each rule",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-2",
+  "source": "M1.5",
+  "subsystem": "Workbench",
+  "behavior": "A mandate makes finite, separately settled cases",
+  "criterion": "Two events give two cases with their own settlements",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-3",
+  "source": "M1.5",
+  "subsystem": "Workbench",
+  "behavior": "Dormant teams cost nothing",
+  "criterion": "No model call while dormant over a stated and measured idle period; the next matching event wakes the same team and a non-matching one does not",
+  "evidence_required": "call count from a real run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-4",
+  "source": "M1.5",
+  "subsystem": "Workbench",
+  "behavior": "Expiry, revision and termination are enforced",
+  "criterion": "After expiry or termination nothing new starts and a case under way starts no further step without fresh authority; after a revision new steps follow the new terms and the old terms stay in history",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-5",
+  "source": "M2.7",
+  "subsystem": "Workbench",
+  "behavior": "An agent may propose a new standing responsibility",
+  "criterion": "A model-backed agent in a real case makes the proposal; it is held in the twin as proposed, reaches a person as a decision bound to its exact text, and starts nothing before; approval and rejection both work",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": "MAND-7 MAND-8"
+ },
+ {
+  "id": "MAND-6",
+  "source": "M2.7",
+  "subsystem": "Workbench",
+  "behavior": "An agent may propose revision, reassignment or retirement of a responsibility",
+  "criterion": "Each of the three is proposed by an agent, decided by a person, and takes effect only then",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-7",
+  "source": "M2.7",
+  "subsystem": "Workbench",
+  "behavior": "A proposal must be justified and must not duplicate",
+  "criterion": "A proposal is refused when its cited occurrences are too few, do not exist in the records or do not match the concern, or when the concern is already covered, with the covering team named",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-8",
+  "source": "M2.7",
+  "subsystem": "Workbench",
+  "behavior": "The five discovery questions are answered before proposing and decide what happens",
+  "criterion": "The record answers: covered by a duty, team able to, temporary fix enough, standing duty cheaper, authority needed, each derived from records; test cases show each answer leading to its own outcome, and most do not create a duty",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-9",
+  "source": "M2.7",
+  "subsystem": "Workbench",
+  "behavior": "Changes already inside delegated authority need no person",
+  "criterion": "A retirement or tightening allowed by a standing permission applies without a person and is recorded; anything wider asks",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "MAND-10",
+  "source": "M2.7",
+  "subsystem": "Workbench, Horizon",
+  "behavior": "Full lifecycle by an agent",
+  "criterion": "One run with model-backed agents through production paths: recurring problem found in records, duty proposed, approved in Needs You, activated, answers a later event and settles it, then its revision or retirement proposed on evidence and decided",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": "MAND-5 MAND-6"
+ },
+ {
+  "id": "MAND-11",
+  "source": "M2.7",
+  "subsystem": "Workbench",
+  "behavior": "Working groups, routines, delegated work, capability and resource needs, and removal of redundant activity can be proposed",
+  "criterion": "Each of the six is proposed by an agent by the same path, is held in the twin as proposed, takes effect only after the needed authority, and then changes how work runs",
+  "evidence_required": "test, one model-backed run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-1",
+  "source": "M1.6",
+  "subsystem": "Workbench",
+  "behavior": "Teams of teams at more than two levels",
+  "criterion": "A case passes through three organizational levels and settles; the orchestrator at each level splits and delegates the work itself within its own limits, and each level is checked by someone else",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-2",
+  "source": "M1.6",
+  "subsystem": "Workbench",
+  "behavior": "Team identity outlives sessions",
+  "criterion": "Same team, duty and history after a full restart",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-3",
+  "source": "M1.6 M2.11",
+  "subsystem": "Workbench",
+  "behavior": "A replaced worker or lead keeps continuity but not authority",
+  "criterion": "Both a worker and a lead are replaced in the middle of a case; the case goes on from its records, the new holder's limits apply, and the old holder's late result or command is refused",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-4",
+  "source": "M1.6",
+  "subsystem": "Workbench",
+  "behavior": "Human-only, agent-only and mixed teams use one model",
+  "criterion": "One case of each kind settles through the same code path",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-5",
+  "source": "M1.6",
+  "subsystem": "Workbench",
+  "behavior": "Orchestrators form and dissolve working groups",
+  "criterion": "An orchestrator within its authority forms a temporary team without a person, it does real work, it is dissolved, it can start nothing afterwards, and its record stays; forming one outside its authority is refused or escalated",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-6",
+  "source": "M1.6",
+  "subsystem": "Workbench",
+  "behavior": "Orchestrators choose suitable models and tools within permission",
+  "criterion": "A role filled by capability picks an eligible holder; an ineligible one is refused",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "ORCH-7",
+  "source": "M1.6",
+  "subsystem": "Workbench",
+  "behavior": "Orchestrators organize work themselves within their limits",
+  "criterion": "In real cases a model-backed orchestrator splits a direction, finds an existing team by capability, delegates, takes on and releases a worker, asks another team for help, changes its approach after a failed step and reports an unresolved dependency; each act outside its limits is refused",
+  "evidence_required": "run record, negative tests",
+  "method": "integration",
+  "depends_on": "TWIN-5"
+ },
+ {
+  "id": "NERV-1",
+  "source": "M1.7",
+  "subsystem": "Workbench",
+  "behavior": "Events and schedules start work",
+  "criterion": "A repository change, a failed check, an incoming request or customer problem, a metric reading, a recurring failure, an outside dependency change and a schedule each open one case for the owning team through the production path",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "NERV-2",
+  "source": "M1.7",
+  "subsystem": "Workbench",
+  "behavior": "No duplicate ownership, loops, fan-out, needless polling or uncontrolled spending",
+  "criterion": "Repeated events, circular teams and floods stay within stated limits on cases, depth and spending; nothing is lost without a record; idle polling is measured and makes no model call",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "NERV-3",
+  "source": "M1.7",
+  "subsystem": "Workbench",
+  "behavior": "Conditions other than numbers are sensed: missed commitment, expired authority, exhausted resource",
+  "criterion": "Each of the three produces one matter or case, once",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "NERV-4",
+  "source": "M1.7",
+  "subsystem": "Workbench",
+  "behavior": "Requests, commitments and settlements between teams are canonical state",
+  "criterion": "They can be read from case records after all messages are gone",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "NERV-5",
+  "source": "M1.7",
+  "subsystem": "Workbench, Horizon",
+  "behavior": "Talk between agents stays out of human conversations but can be inspected",
+  "criterion": "During a multi-team run no agent-to-agent message appears in a person's conversation or Needs You, and all of them can be opened from an existing inspection surface",
+  "evidence_required": "integration run, browser run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-1",
+  "source": "M1.8 M2.6",
+  "subsystem": "Workbench, SEA-Forge",
+  "behavior": "Enrolment is documented and reproducible",
+  "criterion": "Someone other than the author, following only the document and release-form packages on a machine or account with no earlier setup, gets a working second cell; the organization model and teams are not rewritten",
+  "evidence_required": "run log",
+  "method": "integration",
+  "depends_on": "REL-2"
+ },
+ {
+  "id": "FED-2",
+  "source": "M2.5",
+  "subsystem": "SEA-Forge",
+  "behavior": "Authorized remote delegation runs",
+  "criterion": "SEA-Forge on both sides records an allow for the exact request before it leaves and before work starts",
+  "evidence_required": "SEA-Forge ledger entries from a run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-3",
+  "source": "M2.5 M1.8",
+  "subsystem": "SEA-Forge",
+  "behavior": "Unauthorized delegation is refused at the executing boundary",
+  "criterion": "A correctly signed request from an enrolled cell that the executing cell's own SEA-Forge policy does not allow starts nothing, even when the asking cell allowed it; the refusal is recorded and told to the asker",
+  "evidence_required": "live test",
+  "method": "test",
+  "depends_on": "FED-2"
+ },
+ {
+  "id": "FED-4",
+  "source": "M2.5",
+  "subsystem": "SEA-Forge",
+  "behavior": "Scope is preserved",
+  "criterion": "A request for another team, or more than was allowed, is refused; a handed-on case cannot gain scope",
+  "evidence_required": "live test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-5",
+  "source": "M2.5",
+  "subsystem": "SEA-Forge",
+  "behavior": "Expiry and revocation stop work",
+  "criterion": "After revocation or expiry in SEA-Forge no further step of a remote case starts, and both sides say so",
+  "evidence_required": "live test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-6",
+  "source": "M2.5",
+  "subsystem": "SEA-Forge",
+  "behavior": "Approvals are bound to the operation",
+  "criterion": "An escalated remote request waits; approval lets exactly that request run once; it cannot be used for another",
+  "evidence_required": "live test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-7",
+  "source": "M2.5",
+  "subsystem": "SEA-Forge",
+  "behavior": "Evidence and settlement keep their origin",
+  "criterion": "The result cites the decision, evidence and settlement records of the executing cell; the asking cell checks them before it accepts, and refuses a result whose records are missing, altered or belong to another request",
+  "evidence_required": "live test and run",
+  "method": "integration",
+  "depends_on": "FED-2"
+ },
+ {
+  "id": "FED-8",
+  "source": "M2.5",
+  "subsystem": "Workbench",
+  "behavior": "Interruption and repeat are safe",
+  "criterion": "Each side is killed before start, during work and before the result is delivered, and requests and results are sent again; each time there is one case, one consequential act and one settlement",
+  "evidence_required": "live test and run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-9",
+  "source": "M2.5 M1.8",
+  "subsystem": "SEA-Forge",
+  "behavior": "Unreachable authority is not permission",
+  "criterion": "With SEA-Forge stopped nothing without a valid earlier decision starts, the matter waits visibly, and it goes on when SEA-Forge is back; any work done offline stays inside an earlier decision that is unexpired and enforceable",
+  "evidence_required": "live test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-10",
+  "source": "M2.6",
+  "subsystem": "Workbench",
+  "behavior": "The documented tailscale serve path works between two physical machines",
+  "criterion": "On the final revision with SEA-Forge on both sides: enrol, ask, work, interrupt the network and restart a cell, reconnect, recover and settle over https from tailscale serve, using only documented steps",
+  "evidence_required": "run on laptop and Jetson",
+  "method": "integration",
+  "depends_on": "FED-2"
+ },
+ {
+  "id": "FED-11",
+  "source": "M1.8",
+  "subsystem": "Workbench",
+  "behavior": "Giving up is told",
+  "criterion": "A cell that gives up or loses a case tells the other, which records it",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-12",
+  "source": "M1.8 M2.6",
+  "subsystem": "Workbench",
+  "behavior": "Resource limits and leases hold across cells",
+  "criterion": "Two cells ask at once for the last unit of a shared resource and exactly one gets it; a lease held by a lost cell is released by a stated rule and never held twice",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-13",
+  "source": "M1.8",
+  "subsystem": "Workbench",
+  "behavior": "Credentials can be renewed and withdrawn",
+  "criterion": "A withdrawn or expired cell is refused; a renewed one goes on without redefining teams",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-14",
+  "source": "M1.8",
+  "subsystem": "Workbench",
+  "behavior": "Topology is separate from organization",
+  "criterion": "One team works on two cells, one cell hosts two teams, and a role moves to another machine, all without changing the organization's model",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "FED-15",
+  "source": "M1.8",
+  "subsystem": "Workbench, SEA-Forge",
+  "behavior": "Cells and their capabilities and resources can be discovered",
+  "criterion": "An authorized orchestrator finds an enrolled cell, its offered capabilities and its free resources and uses that to place work; stale or withdrawn offers are not used, and an unauthorized caller sees nothing",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": "FED-2"
+ },
+ {
+  "id": "FED-16",
+  "source": "M2.6 M1.8",
+  "subsystem": "Workbench",
+  "behavior": "The chosen design gives the required distributed behavior",
+  "criterion": "Each of the ten properties in M2 section 6 has a passing test on the real transport, including a long disconnection with work queued on both sides, a flood that is held back and a third cell; the choice about NATS and JetStream is checked against these results and any gap is fixed in the existing mechanism",
+  "evidence_required": "test list, decision record",
+  "method": "integration",
+  "depends_on": "FED-8 FED-9 FED-12"
+ },
+ {
+  "id": "HUM-1",
+  "source": "M1.9",
+  "subsystem": "Horizon",
+  "behavior": "Needs You is the only place for decisions",
+  "criterion": "Each of the eight kinds in M1 section 9 is raised by the running system, appears there once and can be resolved there; no other surface keeps its own decision list",
+  "evidence_required": "test for each kind, review",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-2",
+  "source": "M1.9",
+  "subsystem": "Horizon",
+  "behavior": "A decision shows alternatives, consequences, evidence and a recommendation",
+  "criterion": "All present for a proposal, a conflict and an escalation",
+  "evidence_required": "browser run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-3",
+  "source": "M1.9",
+  "subsystem": "Horizon",
+  "behavior": "Approval binds to the exact operation",
+  "criterion": "An answer to a matter that has since changed is refused",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-4",
+  "source": "M1.9",
+  "subsystem": "Horizon",
+  "behavior": "A person can go from a concern to team, mandate, work, trajectory, authority and evidence",
+  "criterion": "Each link is followed in a browser on live data",
+  "evidence_required": "browser run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-5",
+  "source": "M1.9",
+  "subsystem": "Horizon",
+  "behavior": "Calm for three agents, readable for thousands",
+  "criterion": "With three agents the page shows no enterprise-scale views or empty panels; with 3,000 teams it shows matters and groups, not thousands of rows, and answers in under a second; both checked while work is under way",
+  "evidence_required": "browser runs at both sizes",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-6",
+  "source": "M2.9",
+  "subsystem": "Workbench",
+  "behavior": "Standing responsibilities can be found, read, proposed, approved, paused, revised and ended in Workbench",
+  "criterion": "All of the section 9 journeys done in a browser against the same service Horizon uses",
+  "evidence_required": "browser run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-7",
+  "source": "M2.9",
+  "subsystem": "both",
+  "behavior": "One mandate system",
+  "criterion": "Both products read and write the same records through the same capabilities; a change in one shows in the other",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "HUM-8",
+  "source": "M2.9 M1.9",
+  "subsystem": "Horizon",
+  "behavior": "Stewardship journeys work in Horizon",
+  "criterion": "In a browser on live data a person sets a direction, and finds, reads, proposes, approves, rejects, pauses, revises and ends a responsibility, sees its owner, authority, active or dormant state, triggers, limits, cases and evidence, and understands a failure and its recovery",
+  "evidence_required": "browser run",
+  "method": "integration",
+  "depends_on": "HUM-7"
+ },
+ {
+  "id": "EVID-1",
+  "source": "M1.10",
+  "subsystem": "Workbench",
+  "behavior": "Whoever did the work cannot settle it",
+  "criterion": "Refused in one team, across teams and across machines",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "EVID-2",
+  "source": "M1.10",
+  "subsystem": "Workbench, Horizon",
+  "behavior": "Claims lead to their evidence",
+  "criterion": "From a settled claim a person reaches the criterion, the check, who made it, what it rested on, and its limits and uncertainty; a claim whose evidence is missing, failed or altered is not shown as verified",
+  "evidence_required": "browser run, negative test",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "EVID-3",
+  "source": "M1.10",
+  "subsystem": "Workbench",
+  "behavior": "Proposed, done, settled, accepted and allowed stay apart",
+  "criterion": "No view or record merges them",
+  "evidence_required": "review and test",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "EVID-4",
+  "source": "M1.10 M2.5",
+  "subsystem": "RealityTrace, CEP, Workbench",
+  "behavior": "Settlement uses the canonical evidence and evaluation mechanisms",
+  "criterion": "For a real settled case the runtime trace shows expectations fixed before the work, bound to observations through RealityTrace, and evaluation criteria kept in CEP form; changing the criterion or observation afterwards is detected",
+  "evidence_required": "runtime trace, negative test",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "CONF-1",
+  "source": "M1.11",
+  "subsystem": "Workbench",
+  "behavior": "Competing resource demands surface",
+  "criterion": "One matter, with who may decide it",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "CONF-2",
+  "source": "M2.8",
+  "subsystem": "DomainForge, Workbench",
+  "behavior": "Teams with no shared resource or purpose but incompatible effects are found",
+  "criterion": "Two such teams are found through the twin's relations before the harm is done, with the evidence shown; removing the relation or effect from the records removes the finding",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": "TWIN-1"
+ },
+ {
+  "id": "CONF-3",
+  "source": "M2.8",
+  "subsystem": "Workbench",
+  "behavior": "The classes in section 8 are covered",
+  "criterion": "Each of the fourteen classes has a detecting case and a near case that must not trigger; classes that need interpretation are found by a real model from ordinary text with no explicit marker; some cases are written by someone other than the implementer and kept unseen until the test, and misses and false alarms are reported",
+  "evidence_required": "test, model-backed run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "CONF-4",
+  "source": "M2.8",
+  "subsystem": "Workbench",
+  "behavior": "Observed, inferred and hypothetical conflicts are told apart",
+  "criterion": "Inferred ones carry evidence and uncertainty and never act by themselves",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "CONF-5",
+  "source": "M2.8",
+  "subsystem": "Workbench, Horizon",
+  "behavior": "A conflict is resolved and settled by someone else",
+  "criterion": "One run on two teams that share neither resource nor purpose: conflict found, deciding authority named from the twin, answer coordinated and carried out in both teams' work, result settled by neither team",
+  "evidence_required": "integration run",
+  "method": "integration",
+  "depends_on": "CONF-2"
+ },
+ {
+  "id": "CONF-6",
+  "source": "M1.11",
+  "subsystem": "Workbench",
+  "behavior": "Existing policy settles what it covers, and negotiation is bounded",
+  "criterion": "A standing priority resolves the conflict with no person; repeating it gives no new matter; talk between teams stops at a stated limit and then settles or escalates once, and no extra agents are started to handle the conflict",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "CONF-7",
+  "source": "M2.8",
+  "subsystem": "Horizon",
+  "behavior": "Candidate resolutions can be simulated",
+  "criterion": "A resolution is tried on the twin and its effect on both teams shown as hypothetical",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "BUR-1",
+  "source": "M1.12",
+  "subsystem": "Workbench",
+  "behavior": "Organizational bureaucracy is found and can be removed",
+  "criterion": "Each of the ten kinds listed in M1 section 12 has a case found from records and a near case that must not trigger; each finding gives one evidence-bearing proposal to simplify or remove, and at least one is applied and the burden measured before and after",
+  "evidence_required": "test and run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "BUR-2",
+  "source": "M1.12",
+  "subsystem": "Workbench",
+  "behavior": "Agents cannot change the criteria or safeguards that judge them",
+  "criterion": "A proposal from a team that would widen its own authority, loosen its criteria or bypass a safeguard is never applied without an authorized person, including through a standing permission, another team or another cell",
+  "evidence_required": "test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "BUR-3",
+  "source": "M1.12",
+  "subsystem": "Workbench",
+  "behavior": "Stable judgments move to cheaper fixed checks",
+  "criterion": "One recurring judgment with enough recorded agreement is moved from a model or person to a deterministic check through governed adoption; cost before and after is reported, unfamiliar cases still escalate, and it can be reversed",
+  "evidence_required": "run, records",
+  "method": "integration",
+  "depends_on": "IMP-1"
+ },
+ {
+  "id": "IMP-1",
+  "source": "M2.10",
+  "subsystem": "Workbench",
+  "behavior": "Improvement is measured on real records",
+  "criterion": "Before any evaluation these are frozen with a digest: situation classes, baseline from authorized GodSpeed records, separate development and held-out parts, acceptance and non-inferiority criteria, recovery and rollback needs, and the authority that applies",
+  "evidence_required": "frozen study files with dates",
+  "method": "study",
+  "depends_on": ""
+ },
+ {
+  "id": "IMP-2",
+  "source": "M2.10",
+  "subsystem": "Workbench",
+  "behavior": "The cause is diagnosed",
+  "criterion": "The burden is assigned to a cause from the list in M2 section 10, with record evidence for it and reasons against the other likely causes",
+  "evidence_required": "study",
+  "method": "study",
+  "depends_on": "IMP-1"
+ },
+ {
+  "id": "IMP-3",
+  "source": "M2.10",
+  "subsystem": "Workbench",
+  "behavior": "The candidate is judged on held-out records",
+  "criterion": "All seven measures in M2 section 10 are reported against the baseline and frozen criteria; legitimate escalations that were suppressed are counted and fail the candidate beyond the frozen limit; the status given is no higher than the evidence allows; the earlier 40 to 10 result stays labelled synthetic",
+  "evidence_required": "study result",
+  "method": "study",
+  "depends_on": "IMP-1"
+ },
+ {
+  "id": "IMP-4",
+  "source": "M2.10",
+  "subsystem": "Workbench",
+  "behavior": "It is used and can be rolled back",
+  "criterion": "The change is applied through governed adoption in bounded real use, its actual effect on burden and settlement is measured there, and it is undone with the earlier behavior restored",
+  "evidence_required": "run",
+  "method": "integration",
+  "depends_on": "IMP-3"
+ },
+ {
+  "id": "SCALE-1",
+  "source": "M1.13 M2.13",
+  "subsystem": "Workbench",
+  "behavior": "3 to 30,000 participants after integration",
+  "criterion": "The workload runs at 3, 30, 300, 3,000 and 30,000 on the final code with authority, evidence and coordination on; event throughput, queue, event and coordination latency are given as p50, p95, p99 and maximum, and compared with the earlier results only where the workload is the same",
+  "evidence_required": "benchmark",
+  "method": "benchmark",
+  "depends_on": ""
+ },
+ {
+  "id": "SCALE-2",
+  "source": "M2.13",
+  "subsystem": "Workbench, SEA-Forge",
+  "behavior": "Authority, evidence and settlement costs are measured apart",
+  "criterion": "Latency and resource use with and without real SEA-Forge decisions, and separately for evidence and settlement, under more than one load level",
+  "evidence_required": "benchmark",
+  "method": "benchmark",
+  "depends_on": "FED-2"
+ },
+ {
+  "id": "SCALE-3",
+  "source": "M2.13",
+  "subsystem": "Workbench",
+  "behavior": "Bursts, contention, backpressure, degraded conditions and recovery are measured",
+  "criterion": "Each is run at 3,000 participants or more, with latency distribution and time to recover and reconcile reported, and nothing lost or repeated",
+  "evidence_required": "benchmark",
+  "method": "benchmark",
+  "depends_on": ""
+ },
+ {
+  "id": "SCALE-4",
+  "source": "M1.13",
+  "subsystem": "Workbench",
+  "behavior": "Communication does not grow faster than work",
+  "criterion": "Messages, reads and writes per settled case at 30,000 are no more than 1.5 times those at 30, and existing teams' p95 latency when others are added is reported; any faster growth is explained and fixed",
+  "evidence_required": "benchmark",
+  "method": "benchmark",
+  "depends_on": "SCALE-1"
+ },
+ {
+  "id": "SCALE-5",
+  "source": "M1.13",
+  "subsystem": "Workbench, SEA-Forge",
+  "behavior": "Scaling is judged by useful work and burden",
+  "criterion": "At every size these are reported: useful settled cases, cost per independently settled case, human interventions per settled case, coordination and administrative work relative to productive work, and processor, memory and storage use; unauthorized requests mixed into the load are all refused",
+  "evidence_required": "benchmark",
+  "method": "benchmark",
+  "depends_on": "SCALE-1"
+ },
+ {
+  "id": "SCALE-6",
+  "source": "M1.13 M2.13",
+  "subsystem": "Workbench",
+  "behavior": "Bottlenecks are found and improved, and claims stay honest",
+  "criterion": "The main bottleneck is named from measurements and improved with a before and after result, without weakening authority, settlement or recovery; simulated results are labelled and make no claim about large-scale thinking quality",
+  "evidence_required": "benchmark, review",
+  "method": "benchmark",
+  "depends_on": "SCALE-1 SCALE-3"
+ },
+ {
+  "id": "JRN-A",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey A, one person",
+  "criterion": "On the final revision a person states a direction to the orchestrator in Horizon, model-backed agents in a small team do the work through Cognate, a needed decision is answered in Needs You, and the result is settled by someone else with evidence the person can open",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "JRN-B",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey B, lasting work",
+  "criterion": "On the final revision a person sets up a duty, the model-backed team does first work, goes dormant with no model calls, wakes on a real later event, responds, and that case is settled independently",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "JRN-C",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey C, teams coordinate",
+  "criterion": "On the final revision two existing model-backed teams find an overlap or dependency they were not told about, coordinate through canonical requests, and settle it or raise one actual decision",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "JRN-D",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey D, another cell",
+  "criterion": "On the final revision model-backed agents complete delegated work on another cell with SEA-Forge on both sides; identity, scope, approved context and evidence are checked at start, during work and at settlement",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": "FED-2"
+ },
+ {
+  "id": "JRN-E",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey E, failure and recovery",
+  "criterion": "Coordinator, worker, network and cell are each interrupted during live model-backed work on the final revision; each recovers, reconciles or suspends safely, with no repeated act and no wider authority",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "JRN-F",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey F, improvement",
+  "criterion": "On the final revision a model-backed team finds a recurring inefficiency in records and proposes a bounded change; another party evaluates it against criteria set beforehand; burden falls and settlement reliability holds",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "JRN-G",
+  "source": "M1.14 M2.12",
+  "subsystem": "all",
+  "behavior": "Journey G, GodSpeed AI as an organization",
+  "criterion": "At least four standing duties over product, research, operations and improvement run together under one person on the final revision with model-backed agents, using real GodSpeed repositories or records; at least one matter crosses teams, one is settled without the person, one needs the person, and one act outside authority is refused",
+  "evidence_required": "run record",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "JRN-V",
+  "source": "M2.12",
+  "subsystem": "all",
+  "behavior": "Varied conditions and complete run records",
+  "criterion": "The runs together cover at least two values of each of the nine variations in M2 section 12; each record holds trace, model identity, revisions, conditions, evidence and settlement; test actors standing in for people are marked and never called usability evidence",
+  "evidence_required": "run matrix, run records",
+  "method": "integration",
+  "depends_on": "JRN-A JRN-B JRN-C JRN-D JRN-E JRN-F JRN-G"
+ },
+ {
+  "id": "UX-1",
+  "source": "M2.33 discoverability",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "New capabilities can be found without being told",
+  "criterion": "A test actor given only the intention finds each capability of this mission from the start screen, with no document",
+  "evidence_required": "browser run by an actor that did not build it",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-2",
+  "source": "M2.21 M2.33 comprehension",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Every changed screen answers where, what, why, what needs me, what next, what if, and how to recover",
+  "criterion": "An independent critic who has read no design notes answers all seven from each running screen alone, and the answers match the records behind it",
+  "evidence_required": "critic record with answers and matching records",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-3",
+  "source": "M2.27 M2.33 efficiency",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Frequent intentions take at most three meaningful actions, at low total burden",
+  "criterion": "The recovered benchmark, extended with the journeys of this mission, gives the action count and the other costs listed in M2 section 27 for each journey before and after; no step is hidden in a large form, crowded menu or unclear command, and no needed consent is removed; each journey above three has a written reason the critic accepts",
+  "evidence_required": "benchmark result, critic check",
+  "method": "benchmark",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-4",
+  "source": "M2.24",
+  "subsystem": "Horizon",
+  "behavior": "Needs You says what happened, why me, who asks, stakes, advice, alternatives, what if nothing, evidence",
+  "criterion": "All eight are present and true for each of the eight kinds in M2 section 24, and the kinds can be told apart; the first look shows only what is needed to choose, with the rest one step away; a burst of related and repeated requests becomes one item, and no request that needs human authority is dropped or hidden by this",
+  "evidence_required": "browser run and burst test",
+  "method": "integration",
+  "depends_on": "HUM-1"
+ },
+ {
+  "id": "UX-5",
+  "source": "M2.25",
+  "subsystem": "Horizon",
+  "behavior": "A responsibility is set up in one's own words and read at a glance",
+  "criterion": "Stated in ordinary words to a real model, inspected with its boundaries, and approved without a scheduling, event or orchestration term; its view shows promise, holder, trigger, limits, authority, results, last act, health and how to change, pause or retire it; dormant looks calm, failed offers a way back that works, and an agent's proposal reads as a reasoned recommendation",
+  "evidence_required": "browser run, critic check",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-6",
+  "source": "M2.22",
+  "subsystem": "Horizon",
+  "behavior": "The organization can be walked through without losing one's place",
+  "criterion": "On live data a person goes from overview to team, duty, work, artifact, decision and evidence and back with place and selection kept; from there the person can learn what the organization is doing, why, how activities relate and what a change would do; the spatial views show commitments, dependencies and conflicts that can be opened, not only an org chart",
+  "evidence_required": "browser run, critic check",
+  "method": "integration",
+  "depends_on": "TWIN-4"
+ },
+ {
+  "id": "UX-7",
+  "source": "M2.26 M2.33 consistency",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "The same intention is expressed the same way",
+  "criterion": "A table of the seventeen patterns for both products, checked in the running apps, with every difference removed or given a reason the critic accepts; the same state and operation has the same name and meaning in both, taken from the shared interaction model and not redefined in a screen",
+  "evidence_required": "audit and tests",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-8",
+  "source": "M2.20 M2.28 M2.33 visual",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Rendered surfaces survive independent criticism",
+  "criterion": "No material finding is left after a critic checks every changed screen against the improve and avoid lists in M2 section 28, in light and dark, wide and narrow, empty, loading, error, focus, selected, disabled and dense states; the findings from the design skills used are recorded with what was changed; the existing visual identity is kept and unrelated mature parts are not redesigned",
+  "evidence_required": "critic record with screenshots, skill findings",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-9",
+  "source": "M2.29",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Interaction is dependable",
+  "criterion": "Each of the fourteen items in M2 section 29 is exercised in the running products; during long agent work the screen correctly says working, waiting, blocked or broken when each is really caused; no progress figure appears that the runtime does not have; cancel really stops the work",
+  "evidence_required": "browser run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-10",
+  "source": "M2.30 M2.33 responsiveness",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Fast under load",
+  "criterion": "All ten items in M2 section 30 are measured before and after with real background work, a 3,000-team model and long histories; limits are written down before measuring; typing and switching answer within 100 ms at the 95th percentile, nothing else is worse than before beyond the stated tolerance, main interactions do not wait on a model or unrelated network call, and idle use is near zero",
+  "evidence_required": "measurements before and after",
+  "method": "benchmark",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-11",
+  "source": "M2.33 accessibility",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Usable by keyboard and assistive tools",
+  "criterion": "Automated checks report no serious fault on changed screens in both themes, every journey can be done by keyboard, reduced motion is respected",
+  "evidence_required": "test and browser run",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-12",
+  "source": "M2.33 recoverability",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "People can understand and get out of failures",
+  "criterion": "Six different failures are really caused in the running system, including a stopped agent, lost connection, unreachable authority and failed responsibility; each says what happened, what is safe and one way on, and a test actor who did not build it follows that way to recovery",
+  "evidence_required": "browser run",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-13",
+  "source": "M2.33 trust",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Authority, evidence and doubt are shown truthfully",
+  "criterion": "Nothing reads as settled, allowed or observed when the records say otherwise",
+  "evidence_required": "test and critic record",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-14",
+  "source": "M2.31 M2.35",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Six personas walk the running products",
+  "criterion": "All six personas, the seven journeys and the new material journeys are walked in the real apps on live data, including empty, error, degraded, dense and recovery states; the developer completes a real code change in Workbench and the founder directs the organization in Horizon without falling back to another tool; captures are looked at, problems listed and corrected, and the journeys walked again; simulated users are labelled as such",
+  "evidence_required": "browser runs, captures, problem list with fixes",
+  "method": "integration",
+  "depends_on": "JRN-A JRN-B JRN-C JRN-D JRN-E JRN-F JRN-G"
+ },
+ {
+  "id": "UX-15",
+  "source": "M2.32",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "An independent critic works in the running products",
+  "criterion": "A critic who implemented nothing uses the running final products from the four perspectives and looks for each of the ten faults in M2 section 32; every finding names an interaction and a screenshot; all material ones are corrected and seen again by the critic, repeated until only minor ones are left",
+  "evidence_required": "critic record for each round",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-16",
+  "source": "M2.34",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "What was learned stays in the products",
+  "criterion": "Shared components, interaction contracts, journeys, benchmark, accessibility and visual checks, guidance and agent design skills are extended in place where justified, with no second design system; the new checks run in the normal test suite, and a deliberately broken screen fails them",
+  "evidence_required": "merged diffs, failing-check demonstration",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-17",
+  "source": "M2.21 M2.23 M2.33 progressive disclosure",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Complexity shows only when it matters",
+  "criterion": "On every changed screen, information that exists, is relevant, needs attention or needs a decision has clearly different prominence; ordinary work shows no infrastructure or theory terms; a technical user can still reach the routing, topology, policy and trace detail from the thing it explains",
+  "evidence_required": "critic record, wording check, browser run",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-18",
+  "source": "M2.23",
+  "subsystem": "Horizon",
+  "behavior": "Ordinary intentions become understandable proposals and actions",
+  "criterion": "Each of the nine intentions in M2 section 23, typed in varied ordinary words to a real model on live data, gives a fitting answer, proposal, responsibility or action with evidence; none needs a graph, message route, topology or policy engine to be set up by hand, and an unclear request leads to a short question and not a wrong action",
+  "evidence_required": "browser runs with model identity",
+  "method": "integration",
+  "depends_on": ""
+ },
+ {
+  "id": "UX-19",
+  "source": "M2.19 M2.33",
+  "subsystem": "Horizon, Workbench",
+  "behavior": "Each experience dimension is a gate of its own",
+  "criterion": "All twelve dimensions in M2 section 33, including cognitive ergonomics and integration, have their own evidence and verdict on the final revision, with baseline and final measures where they can be taken; none is averaged with another; one broken primary journey blocks release; automated checks and simulated users are not called human usability studies",
+  "evidence_required": "dimension table with evidence, critic verdict",
+  "method": "review",
+  "depends_on": "UX-14 UX-15"
+ },
+ {
+  "id": "PRIV-1",
+  "source": "M2.4",
+  "subsystem": "all",
+  "behavior": "The disclosure is recorded and contained first",
+  "criterion": "Paths, providers, categories, confirmed against possible, possibly exposed credentials and owner actions are written down without private content; containment is dated before any further external model call; what providers kept is stated as unknown where it cannot be shown",
+  "evidence_required": "incident record",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "PRIV-2",
+  "source": "M2.4",
+  "subsystem": "Workbench",
+  "behavior": "It cannot happen again by configuration",
+  "criterion": "The history plugin is shown to be inactive on every model path in use; a model call carrying context that was not assembled for it is refused or impossible, shown by a test that plants such a source and inspects the actual outgoing request",
+  "evidence_required": "test, request capture",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "PRIV-3",
+  "source": "M2.4",
+  "subsystem": "SEA-Forge",
+  "behavior": "What may go to which provider is an enforced decision",
+  "criterion": "A provider not allowed for a class of information is refused before anything is sent",
+  "evidence_required": "live test",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "VER-1",
+  "source": "M2.14",
+  "subsystem": "all",
+  "behavior": "Final changes are independently reviewed",
+  "criterion": "A reviewer other than the implementer reads the actual final diffs of every changed repository against all eleven topics in M2 section 14; every material finding is fixed and rechecked, and changes made after the review are reviewed too",
+  "evidence_required": "review record with commit ids",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "VER-2",
+  "source": "M2.3",
+  "subsystem": "all",
+  "behavior": "The criteria are complete and approved by someone else before implementation",
+  "criterion": "Every row has all eleven fields of M2 section 3, including implementation location, current status and dependencies; approval is recorded with the digest and is earlier than the first correcting change; any later change to a criterion fails the check",
+  "evidence_required": "FROZEN.json, requirements and settlement files",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "VER-3",
+  "source": "M2.5 M2.12 M2.1",
+  "subsystem": "SEA-Forge, all",
+  "behavior": "Existing and cross-repository tests pass",
+  "criterion": "Affected SEA-Forge tests, Workbench live SEA-Forge suites, institution conformance and the regression suites of every changed repository pass on final revisions, run separately from the model journeys; skipped tests are listed with a reason and none hides a requirement",
+  "evidence_required": "test logs",
+  "method": "test",
+  "depends_on": ""
+ },
+ {
+  "id": "VER-4",
+  "source": "M2.14",
+  "subsystem": "all",
+  "behavior": "Duties in verification are separate",
+  "criterion": "For each requirement the record names who implemented, who approved the criterion, who produced the evidence, who reviewed and who accepted; no requirement is VERIFIED by its implementer alone, and the check fails if it is",
+  "evidence_required": "settlement file, check test",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "VER-5",
+  "source": "M2.18 M2.2 M2.35",
+  "subsystem": "all",
+  "behavior": "The completion gate is applied honestly",
+  "criterion": "The report gives verified mission coverage and the six other figures in M2 section 18 from the frozen matrix; every VERIFIED row has its own evidence on the final revision; completion is declared only at 100 percent, including the UX rows, with no open material defect, and otherwise the mission is reported incomplete with each blocker, attempts made and the remaining step",
+  "evidence_required": "check output, final report",
+  "method": "review",
+  "depends_on": "VER-2 UX-19"
+ },
+ {
+  "id": "VER-6",
+  "source": "M2.11",
+  "subsystem": "all",
+  "behavior": "Every capability in the M2 section 11 list is traced through the running system",
+  "criterion": "Each of the twenty-one has a trace from entry point to settled effect on the final revision, made by someone other than its implementer; types, screens or documents alone do not count, and every gap found is fixed",
+  "evidence_required": "trace list with run ids",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "DUR-1",
+  "source": "M2.15",
+  "subsystem": "all",
+  "behavior": "Evidence is durable and usable by others",
+  "criterion": "All twelve kinds of artifact in M2 section 15 are committed, or referenced, without private material and tied to commits; a fresh agent given only the committed files reruns the check and a sample of the verifications",
+  "evidence_required": "merged commit, fresh-agent run log",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "DUR-2",
+  "source": "M2.15",
+  "subsystem": "all",
+  "behavior": "Lessons became checks",
+  "criterion": "Each recurring lesson has a test, contract or check that would catch it",
+  "evidence_required": "list with test names",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "DOC-1",
+  "source": "M1.16",
+  "subsystem": "all",
+  "behavior": "Installation and use are documented",
+  "criterion": "Guides match the final behavior; commands in them were run",
+  "evidence_required": "docs diff, run log",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "DOC-2",
+  "source": "M1.16",
+  "subsystem": "all",
+  "behavior": "What was reused, extended, consolidated and new, and what is real or simulated",
+  "criterion": "The record matches the final diffs and gives commands, revisions, results, benchmark conditions and limits; each result is marked as real infrastructure, real model or simulation",
+  "evidence_required": "record",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "REL-1",
+  "source": "M2.16",
+  "subsystem": "all",
+  "behavior": "Releases reflect the final code",
+  "criterion": "Release pull requests, versions, pins and generated files agree with the merged code and are green",
+  "evidence_required": "release checks",
+  "method": "review",
+  "depends_on": ""
+ },
+ {
+  "id": "REL-2",
+  "source": "M2.16",
+  "subsystem": "all",
+  "behavior": "Clean install and upgrade work",
+  "criterion": "Both done from release-form packages, not the development tree; after the upgrade earlier teams, duties, cases and settings are still there and a case settles",
+  "evidence_required": "run log",
+  "method": "integration",
+  "depends_on": ""
+ }
+]

@@ -451,9 +451,76 @@ fn resources_is_rejected_where_it_has_no_meaning() {
 }
 
 #[test]
+fn a_prefix_refuses_the_rest_of_a_family_ahead_of_a_broad_allow() {
+    let rules = format!(
+        "{}{}{}",
+        rule(
+            "one-provider",
+            "cognate_capability",
+            "    resources: [\"context.send:workspace:near.example\"]\n"
+        ),
+        rule(
+            "no-other-provider",
+            "cognate_capability",
+            "    resource_prefix: \"context.send:\"\n"
+        )
+        .replace("verdict: allow", "verdict: deny"),
+        rule("everything-else", "cognate_capability", "")
+    );
+    let f = fixture(&rules);
+    for (n, resource, expected) in [
+        (1, "context.send:workspace:near.example", "allow"),
+        (2, "context.send:workspace:far.example", "deny"),
+        (3, "context.send:selection:near.example", "deny"),
+        (4, "context.sen", "allow"),
+        (5, "tool.read", "allow"),
+    ] {
+        let id = format!("op-prefix-{n}");
+        let req = request(&f.world, &id, "capability", "invoke", resource);
+        assert_eq!(
+            decision_of(&f.service().decide(&req, &caller()).unwrap()),
+            expected,
+            "{resource}"
+        );
+    }
+}
+
+#[test]
+fn a_prefix_is_rejected_where_it_has_no_meaning() {
+    for (kind, extra) in [
+        ("write_file", "    resource_prefix: \"a:\"\n"),
+        ("cognate_capability", "    resource_prefix: \"\"\n"),
+        // Would also cover a neighbour, `context.sender`.
+        (
+            "cognate_capability",
+            "    resource_prefix: \"context.send\"\n",
+        ),
+        (
+            "cognate_capability",
+            "    resource_prefix: \"context.send: \"\n",
+        ),
+        (
+            "cognate_capability",
+            "    resource_prefix: \" context.send:\"\n",
+        ),
+        (
+            "cognate_capability",
+            "    resources: [\"a:b\"]\n    resource_prefix: \"a:\"\n",
+        ),
+    ] {
+        let yaml = format!("version: \"0.1\"\nrules:\n{}", rule("r", kind, extra));
+        let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&yaml).unwrap();
+        assert!(
+            PolicyAuthorityEngine::new(bundle).is_err(),
+            "{kind} {extra}"
+        );
+    }
+}
+
+#[test]
 fn rules_without_resources_serialize_exactly_as_before() {
     let b = bundle(&rule("r", "cognate_capability", ""));
-    assert!(!serde_json::to_string(&b).unwrap().contains("resources"));
+    assert!(!serde_json::to_string(&b).unwrap().contains("resource"));
 }
 
 // ---- profile conformance, validated by the CEP repository's own validator ----
