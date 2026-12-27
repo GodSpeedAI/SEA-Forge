@@ -44,114 +44,419 @@
   "revision": null
  },
  "TWIN-1": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "domainforge/fixtures/institution/conformance/organization.sea:1-128; domainforge/domainforge-core/src/projection/institution/mod.rs:249,580-611",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/manifest.ts:30-78; workbench/src/institutions/service.ts:156-169,523; horizon/src/adapters/domainforge-cli.ts:21-36; horizon/src/capabilities/organization-work.ts:267,280-286,323-329",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-conformance.test.ts > the shared organization, as Workbench reads it > the copy is the pinned one",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-conformance.test.ts > the shared organization, as Workbench reads it > every step keeps its role, order, check, condition and need for a person",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-conformance.test.ts > the shared organization, as Workbench reads it > the same holders are accepted and refused, for the same reason",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/institution-conformance.test.ts > the shared organization, as Horizon reads it > the copy is the pinned one",
+    "result": "results/horizon-ci-8b68cbf-test--shard-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts > rules on who holds what > bounds, and manifest text is only material",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A reference .sea model containing every required kind, a trace showing each kind reaches its runtime consumer, and a passing integration run using the actual source text and DomainForge with both products. The run must compare the model digests and demonstrate rejection of invalid source. Matching copied JSON fixtures cannot establish those claims."
  },
  "TWIN-2": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:809-843; workbench/src/institutions/mandates.ts:307-318,539-543,650-657,997-1010",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-work.ts:220-227,280-286,344-364; horizon/src/ui/desk/organization/Together.tsx:136; horizon/src/ui/desk/organization/Duties.tsx:73-76",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-work.test.ts > an approved organization at work > records keep steps the model no longer has, and facts of several lines",
+    "result": "results/horizon-ci-8b68cbf-test--shard-2-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx > a standing responsibility > says its promise, who, when, limits, authority, results and how it is",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts > J-MANDATE: it is approved as shown, sleeps, wakes for an event, a person settles, and it sleeps again, across a restart",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-STOPS.test.ts > J-STOPS: an event is worked once, and who waits for its end hears of it once, wherever Workbench stops, before a write took effect",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-work.test.ts > teams on other machines, and all teams at once > a simpler way is looked for in the cases Workbench has, not in any the page sends",
+    "result": "results/horizon-ci-8b68cbf-test--shard-2-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Execution-derived commitments and attributable resource use, plus a run comparing all five displayed categories against the same team's underlying records before and after execution. Attempt edits to every derived field and verify persisted records and a freshly loaded view remain unchanged. The Horizon improvement test uses a stand-in Workbench and real local storage, so it establishes only a narrow rejection."
  },
  "TWIN-3": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "FAILED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/overview.ts:25-48; workbench/src/institutions/mandates.ts:305-318,539-543; workbench/src/institutions/conflicts.ts:276-282",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-work.ts:16-30,46-49,72-81; horizon/src/capabilities/organization-overview.ts:30-33,84-100; horizon/src/ui/desk/organization/Need.tsx:16-21; horizon/src/ui/desk/organization/WhatIf.tsx:8-13",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx > Needs You > what is not needed to choose is folded, and what was worked out never reads as seen",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CONFLICTS.test.ts > J-CONFLICTS: a supposed duty shows what it would meet and leaves nothing behind",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CONFLICTS.test.ts > J-CONFLICTS: each class is found from what is declared, and a near case stays silent",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-experience.test.tsx > what would happen if > both ways a clash could go are tried on both teams, and neither reads as real",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Mandatory provenance across all served organizational facts, correction of predicted proposal conflicts labelled observed, and populated tests covering all four standings in agent responses and human views. Persistence and settlement tests must demonstrate that simulated and inferred data cannot be promoted through any supported path."
  },
  "TWIN-4": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "FAILED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/overview.ts:42-48; workbench/src/institutions/service.ts:79-81,99,116-120; workbench/src/agents/agentCoding.ts:425-427",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-overview.ts:105-114; horizon/src/capabilities/organization-what-if.ts:22-87; horizon/src/ui/desk/organization/WhatIf.tsx:25-55",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx:223-227 > what would happen if > it is worked out from the model and what was seen, changes with it, and writes nothing",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CONFLICTS.test.ts > J-CONFLICTS: a supposed duty shows what it would meet and leaves nothing behind",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-experience.test.tsx:215-222 > what would happen if > it is worked out from the model and what was seen, changes with it, and writes nothing",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "An accessible orchestrator simulation operation and a passing run exercising it alongside the human operation. Repeat the same change against differing real execution histories, compare consequences, and verify unchanged live records for both callers. The Horizon test uses SQLite with a simulated Workbench client. The browser simulation is marked skip in results/horizon-ci-8b68cbf-test--shard-2-.txt:433."
  },
  "TWIN-5": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:77-81,116-120; workbench/src/institutions/mandates.ts:736-738; workbench/src/institutions/overview.ts:15-37; workbench/src/agents/agentCoding.ts:425-427",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts > J-CHANGES: an Expert looks at the organization only where its team was allowed to, and only while that holds",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-work.test.ts > standing responsibilities > a person may let its Experts look at earlier cases, and take that back",
+    "result": "results/horizon-ci-8b68cbf-test--shard-2-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing deterministic test of the permission rule and returned data shape, plus integration assertions for actual team identities, duties, capabilities and limits received by a permitted agent. An unauthorized and a revoked agent must attempt the operation directly and receive no organizational data. The Horizon test checks outgoing permission terms only. The final-version journey repeat in results/ticket-313.md:92 explicitly leaves journey G unproved."
  },
  "TWIN-6": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "IMPLEMENTED BUT UNVERIFIED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/service.ts; Horizon src/capabilities/organization-work.ts; Horizon src/ui/desk/organization/scenario.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
-  "verified_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "domainforge/domainforge-core/src/projection/institution/mod.rs:237-249",
+    "result": "be3778a"
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-work.ts:267,340",
+    "result": "8b68cbf"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:382-390,553-578,675-680,743-750",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:235-248 > what a case records > a step waits only for what it declares, not for what is listed before it",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1076"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-conformance.test.ts:45-50 > the shared organization, as Workbench reads it > the same steps apply to the same case",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1053"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:173-201 > J-SENSING: the model and what was observed say who gets the work, whether it starts and who decides",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:242"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-INSTITUTION.test.ts:137-155 > J-INSTITUTION: a check needed only at high risk is asked for then, and otherwise work goes on without it",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:58"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
+  "verified_by": "gpt-6.3-astra through codex, read-only",
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": null
  },
  "MAND-1": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:34-45,241-286,368-378,650-678,823-836,1033-1034",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:523,625,637-644",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:81-89 > rules on who holds what > a missing fact is unknown, not false; programs are pure",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1066"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:70-77 > what a case came to pay after it started counts once",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:123"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:133-171 > J-SENSING: every rule of a duty is needed, and each one is kept",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:241"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-STOPS.test.ts:140-159 > J-STOPS: with the tokens used up no further work is given out, whoever moves the case, and a person is asked",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:277"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Require every specified rule explicitly and reject each omission. Enforce mandate evidence requirements at settlement. Provide deterministic and integration assertions for each rule, including omitted payment, intervention, end, envelope and evidence rules, and a settlement attempt with unmet evidence."
  },
  "MAND-2": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:650-654,813-849",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:424-430,637-644",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:25-47 > J-SENSING: a commit, a failed check, a request, a reading, a dependency and the clock each open one case, and nothing opens two",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:237"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:98-131 > J-SENSING: when what allowed it runs out or is ended, a case under way starts no further step until a person says so",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:240"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing deterministic test without real services that maps two event identities to distinct cases and verifies that settling either case leaves the other's settlement independent. The integration evidence does not replace this required evidence kind."
  },
  "MAND-3": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:541,593-601,749-769,988",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:59-68 > an agreed change that waits to be tried again wakes the turn",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:122"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:81-89 > rules on who holds what > a missing fact is unknown, not false; programs are pure",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1066"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:7-35 > J-MANDATE: it is approved as shown, sleeps, wakes for an event, a person settles, and it sleeps again, across a restart",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:70"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:37-48 > J-MANDATE: a sleeping responsibility writes nothing, whatever the loop does",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:71"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:25-47 > J-SENSING: a commit, a failed check, a request, a reading, a dependency and the clock each open one case, and nothing opens two",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:237"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A real run on the stated revision with a model-capable team, recorded start and end times for dormancy, and provider call counts establishing zero calls throughout that interval. Record the same team's response to non-matching and matching events. The ticket's aggregate model-call counts do not establish idle consumption."
  },
  "MAND-4": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:97,368-370,436-449,473,519,666-685,789-812,945-950",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:545-547,553-563,575-579",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:51-57 > an agreed change is not recorded as applied over what a person changed since",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:121"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:98-131 > J-SENSING: when what allowed it runs out or is ended, a case under way starts no further step until a person says so",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:240"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:126-156 > J-CHANGES: a duty is changed, handed over and ended on an Expert's word only when a person agrees; the old words stay in its history",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:681"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:381-396 > J-CHANGES: a case that a permission allowed is opened under that duty or not at all, also when the duty ended before it could be",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:689"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Bind fresh authority to the applicable expiry, termination or revision so an earlier approval cannot silently bypass a later restriction. Preserve old terms beyond the 20-entry history cap. Add deterministic and integration tests covering pre-existing approvals, revision during an open case, enforcement at its next step and retention across more than 20 revisions."
  },
  "MAND-5": {
   "status": "MISSING",
@@ -176,37 +481,108 @@
   "revision": null
  },
  "MAND-7": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:48,117,144-168,242-252",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:291-300,425-431",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:81-89 > a missing fact is unknown, not false; programs are pure",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1066"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:71-92 > J-CHANGES: too few cases, cases that are not there or do not show it, a silly kind and a duty somebody has are refused without a person",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:679"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:398-423 > J-CHANGES: a no covers the same thing in other words or another order; cases of others and claims true of any case show nothing; whoever has it already is named for every kind",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:690"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Reject mixed evidence containing missing or mismatched citations even when three other citations qualify. Establish that the comparison supports the proposed concern. Add deterministic proposal-level tests and integration assertions for those cases. The deterministic comparison test alone does not establish proposal refusal. Workbench-generated proposals also bypass the minimum and comparison checks through found=true."
  },
  "MAND-8": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:26-28,115-131,144-179,242-289",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:71-92 > J-CHANGES: too few cases, cases that are not there or do not show it, a silly kind and a duty somebody has are refused without a person",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:679"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:94-124 > J-CHANGES: each of the five answers leads somewhere else, and only one of them to a duty",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:680"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:381-396 > J-CHANGES: a case that a permission allowed is opened under that duty or not at all, also when the duty ended before it could be",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:689"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Compute and record all five answers before recording a proposal. Make the authority answer agree with the actual decision for delegated temporary work. Add independent deterministic tests of all five rules and integration assertions comparing the persisted answers with the resulting actions. The existing examples establish a majority without duty creation only for the demonstrated scenarios."
  },
  "MAND-9": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:68-86,139-142,269-289,327-334,358-370",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:436-448,470-474",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:51-57 > an agreed change is not recorded as applied over what a person changed since",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:121"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:178-213 > J-CHANGES: a team that was allowed to narrows and ends its own duty by itself; anything wider, looser or not its own asks, by whatever way it comes",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:683"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Add deterministic tests of delegated retirement, tightening and widening classification. The available deterministic test covers stale revisions only. Read back the automatic retirement's persisted ended status, reason and approval record, and verify that wider changes remain unapplied pending a person's answer."
  },
  "MAND-10": {
   "status": "MISSING",
@@ -242,59 +618,209 @@
   "revision": null
  },
  "ORCH-2": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts, plan.ts; src/experts/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:58-74,164-169,426-457",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:126-139,436-448,539-541",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:7-36 > J-MANDATE: it is approved as shown, sleeps, wakes for an event, a person settles, and it sleeps again, across a restart",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:70"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/scripts/qualify-release-upgrade.sh:31-48 > published linux-arm64 upgrade runs reported by the builder for f8593fb, with standing responsibilities explicitly excluded",
+    "result": "results/ticket-315.md:46"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A deterministic persistence and restoration test, plus a full process restart run at f8593fb with a pre-existing team, active mandate and populated history. Compare team and mandate IDs, bindings, duty terms, prior case identities and history before and after restart. The release ticket explicitly leaves standing-duty upgrades untested."
  },
  "ORCH-3": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts, plan.ts; src/experts/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:230-305,494-524",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/experts/service.ts:686-693,733-735",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:922-926",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:79-89 > a case is not moved past work it has done, nor past a yes it was given",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:124"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:232-266 > J-SENSING: a worker and the lead are replaced half way; the case goes on from its records, and what the old one brings late counts for nothing",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:244"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-TEAM-security.test.ts:8-28 > J-TEAM-ACTIVATE / J-TEAM-REPLACE-ORCHESTRATOR: activation and transfer preserve exactly one parent",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:2"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Support and demonstrate replacement of the actual lead during unfinished work. Enforce current-holder authority independently of a stale digest. Add deterministic and integration tests applying different replacement limits to the original case, explicitly delivering and rejecting the former worker's result and former lead's command, and confirming continuity. The existing Orchestrator transfer test has no ongoing case, and the deterministic test covers movement preconditions only."
  },
  "ORCH-4": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts, plan.ts; src/experts/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/plan.ts:48-89",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:538-645,735-738",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:28-34 > compiling steps to arrangements > person and program steps stand between stages",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:63-70 > rules on who holds what > whoever does the work cannot settle it",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-INSTITUTION.test.ts:45-83 > J-INSTITUTION: propose makes nothing; a case goes through program, Team, person and condition, across a restart",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:203-231 > J-SENSING: a team of teams of teams splits the work, somebody else checks it at every level, and the records alone say who asked and who settled",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing case with exclusively Expert role holders, including an independent Expert settler, that reaches done through the common institution lifecycle. The deterministic evidence also needs to cover that configuration's settlement rules. Program-only execution cannot establish agent-only settlement."
  },
  "ORCH-5": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/service.ts, plan.ts; src/experts/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:106,123-131,269-281,372-380",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:325-356,400-411,428,720",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:215-251 > J-CHANGES: a team for a while is made without a person inside what was allowed, does real work, is dissolved and starts nothing more",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:309-339 > J-CHANGES: a team for a while keeps whoever judges its work, or a person is asked; it makes no team, takes no duty and does not act for the one it came from",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A fixed-input, service-free test of formation and dissolution authority, and an integration run initiated through an actual orchestrator return that completes the lifecycle. Resolve the authorized dissolution issue explicitly left open in ticket-307, then verify that direct, delegated and scheduled work cannot start after retirement while the record remains readable."
  },
  "ORCH-6": {
   "status": "IMPLEMENTED BUT UNVERIFIED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts, plan.ts; src/experts/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
-  "verified_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:364-389,743-750",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:229-234,384-389",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/manifest.ts:89-126",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:52-56 > rules on who holds what > nobody does and reviews the same step, or holds both sides of a separated pair",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:57-62 > rules on who holds what > a step that needs a person refuses experts and programs; unknown programs are refused",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:268-273 > another team holds a role only where a person, an Expert and a program all may",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:253-280 > J-CHANGES: a routine, a limit and who holds a role change by the same way, and change how work runs",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:173-201 > J-SENSING: the model and what was observed say who gets the work, whether it starts and who decides",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
+  "verified_by": "gpt-6.3-astra through codex, read-only",
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": null
  },
  "ORCH-7": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -311,56 +837,211 @@
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/mandates.ts; src/schedules/evaluator.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:107-110,548-620,629-659,790-848",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/schedules/evaluator.ts:48-60,146",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/server.ts:1553,2254",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-SCHEDULE-execution.test.ts:21-25 > J-SCHEDULE-FIRE calendar recurrence > a repeated fall-fold wall time yields its earlier instant only once that day",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:25-47 > J-SENSING: a commit, a failed check, a request, a reading, a dependency and the clock each open one case, and nothing opens two",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:49-76 > J-SENSING: a promise not kept, a check that failed, a failure that comes back, time that ran out and a limit reached open one case each where a team listens",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-STOPS.test.ts:168-176 > a commit is read from a real folder, and a folder without one says so",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "An integration run connecting an actual repository change and a due schedule to the enabled production evaluator, with exactly one resulting case per trigger in the owning institution. Separate Git-reader and manually driven evaluator tests leave that connection unproved. Service-free deterministic coverage of event matching and deduplication is also missing. results/ticket-313.md:92 explicitly leaves journey B unproved on the requested revisions."
  },
  "NERV-2": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts; src/schedules/evaluator.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:97,368-378,548-620,650-659,709-718,751-753,811-848",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:36,615-626,677-688,738,795-806",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:25-30,46,55",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:35-44 > compiling steps to arrangements > a graph that cannot be drawn is refused, never approximated",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:7-36 > J-MANDATE: it is approved as shown, sleeps, wakes for an event, a person settles, and it sleeps again, across a restart",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:38-49 > J-MANDATE: a sleeping responsibility writes nothing, whatever the loop does",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:51-61 > J-MANDATE: a flood makes as many cases as allowed; the rest waits, and a day later goes on",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:130-146 > J-MANDATE: a flood loses nothing: every event is worked with its own facts, and one too many is refused to its sender",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-TEAMS-TOGETHER.test.ts:30-47 > J-TEAMS: whoever did the work in one team cannot settle it in the other; a circle is refused",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-TEAMS-TOGETHER.test.ts:49-58 > J-TEAMS: how one team's case ended sets another off, and never itself",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-STOPS.test.ts:140-159 > J-STOPS: with the tokens used up no further work is given out, whoever moves the case, and a person is asked",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Enforce the remaining spending allowance before and during work, including delegated and concurrent assignments. The existing exhausted-token test injects an already exhausted counter and cannot establish a hard spending ceiling. Add deterministic and integration checks at the depth and spending boundaries, trace every accepted event through completion or recorded disposition, and supply an f8593fb idle measurement with instrumented model-call counts. The older ticket-314 measurement cannot establish the requested revision's behavior."
  },
  "NERV-3": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts; src/schedules/evaluator.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:569-606,779-785,791-805,813-844",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:49-75 > J-SENSING: a promise not kept, a check that failed, a failure that comes back, time that ran out and a limit reached open one case each where a team listens",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt (pass)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Separate deterministic evidence for the three sensing and deduplication rules. The passing test asserts exact case counts across repeated evaluations with a listening mandate, but uses a real Workbench server and store (workbench/test/expert-helpers.ts:69 and workbench/test/standing-helpers.ts:39-50). It qualifies as integration. No passing service-free test covering these three rules was found."
  },
  "NERV-4": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts; src/schedules/evaluator.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:426-436,540,722-738,810-835",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts:203-230 > J-SENSING: a team of teams of teams splits the work, somebody else checks it at every level, and the records alone say who asked and who settled",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt (pass)"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-TEAMS-TOGETHER.test.ts:10-27 > J-TEAMS: a step held by another team is that team's own case, and its settlement is the answer",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt (pass)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing deterministic test reconstructing all three kinds of state solely from case records, and an integration test that establishes the messages are gone before reading back the request, commitment and settlement. The existing assertions establish case relationships and returned results only."
  },
  "NERV-5": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/mandates.ts; src/schedules/evaluator.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/experts/service.ts:489-525,779-790",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/ui/experts/ExpertsTeamsPanel.tsx:110,198-199,390,462-471",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/organization/AtWork.tsx:169 and horizon/src/ui/desk/organization/Need.tsx:49-56",
+    "result": "8b68cbf"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/ui/App.tsx:5718-5731",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx:57-70 > Needs You > each of the eight kinds is there once, told apart by its word, and says everything a person needs",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt (pass, prepared matters only)"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-EXPERT-inbox.test.ts:91-116 > J-EXPERT-STEER: a permitted same-Team Expert can message a waiting Orchestrator without gaining authority",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt (pass, establishes addressed Expert messaging and incorporation only)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The shared Team transcript implementation contradicts the conversation-exclusion clause. It needs separation of addressed Expert traffic from the human transcript, deterministic exclusion tests, and a multi-team integration and browser run that inventories the messages, checks both human surfaces and opens every message through inspection. The final-revision journey report in results/ticket-313.md does not report these checks."
  },
  "FED-1": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -374,92 +1055,283 @@
   "revision": null
  },
  "FED-2": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:59,361-365,399-405,594-624 and workbench/src/institutions/service.ts:702-711",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/authority.ts:75-85",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/crates/sea-forge-authority/src/cep.rs:1198-1201,2436-2445",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/.github/workflows/verify.yml:279-298 and workbench/scripts/setup-sea-stack.sh:15",
+    "result": "f8593fb pins SEA-Forge 069f7194539ef55fce5b2a198710385504b7c716"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:52-124 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt (pass)"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELLS.test.ts:9-37 > J-CELLS: work given to another cell is settled there, and comes back signed; the case runs under that cell's rules",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt (pass, real Workbench servers and HTTP with simulated authority)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A service-free deterministic test of exact-request binding and authorization ordering, plus a run with SEA-Forge 0118350 that checks both committed allow entries against the actual request and establishes their presence before transmission and execution respectively. The simulated-authority test compares allows and request claims after completion. The live CI job pins 069f719. The two-machine report in results/ticket-312.md explicitly used an earlier Workbench revision, c7345130, and supplies no paired allow entries or timing proof."
  },
  "FED-3": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:384-391,534-550,594-624,679 and workbench/src/institutions/service.ts:702-715",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/authority.ts:79-85 and sea-forge/crates/sea-forge-authority/src/cep.rs:2436-2445",
+    "result": "Workbench f8593fb and SEA-Forge 0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/.github/workflows/verify.yml:279-298 and workbench/scripts/setup-sea-stack.sh:15",
+    "result": "f8593fb pins SEA-Forge 069f7194539ef55fce5b2a198710385504b7c716"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:52-124 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt (pass, SEA-Forge 069f719)"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:25-46 > J-CELL-BOUNDARY: what the asking side may not send never leaves; what the working side does not allow starts nothing, though the other side did",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt (pass, simulated authority with real servers, storage and HTTP)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The live scenario establishes the refusal behavior on the CI stack, whose SEA-Forge pin is 069f719 rather than the supplied 0118350. A live result on 0118350 and independent service-free deterministic evidence of the receiving denial rule are still needed. The simulated-authority journey uses real servers and HTTP (workbench/test/cell-helpers.ts:14-45). The earlier run in results/ticket-312.md cannot establish the supplied revisions."
  },
  "FED-4": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:41,59,594-624; workbench/src/institutions/service.ts:726-732",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:48-73 > J-CELL-BOUNDARY: another team, other words under the same name, or more than allowed: refused, and nothing gains by being handed on",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:345"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELLS.test.ts:61-82 > J-CELLS: the cell that does the work sets the limits, and taking the permission back stops what runs under it",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:373"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-GATE.test.ts:206-226 > J-CELL-GATE: work handed on stays under the very permission it came in by, and ends with it",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:365"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The implementation must refuse a request explicitly naming another team without opening any case. Separate deterministic tests and live SEA-Forge tests must establish wrong-team refusal, excess-scope refusal and preservation of scope through handoff. The cited HTTP tests use real Workbench applications with an in-memory authority, as shown in workbench/test/cell-helpers.ts:28-41,79-85."
  },
  "FED-5": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:49,277-294,370-378; workbench/src/institutions/service.ts:579-595,652-668",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:126-150 > J-CELL-AUTHORITY: taken back in SEA-Forge, the next step does not start and both sides say so; what was expected cannot be changed afterwards",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt:11"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:76-110 > J-CELL-BOUNDARY: once SEA-Forge or the permission says no, the next step does not start, and both sides say so",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:346"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-GATE.test.ts:13-22,53-79 > J-CELL-GATE: what was allowed and not sent yet, or not begun yet, is asked about again when its time has come",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:359"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Prevent reuse of an unstarted step's permit after revocation. The passing gate test ages permits by ten minutes, leaving the five-minute reuse window untested. Supply independent deterministic tests and live SEA-Forge revocation and expiry tests that count subsequent starts and check both sides' reasons, including interruption between saving permission and starting work. Ticket-312.md:23-27 concerns an earlier revision and records a reporting limitation."
  },
  "FED-6": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:73,299-333,343-357,619-624; workbench/src/institutions/authority.ts:55-57,74-85",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/crates/sea-forge-authority/src/cep.rs:2372-2424",
+    "result": "SEA-Forge 0118350"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:52-104 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt:10"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:112-150 > J-CELL-BOUNDARY: what SEA-Forge wants a person to decide waits in the one list, and a yes is for that request, once",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:347"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Provide independent deterministic tests and a live test retaining the escalation policy throughout. Verify one consumed approval, exactly one execution after repeated delivery, and refusal when that approval is presented for another request. The substitute authority implements its own approval binding and consumption in workbench/test/support/seaForgeBook.ts:22-37. Neither excluded J-CELL-GATE test was used."
  },
  "FED-7": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "FAILED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:419,626-636,645-674,678-686",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:204-217 > J-CELL-BOUNDARY: an answer is accepted only with whole references to this very request. The isolated wrongReferences assertions exercise fixed field mutations without service calls, using a receipt produced by the surrounding integration test.",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:350"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:218-228 > J-CELL-BOUNDARY: an answer is accepted only with whole references to this very request",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:350"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:87-122 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt:10"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The asking cell needs verifiable binding of the actual executing ledger records to the request, including their existence and integrity. Supply independent fixed-input tests and a live run rejecting correctly signed results with nonexistent, altered or substituted records whose reference fields remain syntactically valid. Ticket-312.md:16-27 reports successful settlement on c7345130, without those rejection checks."
  },
  "FED-8": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:508-515,594-606,624-636,642",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:175-196 > J-CELL-BOUNDARY: each side stopped before the start, during the work and before the answer: one case, one act, one settlement",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:349"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-GATE.test.ts:120-154 > J-CELL-GATE: stopped between any two of finding, handing in and settling: one act, one piece of evidence, one settlement",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:362"
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-313.md:90-92 > Published-version journey run on Workbench f8593fb and Horizon 8b68cbf",
+    "result": "results/ticket-313.md:92. D/E timed out without a verdict. This run supplies no positive proof."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Provide independent deterministic replay tests and a successful live run on f8593fb with abrupt process kills of each side at all three specified points. Replay both requests and completed results through the receiving applications. For every scenario, independently count durable cases, actual consequential effects and real ledger settlements. Ticket-312.md:20-27 covers only a working-side kill on c7345130. Ticket-313.md:76,92 records an earlier success and an inconclusive target-revision repeat."
  },
  "FED-9": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:277-325,370-379,399-410,619-624; workbench/src/institutions/service.ts:652-668,698-711",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:152-173 > J-CELL-BOUNDARY: SEA-Forge stopped on either side: nothing starts, it says what it waits for, and goes on by itself",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:348"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-GATE.test.ts:24-51 > J-CELL-GATE: a yes that came too late to be used is not used later on; SEA-Forge is asked again, and its silence is no yes",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:358"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:52-124 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt:10"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing deterministic test without real services for unavailable authority, permit scope, expiry and enforcement. A live outage test must attempt fresh work while SEA-Forge is down, inspect the waiting state during the outage, verify recovery, and establish that offline execution cannot exceed or outlive its enforceable decision. The simulated-authority tests use real Workbench servers and storage, so they do not supply the separate deterministic evidence."
  },
  "FED-10": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -473,81 +1345,200 @@
   "revision": null
  },
  "FED-11": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:439-462,487-492,583-604,678-690; workbench/src/institutions/service.ts:711-716,734-735; workbench/src/institutions/mandates.ts:151-154,170-178",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:43-49 > another cell is told again until it says it took it",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:120"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:232-275 > J-CELL-BOUNDARY: given up or lost on one side is told to the other, once or many times, and stays given up",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:351"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The missing-record recovery path must preserve enough information to notify the peer when the requester loses its case. Passing tests must actually remove previously accepted case records on each side and verify the other Workbench records the loss. The deterministic retry test establishes acknowledgement handling only."
  },
  "FED-12": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:52-54,193-198,262-267,481-484,548,616-624; workbench/src/institutions/mandates.ts:997-1000; workbench/src/institutions/service.ts:56,470",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:38-41 > an invitation cannot name one resource twice",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:119"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:277-304 > J-CELL-BOUNDARY: the last one of something goes to one cell only, and a lost cell gives it back after a day, never twice",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:352"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Deterministic allocation, expiry and reacquisition tests without real services. The duplicate-resource invitation test covers input validation only. Integration assertions must establish exclusive ownership across local and remote claimants after release, including a returning former holder and competing reacquisition."
  },
  "FED-13": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:210-217,244-258,370-379,594-605",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:75-110 > J-CELL-BOUNDARY: once SEA-Forge or the permission says no, the next step does not start, and both sides say so",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:346"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Separate passing deterministic tests with fixed inputs and no real services for withdrawal, expiry, renewal and preservation of team definitions. The passing boundary test uses a real Workbench host, storage and HTTP client, as shown in workbench/test/cell-helpers.ts:49-65,79-85. Its simulated authority and edited expiry do not make it a service-free test."
  },
  "FED-14": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:157-163,230-241; workbench/src/institutions/service.ts:230-246,690-711,837-844",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:306-331 > J-CELL-BOUNDARY: one team on two machines, two teams on one, and a role moved to another machine without changing the model",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:353"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A deterministic test for model invariance under topology changes, plus a run showing the same team executing on two real cells and the moved role executing on its destination. Compare defined institution.worldRef and institution.manifestDigest values before and after every change. results/ticket-312.md:16-27 reports an earlier revision and does not demonstrate these topology changes. The matching-revision repeat in results/ticket-313.md reports that D/E timed out."
  },
  "FED-15": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:155-189,245-258,527-550,567-582,597-604",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:690-705",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:333-353 > J-CELL-BOUNDARY: work goes to a connected machine that offers it and has room; one that is full, gone or withdrawn is not used",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:354"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Reject expired discovery permissions before returning offer details and prevent placement from remotely withdrawn cached offers. Supply deterministic freshness, authorization and placement tests, including withdrawal without restarting, and a discovery-to-placement run with real SEA-Forge. The passing HTTP test uses in-memory authority substitutes at workbench/test/cell-helpers.ts:28-42 and workbench/test/support/seaForgeBook.ts:1-3. Ticket 312 reports an earlier revision and does not establish these discovery guarantees."
  },
  "FED-16": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:408-425,527-550",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/test/cell-helpers.ts:12-42,49-65",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:355-383 > J-CELL-BOUNDARY: a flood is held back; after a long break what waited on both sides comes through once, for three cells",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:355"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Supply the authoritative ten properties, a passing assertion-level mapping for each, deterministic rule tests, a sustained disconnection with independently verified queues and recovery on both sides, and a third running cell. Supply the NATS/JetStream decision record tied to those results and evidence of fixes and retests for identified gaps. Ticket 312 explicitly limits its two-machine run to c7345130 before the final fixes."
  },
  "HUM-1": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/ui/desk/organization/; Horizon src/ui/desk/views/Decide.tsx",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/organization/needs.ts:4-29; horizon/src/ui/desk/decide-build.ts:275-290,383; horizon/src/ui/desk/views/Decide.tsx:22-58",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/views/Organization.tsx:92-104; horizon/src/ui/desk/organization/AtWork.tsx:157-163; horizon/src/ui/desk/organization/Overview.tsx:79",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx:58-70 > Needs You > each of the eight kinds is there once, told apart by its word, and says everything a person needs",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:401"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/desk-decide.test.tsx:394-427 > answering an organization's matter at the desk > it is counted, and the answer reaches Workbench with the version shown. Real Horizon server and storage with a substitute Workbench client.",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:177"
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-313.md, comments at 16:17:36Z and 22:45:41Z. Builder-reported journey runs. The earlier run reported duplicate presentation of a clash. The repeat on f8593fb and 8b68cbf did not complete and explicitly establishes no result for G or H.",
+    "result": "results/ticket-313.md"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Establish the M1 section 9 mapping and provide running-system tests for judgment, blocked work, exception, permission, clash, change, discovery and risk. Each must assert generation, unique presentation, successful resolution and removal. Provide a review covering all decision surfaces and ruling out independently maintained decision lists."
  },
  "HUM-2": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -564,12 +1555,34 @@
   "status": "IMPLEMENTED BUT UNVERIFIED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Horizon src/ui/desk/organization/; Horizon src/ui/desk/views/Decide.tsx",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
-  "verified_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "horizon/src/app.ts:2974,3047-3065; horizon/src/capabilities/organization-work.ts:202-209; workbench/src/institutions/mandates.ts:922-929,1018-1019",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-work.test.ts:185-201 > what a working organization waits on a person for > an answer carries what was shown; a changed matter, a foreign one and a refusal send or change nothing",
+    "result": "results/horizon-ci-8b68cbf-test--shard-2-.txt:456"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/desk-decide.test.tsx:394-439 > answering an organization's matter at the desk > a matter that changed, at the desk or in Workbench, is out of date and nothing is sent twice. horizon/test/support/desk-app.ts:35-80 starts the actual Horizon application and HTTP server with local storage. The Workbench response is controlled by the test.",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:178"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CHANGES.test.ts:126-156 > J-CHANGES: a duty is changed, handed over and ended on an Expert's word only when a person agrees; the old words stay in its history. Lines 140-145 change the target after display, assert rejection and verify the proposed stale words were not applied.",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
+  "verified_by": "gpt-6.3-astra through codex, read-only",
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": null
  },
  "HUM-4": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -608,12 +1621,29 @@
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/ui/desk/organization/; Horizon src/ui/desk/views/Decide.tsx",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/ui/experts/standing/records.ts:59; workbench/src/ui/experts/standing/Standing.tsx:70-81; workbench/src/ui/experts/standing/DutyView.tsx:41,61; workbench/src/institutions/service.ts:102-105; workbench/src/institutions/mandates.ts:311-318,533-539",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-work.ts:244,286-320; horizon/src/app.ts:5069-5084",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-work.test.ts:205-222 > standing responsibilities > only this organization's are listed, and proposing sends Workbench's own terms",
+    "result": "results/horizon-ci-8b68cbf-test--shard-2-.txt:457"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A joint integration run on f8593fb and 8b68cbf against one real Workbench store. Create or modify a mandate through Horizon, assert the same identifier and changed values in Workbench, then change it through Workbench and verify the refreshed Horizon record. The available journey and release tickets do not report those checks."
  },
  "HUM-8": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -627,15 +1657,52 @@
   "revision": null
  },
  "EVID-1": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts selfSettled, cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/plan.ts:48-60",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:81-92,492-529,641-644,738,754-761,910-933",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/manifest.ts:102-105",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:680-689",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-plan.test.ts:63-70 > rules on who holds what > whoever does the work cannot settle it",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-STOPS.test.ts:161-166 > a check another team made does not count when someone there did the work",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-TEAMS-TOGETHER.test.ts:30-47 > J-TEAMS: whoever did the work in one team cannot settle it in the other; a circle is refused",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Enforce separation using authenticated human identities as well as declared participants. Prove refusal when one actual actor answers differently named roles locally and across teams. Supply a passing cross-machine negative test with overlapping workers and a distinct-worker positive control. Neither excluded J-CELL-GATE test was relied on."
  },
  "EVID-2": {
   "status": "IMPLEMENTED BUT UNVERIFIED",
@@ -649,48 +1716,136 @@
   "revision": null
  },
  "EVID-3": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Workbench src/institutions/service.ts selfSettled, cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:591,630-657",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/overview.ts:35",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:448-459,495-514,627-633,646-668",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-MANDATE.test.ts:7-36 > J-MANDATE: it is approved as shown, sleeps, wakes for an event, a person settles, and it sleeps again, across a restart",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:52-124 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Remove the unconditional done-to-settled conversion. Review every persisted record, event, projection and user-facing view against all five distinctions. Supply deterministic and integration tests covering independent states, including completed work with pending or rejected settlement, settlement without acceptance, and permission without completion. The passing tests cover individual paths and do not establish the universal claim."
  },
  "EVID-4": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/service.ts selfSettled, cells.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/cells.ts:98-104,361-363,402-404,495-514,619-624",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/authority.ts:62-63,94-126",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/settlement/realitytrace.ts:32-40,108-136",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:52-124 > J-CELL-AUTHORITY: refused, asked, approved once, done and settled: both real ledgers hold it, and the answer cites the other one's",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-AUTHORITY.test.ts:126-150 > J-CELL-AUTHORITY: taken back in SEA-Forge, the next step does not start and both sides say so; what was expected cannot be changed afterwards",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CELL-BOUNDARY.test.ts:385-397 > J-CELL-BOUNDARY: what was expected is fixed when it is allowed; changed afterwards, it is not settled and the other side is not told it is done",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Supply a correlated runtime trace for one real settled case showing the pre-work expectation commitment, CEP criterion and revision, RealityTrace observation and evidence references, and settlement. Supply service-free deterministic negative tests and real integration assertions for independent changes to the criterion and observation. The existing negative tests establish narrower protections for expected text and cached evidence."
  },
  "CONF-1": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/conflicts.ts:200-204,248-266,283",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:342,852-880,904-905,1058,1074-1077",
+    "result": ""
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing deterministic test with fixed claims, capacity and authority records must assert exactly one resource matter and its correct decision holder. Both cited tests use withExpertApp, which starts a real server and remote client with temporary storage at workbench/test/expert-helpers.ts:52-80. They therefore supply integration evidence only."
  },
  "CONF-2": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/conflicts.ts:50-79,145-169,175-191",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/types.ts:27",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "domainforge/domainforge-core/src/projection/institution/mod.rs:578-609",
+    "result": ""
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Supply a service-free deterministic test with independent purposes and resources, explicit incompatible effects, a traceable twin relation and evidence assertions. Demonstrate the relation arriving from DomainForge and independently remove the relation and effect from the original records, checking withdrawal of the existing finding each time. The passing Workbench fixtures use a real server and storage and cannot satisfy the deterministic evidence requirement."
  },
  "CONF-3": {
   "status": "MISSING",
@@ -704,15 +1859,22 @@
   "revision": null
  },
  "CONF-4": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/conflicts.ts:276-285,290-322,393-413,430-448",
+    "result": ""
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Passing deterministic tests with fixed inputs and no real services for evidence validation, uncertainty and passivity, including priority, repeated reports, yielding and collision with an observed conflict. The passing server-backed journey provides integration evidence only."
  },
  "CONF-5": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -726,81 +1888,255 @@
   "revision": null
  },
  "CONF-6": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "FAILED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/conflicts.ts:39,290-338,393-440",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:486-492",
+    "result": ""
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-CONFLICTS.test.ts > J-CONFLICTS: a standing priority settles it with no person; an answer is kept, holds the other back and is never asked for again",
+    "result": "results/workbench-ci-f8593fb-test--shard-2-4-.txt:783"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SENSING.test.ts > J-SENSING: what an Expert suspects is asked with how sure it is and holds nobody up; two teams settle it themselves, or one person is asked once",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:245"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The implementation needs a bounded negotiation with a single terminal settlement or escalation, including repeated and reworded reports. Passing deterministic and integration tests must exercise the boundary, replay an automatically settled priority conflict and count actual agent starts. The current implementation contradicts the required escalation sequence."
  },
  "CONF-7": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-overview.ts:107-114",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/capabilities/organization-what-if.ts:68-87",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/organization/WhatIf.tsx:8-32",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx:223-227 > what would happen if > it is worked out from the model and what was seen, changes with it, and writes nothing (fixed-input whatIf assertions only)",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:417"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-experience.test.tsx > what would happen if > both ways a clash could go are tried on both teams, and neither reads as real (real SQLite and static rendering, substituted Workbench client)",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:418"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A deterministic case with two distinct teams and assertions for each team's consequences, plus an integration run using the real organizational twin and displaying those consequences as hypothetical. The existing fixture proves two duties of one team. The Workbench hypothetical-duty test concerns discovering a clash, not trying its resolution."
  },
  "BUR-1": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/capabilities/organization-work.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/burden.ts:12-89",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:425-433,648",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:111-131,148-162,331-333,440-441",
+    "result": ""
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-improve.test.ts > finding needless effort and testing a change fairly > other observations: skipped steps, rules that say the same, and standing responsibilities",
+    "result": "results/horizon-ci-8b68cbf-test--shard-1-.txt:312"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-improve.test.ts > finding needless effort and testing a change fairly > one low-risk refusal among the cases kept aside makes it not better",
+    "result": "results/horizon-ci-8b68cbf-test--shard-1-.txt:306"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-improve.test.ts > finding needless effort and testing a change fairly > few cases are never called wasteful",
+    "result": "results/horizon-ci-8b68cbf-test--shard-1-.txt:307"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/scripts/organization-federation.ts:285-305, journey F, separate Horizon improvement and adoption path",
+    "result": "results/ticket-313.md:92 (builder-reported run on Workbench f8593fb and Horizon 8b68cbf, F passed, overall run did not pass)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A verified mapping to M1 section 12, passing positive and near-case tests for all ten Workbench findings, assertions of exactly one supported simplification proposal per finding, and a revision-specific run tracing one such proposal through application to recorded before-and-after burden measurements."
  },
  "BUR-2": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "FAILED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/capabilities/organization-work.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/changes.ts:78-86,139-141,269-289,404-435",
+    "result": ""
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:81-101; workbench/src/institutions/mandates.ts:922-934; workbench/src/institutions/cells.ts:624",
+    "result": ""
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Enforce the approving person's authority on both answer paths. The ticket acknowledges the missing identity-to-role link. Passing deterministic tests must cover widening, weaker criteria and safeguard removal through standing permission, another team and another cell, including rejection of an unauthorized human approval and verification that protected state remains unchanged. The existing server-backed tests cannot supply the required deterministic evidence."
  },
  "BUR-3": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Horizon src/capabilities/organization-work.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/watch-held.ts:30-58,86-96",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:325,548-559,597-602,988",
+    "result": "Workbench f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/PROTOCOL-3.md:14-53 and RESULTS.md:9-23",
+    "result": "SEA-Forge 0118350. Builder-authored study records. The live report does not identify the Workbench revision."
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/watch-held.test.ts:9-13 > versions and the changelog are familiar",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1784 (pass)"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/watch-held.test.ts:14-31 > anything else goes to a person, and says why",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1785 (pass). Asserts classification and reasons only."
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/watch-held.test.ts:32-36 > nothing is started unless the terms in force leave familiar ones to the check",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1786 (pass). Asserts the permission predicate only."
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-HELD-ROLLBACK.test.ts:13-50 > after the terms are taken back a fresh held check asks a person again, and one already heard does not ask twice",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:50 (pass). Real Workbench server and storage with injected events. No GitHub check is started."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Recorded agreement sufficient to justify delegation, an attributable governed adoption decision, and a revision-identified run connecting the actual sensor, Workbench and release checks through adoption and reversal. The fresh post-reversal event must be real to resolve the stated ticket limit."
  },
  "IMP-1": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Horizon organization alternatives; Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/FROZEN.json:2-16 and PROTOCOL.md:3-65",
+    "result": "SEA-Forge 0118350. Dated 2026-12-27T03:21:48Z. Protocol SHA-256 verified locally."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/FROZEN-2.json:2-21 and PROTOCOL-2.md:3-36",
+    "result": "SEA-Forge 0118350. Dated 2026-12-27T03:29:07Z. Protocol SHA-256 verified locally."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/FROZEN-3.json:2-17 and PROTOCOL-3.md:3-53",
+    "result": "SEA-Forge 0118350. Dated 2026-12-27T03:40:58Z. Protocol SHA-256 verified locally. The frozen sensor digest begins c619bfda, while workbench/scripts/watch-held.ts at f8593fb hashes to dfaa78fb."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A demonstrably pre-evaluation freeze covering all required items, verifiable authorized baseline records, and a digest for the adopted candidate's held-out part. The study also needs a traceable relationship between its frozen sensor and the supplied final implementation."
  },
  "IMP-2": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Horizon organization alternatives; Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/PROTOCOL.md:16-25",
+    "result": "SEA-Forge 0118350. Recorded diagnosis for the first candidate."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/PROTOCOL-2.md:12-16",
+    "result": "SEA-Forge 0118350. Recorded diagnosis for the second candidate."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/PROTOCOL-3.md:14-28 and FROZEN-3.json:7-12",
+    "result": "SEA-Forge 0118350. Recorded diagnosis and aggregate counts for the adopted candidate."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/matrix.py:19,93",
+    "result": "SEA-Forge 0118350. Identifies M2 as the closure mission and references its section 10 without reproducing the cause list."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The actual M2 section 10 cause list and inspectable records supporting the selected authority diagnosis, including the owner's standing decision and evidence distinguishing agreement from unanswered requests."
  },
  "IMP-3": {
   "status": "MISSING",
@@ -814,81 +2150,185 @@
   "revision": null
  },
  "IMP-4": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Horizon organization alternatives; Workbench src/institutions/mandates.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/watch-held.ts:53-58,78-96 and workbench/scripts/workbench-door.ts:19-20",
+    "result": "Workbench f8593fb. Implements the mandate lookup, start request and event submission."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:325,548-559,597-602,988",
+    "result": "Workbench f8593fb. Implements digest checking, event matching and deduplication."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/study/RESULTS.md:13-23",
+    "result": "SEA-Forge 0118350. Builder-authored report without a Workbench run revision. Does not establish the required integration run."
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-HELD-ROLLBACK.test.ts:13-50 > after the terms are taken back a fresh held check asks a person again, and one already heard does not ask twice",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:50 (pass). Verifies real server behavior with synthetic events. The limitation is explicit in results/ticket-311.md:15."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A revision-identified bounded real run with attributable approval of the exact change, before-and-after burden and settlement measurements, withdrawal records, and a fresh real release showing that the earlier question returns and automatic starts cease."
  },
  "SCALE-1": {
-  "status": "PARTIALLY IMPLEMENTED",
+  "status": "FAILED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench scripts (scale run)",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:16-36,43-55",
+    "result": "Workbench f8593fb. The benchmark implementation omits required evidence configuration, separate latency measurements, throughput distribution, p99 and maximum."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:12-28",
+    "result": "Ticket-reported run on Workbench 69b487ab using scripts/standing-scale.ts, 30 events at each of five sizes. All 30 settled at each size. The ticket identifies the revision, workload and results, but explicitly leaves real SEA-Forge runs and required statistics unfinished. It does not establish a final-revision run."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "An instrumented benchmark on f8593fb at all five sizes with authority, evidence and coordination enabled together, complete throughput and separate queue, event and coordination latency distributions, and documented workload-matched comparisons with earlier runs."
  },
  "SCALE-2": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench scripts (scale run)",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:16-36,43-55",
+    "result": "Workbench f8593fb. Aggregate timing, shared-state operation counts and serialized update lengths only."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/service.ts:47-53,652-659",
+    "result": "Workbench f8593fb. Cell authority is optional and the step authorization path returns immediately for cases without a cell."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:14-28",
+    "result": "Builder-reported standing-scale.ts run on Workbench 69b487ab, one laptop, five sizes. No paired SEA-Forge or separate evidence and settlement measurements. No corresponding benchmark pass in supplied f8593fb CI results."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A revision-matched benchmark and integration run at multiple load levels with real SEA-Forge 0118350 decisions enabled and disabled, reporting latency and resource use separately for authority, evidence and settlement."
  },
  "SCALE-3": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench scripts (scale run)",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:37-55",
+    "result": "Workbench f8593fb. Sequential workload, redelivery and aggregate settlement counting."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:14-28",
+    "result": "Builder-reported Workbench 69b487ab run includes 3,000 and 30,000 participants with 30 ordinary events each. Required stress and recovery measurements are absent. No corresponding benchmark pass in supplied f8593fb CI results."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Revision-matched integration runs for all five scenarios at 3,000 or more participants, with scenario-specific latency distributions, recovery and reconciliation times, and event-by-event verification of exactly one intended settlement or accounted-for outcome."
  },
  "SCALE-4": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench scripts (scale run)",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:20-30,43-55",
+    "result": "Workbench f8593fb. Counts shared-state reads and updates, divides by events, and reports aggregate event percentiles after setup."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:14-28",
+    "result": "Builder-reported Workbench 69b487ab benchmark. Historical read and write ratios meet the numerical threshold. Messages and existing-team p95 are absent. No corresponding benchmark pass in supplied f8593fb CI results."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A matched f8593fb run counting messages, reads and writes per verified settled case at 30 and 30,000 participants, with existing-team p95 tracked as teams join. Explain and correct any excessive growth, then repeat the measurements."
  },
  "SCALE-5": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench scripts (scale run)",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:20-36,43-55",
+    "result": "Workbench f8593fb. The workload explicitly separates unauthorized requests from normal traffic. The required burden and resource accounting is incomplete."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/mandates.ts:631,653-654",
+    "result": "Workbench f8593fb. The settlement counter advances for a successful episode. It supplies no independent measure of useful output."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:14-28",
+    "result": "Builder-reported Workbench 69b487ab benchmark. Reports aggregate settlement and admission claims, latency and shared-state operation measurements. No mixed-load authorization result or complete burden measurements. No corresponding benchmark pass in supplied f8593fb CI results."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Change the benchmark to interleave unauthorized and legitimate traffic, verify specific authorization denials and absence of unauthorized effects, and run against real SEA-Forge. At every size report verified useful independent settlements, cost and human interventions per such settlement, coordination and administrative ratios, and measured processor, memory and storage consumption."
  },
  "SCALE-6": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench scripts (scale run)",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/standing-scale.ts:3-6,43-55",
+    "result": "Workbench f8593fb. Explicit fixed-program scope and zero model calls. No paired optimization or recovery experiment."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:14-28",
+    "result": "Builder-reported Workbench 69b487ab benchmark. Identifies measured growth and clearly limits interpretation. Explicitly leaves bottleneck improvement and recovery unfinished. No corresponding benchmark pass in supplied f8593fb CI results."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Measurements establishing the dominant bottleneck, an identified implementation change, comparable before and after integration results, and review plus regression evidence that real authority decisions, independent settlement and recovery guarantees were preserved."
  },
  "JRN-A": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1081,23 +2521,77 @@
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/ui/desk/organization/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/organization/Overview.tsx:18-19,43-52 and horizon/src/ui/desk/organization/place.ts:21",
+    "result": "8b68cbf"
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/docs/design/organization-experience/README.md:7-47 and horizon/docs/design/organization-experience/before/walk.json:1-12",
+    "result": "8b68cbf"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-scale-e2e.test.ts:83-118 > three thousand teams at work: found, opened, left and found again without waiting or losing the place",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:439"
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-314.md:14-29 > reported Workbench 69b487ab scripts/standing-scale.ts run, 30 events per size, fixed participants, 30 of 30 cases settled at each size",
+    "result": "results/ticket-314.md:14-29"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A dated preregistration and matched before-and-after measurements for all ten items under real concurrent work with both products, 3,000 teams and long histories. Supply actual typing and switching p95 values, tolerance comparisons, delayed-dependency checks and comprehensive idle measurements. The separate ticket run explicitly leaves contention, resource use and before-and-after improvement outstanding."
  },
  "UX-11": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/ui/desk/organization/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/views/Decide.tsx:82 and horizon/src/ui/desk/desk.css:130",
+    "result": "8b68cbf"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/ui/app.css:1221-1227 and workbench/test/support/a11y.ts:6-47",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx:100-105 > Needs You > many can be narrowed by kind and by words",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:407"
+   },
+   {
+    "kind": "integration",
+    "ref": "horizon/test/organization-scale-e2e.test.ts:120-148 > three teams: every screen can be read and used by anyone, and a broken one is caught",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:440"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/E2E-standing.test.ts:161-177 > standing responsibilities > keyboard alone: found by intention, answered, read, paused, and the focus never falls off the page",
+    "result": "results/workbench-ci-f8593fb-test--shard-1-4-.txt:127"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/E2E-standing.test.ts:179-198 > standing responsibilities > readable by everybody: both themes, wide and narrow, every part, and nothing moves for who asked for that",
+    "result": "results/workbench-ci-f8593fb-test--shard-1-4-.txt:128"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A complete changed-screen inventory matched to passing automated accessibility checks in both themes, keyboard-only completion of every journey without programmatic focus shortcuts, and assertions verifying reduced-motion behavior throughout the changed screens in both products. The deterministic label assertion covers only one control."
  },
  "UX-12": {
   "status": "PARTIALLY IMPLEMENTED",
@@ -1147,45 +2641,128 @@
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon src/ui/desk/organization/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "horizon/src/ui/desk/organization/organization.css:1-8, horizon/test/support/accessible.ts:8-54 and horizon/scripts/organization-walk.ts:3-20",
+    "result": "8b68cbf"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/ui/experts/experts.css:524-527 and workbench/test/support/a11y.ts:6-47",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/organization-experience.test.tsx:33-36,286 > a screen that shows the machinery is caught",
+    "result": "results/horizon-ci-8b68cbf-test--shard-3-.txt:425"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Merged diffs or equivalent revision-specific evidence tracing each justified extension to the existing shared components, contracts, journeys, benchmark, accessibility and visual checks, guidance and agent design skills. Establish design-system continuity and normal-suite execution of the full set. The broken-screen demonstrations establish detection for the particular injected defects."
  },
  "PRIV-1": {
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Workbench scripts/opencode-bridge.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/INCIDENT-context-disclosure.md:1-34",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/opencode-bridge.ts:44-63",
+    "result": "f8593fb"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A dated incident chronology establishing that containment was effective before the first subsequent external model call, including the interval immediately following discovery. The incident record gives a cutoff, and the later journey ticket establishes a subsequent run, but neither establishes uninterrupted ordering."
  },
  "PRIV-2": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "Workbench scripts/opencode-bridge.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/opencode-bridge.ts:7-8,44-63,94-99",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/agents/harness/catalog.ts:150-157, workbench/src/agents/harness/detect.ts:125-147 and workbench/src/agents/harness/sessions.ts:250-253",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/capabilities/contextRelease.ts:27-53 and workbench/test/bridge-alone.test.ts:9-45",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/context-release.test.ts:72-78 > the digest covers everything that is sent, not only the messages",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:715"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/context-release.test.ts:26-40 > context release: only a plain yes lets a request leave, and the authority is told a digest, never the words",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:712"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Enforce isolation from personal and externally selected configuration on every applicable model path, including the direct harness, and establish the inventory of paths actually used. Supply deterministic tests for configuration isolation and passing provider-side request captures with planted sources and positive controls on those paths. The existing bridge capture was skipped, and the passing digest and authorization tests do not detect downstream context injection."
  },
  "PRIV-3": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": "Workbench scripts/opencode-bridge.ts",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/src/capabilities/contextRelease.ts:10-54",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/server.ts:1441-1450, workbench/src/capabilities/expertModel.ts:99, workbench/src/disclosure/route.ts:346",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/crates/sea-forge-authority/src/lib.rs:3295-3308",
+    "result": "0118350"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/context-release.test.ts > an address without encryption is another place, except on this machine",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:714"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/context-release.test.ts > context release: only a plain yes lets a request leave, and the authority is told a digest, never the words",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:712"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A passing live test against SEA-Forge 0118350 showing refusal for the wrong provider and the wrong information class, with zero additional requests received. The passing HTTP test substitutes a fixed authority. A deterministic policy test for the provider and class combinations also needs a passing result. The builder's cited bridge at workbench/scripts/opencode-bridge.ts:94-99 checks model cost eligibility only."
  },
  "VER-1": {
   "status": "MISSING",
@@ -1199,48 +2776,141 @@
   "revision": null
  },
  "VER-2": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "-",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/FROZEN.json:1-128",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/requirements.json:1-1232",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/settlement.json:1190-1255",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/matrix.py:17,146-169,187-218",
+    "result": "0118350"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The complete eleven-field specification and populated locations for every row, independently traceable approval and change chronology, and a check that detects changes to the published requirements as well as the embedded table."
  },
  "VER-3": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "FAILED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "-",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/.github/workflows/verify.yml:268-298 and workbench/scripts/setup-sea-stack.sh:15-18",
+    "result": "f8593fb"
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/src/institutions/conditions.ts:8-22 and horizon/src/domain/organization/manifest.ts:43-52",
+    "result": "f8593fb and 8b68cbf"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-conformance.test.ts > the shared organization, as Workbench reads it > a condition means the same here as everywhere",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1052"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/institution-conformance.test.ts > the shared organization, as Workbench reads it > the same holders are accepted and refused, for the same reason",
+    "result": "results/workbench-ci-f8593fb-test--shard-4-4-.txt:1054"
+   },
+   {
+    "kind": "deterministic",
+    "ref": "horizon/test/institution-conformance.test.ts > the shared organization, as Horizon reads it > a condition means the same here as everywhere",
+    "result": "results/horizon-ci-8b68cbf-test--shard-4-.txt:753"
+   },
+   {
+    "kind": "integration",
+    "ref": "workbench/test/J-SEA-FORGE-AUTHORITY.test.ts > J-SEA-FORGE-AUTHORITY: an agent edit waits for SEA-Forge; only the operator's approval lets it run, once",
+    "result": "results/workbench-ci-f8593fb-authority-settlement--linux-.txt:2"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Separate, passing final-revision logs for all affected SEA-Forge tests, all required live Workbench suites using SEA-Forge 0118350, remaining cross-repository conformance and regression suites, and a complete skip inventory with reasons and evidence that each required behavior was exercised."
  },
  "VER-4": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "-",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/settlement.json:1-1355",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/FROZEN.json:2-4",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/matrix.py:211-218,230-231",
+    "result": "0118350"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Populate all five attributable roles for each requirement and supply the requested negative check test demonstrating rejection of implementer-only verification. No such passing check test is supplied."
  },
  "VER-5": {
-  "status": "MISSING",
+  "status": "FAILED",
   "at_start": "MISSING",
   "implementation": "-",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/matrix.py:163-185,200-231",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/FROZEN.json:1-128 and settlement.json:1-1355",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/assurance.json:2-10",
+    "result": "0118350"
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/HANDOFF.md:3-25",
+    "result": "0118350"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "The M2 section 18 specification and final check output with all seven required figures, verification that evidence belongs to the final revisions, an enforced open-material-defect condition, and a complete incomplete-mission report covering every blocker, attempts made and remaining step."
  },
  "VER-6": {
   "status": "MISSING",
@@ -1265,15 +2935,37 @@
   "revision": null
  },
  "DUR-2": {
-  "status": "MISSING",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "MISSING",
   "implementation": ".agents/reports/",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/requirements.json:1183-1190",
+    "result": "The requirement explicitly calls for a list with test names."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/.agents/reports/2026-12-27-federation-closure/settlement.json:1267-1277",
+    "result": "No evidence or verification recorded for DUR-2."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/watch-held.ts:25-46",
+    "result": "Implements the version-only comparison exercised by the regression test."
+   },
+   {
+    "kind": "deterministic",
+    "ref": "workbench/test/J-REVIEW-128.test.ts:93-97 > a release is familiar only where a version is the whole of what changed",
+    "result": "results/workbench-ci-f8593fb-test--shard-3-4-.txt:125 (pass)"
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A complete inventory of recurring lessons across the repositories, with each lesson mapped to a named test, contract or executable check. Each mapping needs inspection of the actual assertions or enforcement logic and corresponding passing deterministic results. Individual regression tests cannot establish that every recurring lesson is covered."
  },
  "DOC-1": {
   "status": "IMPLEMENTED BUT UNVERIFIED",
@@ -1301,23 +2993,92 @@
   "status": "PARTIALLY IMPLEMENTED",
   "at_start": "PARTIALLY IMPLEMENTED",
   "implementation": "Horizon PR 154; release workflows",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/package.json:3,46; workbench/src-tauri/Cargo.toml:3; workbench/src-tauri/Cargo.lock:469-471",
+    "result": "Workbench 0.5.2 metadata agrees. DomainForge is pinned to 0.23.0."
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/package.json:3; horizon/.github/release-please-manifest.json:1; horizon/src-tauri/tauri.conf.json:4; horizon/src-tauri/Cargo.toml:7; horizon/src-tauri/Cargo.lock:1214-1216",
+    "result": "Horizon 0.8.1 metadata agrees."
+   },
+   {
+    "kind": "code",
+    "ref": "sea-forge/Cargo.toml:33; sea-forge/.github/release-please-manifest.json:2; sea-forge/CHANGELOG.md:3",
+    "result": "SEA-Forge 0.13.0 metadata agrees."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/setup-sea-stack.sh:5-8,15-17; workbench/.github/workflows/verify.yml:267-280; domainforge/domainforge-core/Cargo.toml:3",
+    "result": "The verification stack uses different SEA-Forge and DomainForge revisions from the supplied final snapshots. The script describes version-sensitive compatibility."
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/.github/workflows/release-desktop.yml:68-90",
+    "result": "The workflow checks the release tag against package.json and the checked-out commit before invoking desktop qualification. Workflow existence does not establish its result."
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/scripts/check-cognate-pins.ts:6-37",
+    "result": "Checks exact version syntax and registry resolution for Cognate packages. It does not establish alignment with every final repository revision."
+   },
+   {
+    "kind": "code",
+    "ref": "results/ticket-315.md:46-50",
+    "result": "Builder's revision-specific publication record for Workbench f8593fb and Horizon 8b68cbf. It reports Horizon platform qualification, without a complete release PR or generated-file check record."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "Final release PR merge records and required check conclusions tied to the merged commits, reconciliation of the older dependency and verification pins with the intended release combination, and clean regeneration or drift-check results for generated files. The older pins warrant investigation, but their presence alone does not establish that the release policy required upgrading them."
  },
  "REL-2": {
-  "status": "IMPLEMENTED BUT UNVERIFIED",
+  "status": "PARTIALLY IMPLEMENTED",
   "at_start": "IMPLEMENTED BUT UNVERIFIED",
   "implementation": "Horizon PR 154; release workflows",
-  "evidence": [],
-  "implemented_by": null,
-  "evidence_by": null,
+  "evidence": [
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/qualify-lib.sh:21-30",
+    "result": "Extracts the archive into a fresh work directory and assigns an isolated home."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/qualify-release-upgrade.sh:10-15,31-48",
+    "result": "Uses two archives and an existing data home, reuses the team ID, checks done-case counts, opens another case and checks restart persistence. It does not seed and compare duties or settings."
+   },
+   {
+    "kind": "code",
+    "ref": "workbench/scripts/qualify-upgrade.sh:6-9,30-49",
+    "result": "The settings-preservation check reinstalls the same archive, so it cannot establish cross-version migration."
+   },
+   {
+    "kind": "code",
+    "ref": "horizon/scripts/qualify-upgrade.py:8-13,33-45",
+    "result": "Starts separate server binaries, checks fresh pairing and verifies organization titles across an upgrade and restart. It does not exercise earlier teams, duties, cases or settings."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-315.md:46",
+    "result": "Builder-reported run at Workbench f8593fb using the published digest-checked Linux arm64 archive on the Jetson. Installation, first launch, restart and two cross-version upgrades with a team at work passed. Standing responsibilities were explicitly excluded."
+   },
+   {
+    "kind": "integration",
+    "ref": "results/ticket-315.md:50",
+    "result": "Builder-reported run at Horizon 8b68cbf using the published digest-checked Linux arm64 archive on the Jetson. Clean start, pairing, two upgrades with organization data, restart and clean shutdown passed."
+   }
+  ],
+  "implemented_by": "Claude Opus 5.6",
+  "evidence_by": "GitHub Actions and the runs named in the evidence",
   "verified_by": null,
   "accepted_by": null,
-  "revision": null
+  "revision": "Workbench f8593fb, Horizon 8b68cbf, SEA-Forge 0118350, DomainForge be3778a",
+  "missing": "A revision-specific cross-version run log using published packages and pre-existing teams, standing duties, identifiable cases and nondefault settings. Record the original IDs and values, verify them after upgrade and restart, and explicitly record a newly opened case reaching settlement. The existing ticket excludes duty migration and does not report the required settings comparison or final-revision case settlement."
  },
  "UX-17": {
   "status": "PARTIALLY IMPLEMENTED",
