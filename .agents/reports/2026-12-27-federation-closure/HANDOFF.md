@@ -21,8 +21,8 @@ The remaining work is GodSpeedAI/SEA-Forge **#305** with its open tickets. Close
 
 ## Next, in this order
 1. **#317**: the owner's walkthrough (`WALKTHROUGH.md`), 21 requirements that no agent can settle.
-2. **#318**: settle the rest, row by row. Whoever verifies a row did not build it. Read `assurance.json` first: the kinds of evidence do not replace each other. Repeat the journeys on the published versions before settling a live-model row.
-3. The rest of #312, #314 and #316.
+2. The missing evidence: the rest of #312, #314 (SCALE-2 and SCALE-3 cannot be settled without it) and #316, and the journeys repeated on the published versions.
+3. **#318**: settle row by row. A row whose evidence exists need not wait for the others. Whoever verifies a row did not build it. Read `assurance.json` first: the kinds of evidence do not replace each other.
 
 ## Easy to get wrong
 - Never edit `requirements.json` or `FROZEN.json`. `python3 matrix.py check`, then `report`.
