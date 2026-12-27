@@ -1,0 +1,18 @@
+{
+ "frozen_at": "2026-12-27T03:40:58+00:00",
+ "PROTOCOL-3.md": "sha256:669f77824400ca82dcaf65c692994c9d2e559fdc58029c64b2af08b6bb377f3a",
+ "scripts/watch-held.ts (Workbench)": "sha256:c619bfda4e2b3c513941f7108477eec605576feb07eee90eb5fe445fbbf293a9",
+ "held.ts": "sha256:66aa238410a5268fe07f083fc726795a81ffad0ade850baa682a331914c8f286",
+ "draw_held.py": "sha256:3b4ed38ff0c53cfe00044b2cba7c721e052f35aad1fce052914f50aba6d52067",
+ "held.dev.json": "sha256:b0c211ed755490ba1183011d898510a8f0afa26e7a48bc6a812501bc5f63d131",
+ "development": {
+  "held_commits": 65,
+  "held_runs": 239,
+  "asked_after": 2
+ },
+ "second_candidate_held_out": {
+  "failures": 384,
+  "asked_after": 345,
+  "verdict": "failed: 10.2 percent fewer, 15 needed"
+ }
+}
