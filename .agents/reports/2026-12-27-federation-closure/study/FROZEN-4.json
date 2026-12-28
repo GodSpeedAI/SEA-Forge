@@ -1,0 +1,9 @@
+{
+  "frozen_at": "2026-12-28T20:55:25+00:00",
+  "workbench_commit": "f3898773ef6b3588875bb02b61a3a42bcf04bd05",
+  "PROTOCOL-4.md": "sha256:037a3b52bf706388def3d9f83853835dbdd5f22c066a9f101bef00908a49fa98",
+  "scripts/watch-held.ts (Workbench)": "sha256:d18ec073d6eef4405828256aa608cc2955cf1edbbc561351610a2649f4fa52eb",
+  "held-4.dev.json": "sha256:9fb2bf59139bb5fb7b24a0708aa4eb8173f5e229548e3780ae17d61f067a6c5d",
+  "held-4.heldout.json": "sha256:13c028ba628d2ae03663adef50adca5c057930f7989f72a308c231d4d49f7503",
+  "split_cutoff_utc": "2026-12-05T00:00:00Z"
+}
