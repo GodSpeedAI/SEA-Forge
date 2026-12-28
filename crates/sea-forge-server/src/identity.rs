@@ -1077,6 +1077,7 @@ pub fn is_protected(request: &Request) -> bool {
         | Request::CaseContinuation { .. }
         | Request::RequestGetStatus { .. }
         | Request::AssignmentBindingGet { .. }
+        | Request::SettlementProofGet { .. }
         | Request::CaseTerminate { .. }
         | Request::CaseAdvance { .. }
         | Request::ItemExecute { .. }

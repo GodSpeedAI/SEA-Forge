@@ -858,6 +858,62 @@ pub fn recovered_receipt(config: &ServerConfig, root: &Path, stored: &Value) -> 
     response
 }
 
+/// Read-only retrieval of a committed settlement receipt projection and its cryptographic ledger proof
+/// for an already-settled operation (`settlement_proof_get` verb). Never settles an unsettled operation,
+/// never repairs rollback holds, never writes denial decisions, and never appends attestations or checkpoints.
+pub fn settlement_proof(
+    config: &ServerConfig,
+    root: &Path,
+    operation_id: &str,
+    caller: &Actor,
+) -> Value {
+    with_service(config, root, |service| {
+        if let Err(e) = service.check_settlement_authority_readonly(operation_id, caller) {
+            return refusal(e.class(), e);
+        }
+        match service.inspect_settlement_receipt(operation_id, caller) {
+            Ok(receipt) => {
+                let projection = service
+                    .committed_settlement_receipt_projection(&receipt.ledger_entry)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| receipt_json_for(config, &receipt));
+                let mut response = json!({
+                    "ok": true,
+                    "operation_id": operation_id,
+                    "receipt": projection.clone(),
+                });
+                if config.ledger_signing.is_some() {
+                    match service.inspect_settlement_proof(&receipt.ledger_entry, &projection) {
+                        Ok(Some(proof)) => {
+                            if let Ok(value) = serde_json::to_value(proof) {
+                                response["proof"] = value;
+                            } else {
+                                response["proof_unavailable"] = json!("proof_serialization_failed");
+                            }
+                        }
+                        Ok(None) => {
+                            response["proof_unavailable"] = json!("settlement_proof_not_committed");
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                operation_id,
+                                error = %e,
+                                "settlement_proof_get: read-only proof verification failed"
+                            );
+                            response["proof_unavailable"] = json!("proof_verification_failed");
+                        }
+                    }
+                } else {
+                    response["proof_unavailable"] = json!("ledger_signing_disabled");
+                }
+                response
+            }
+            Err(e) => refusal(e.class(), e),
+        }
+    })
+}
+
 /// Stable class and fixed public sentence for a receipt refusal. Never the error's own Display text:
 /// that can carry stored payload text, caller-chosen ids or upstream diagnostics.
 fn receipt_error(e: &sea_forge_authority::cep::CepAuthorityError) -> (&'static str, &'static str) {

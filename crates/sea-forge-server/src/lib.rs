@@ -1174,6 +1174,11 @@ pub enum Request {
         #[serde(default)]
         owner_actor_id: Option<String>,
     },
+    /// Read-only lookup of the committed settlement receipt projection and signed ledger proof
+    /// for an already-settled operation. Never settles an unsettled operation.
+    SettlementProofGet {
+        operation_id: String,
+    },
     /// Subscribe to live events; optionally replay from a durable cursor first.
     EventsSubscribe {
         #[serde(default)]
@@ -3328,7 +3333,9 @@ fn dedupe_key(request: &Request, raw_line: &str) -> Option<(String, String, Stri
     // forever instead of re-running the membership check).
     if matches!(
         request,
-        Request::RequestGetStatus { .. } | Request::AssignmentBindingGet { .. }
+        Request::RequestGetStatus { .. }
+            | Request::AssignmentBindingGet { .. }
+            | Request::SettlementProofGet { .. }
     ) {
         return None;
     }
@@ -3467,7 +3474,7 @@ async fn bounded_admitted(
                     world_ref = correlation.world_ref.as_deref(),
                     "request deadline reached after admission; durable work continues"
                 );
-                serde_json::json!({
+                let mut reply = serde_json::json!({
                     "error": format!(
                         "request exceeded the {}s server timeout after admission; the work continues",
                         limit.as_secs()
@@ -3475,8 +3482,13 @@ async fn bounded_admitted(
                     "error_class": "request_timeout",
                     "timeout_seconds": limit.as_secs(),
                     "request_id": request_id,
-                    "recover_with": "request.get_status",
-                })
+                });
+                if request_id.is_some() {
+                    reply["recover_with"] = serde_json::json!("request.get_status");
+                } else {
+                    reply["retryable"] = serde_json::json!(true);
+                }
+                reply
             }
             Err(ADMISSION_CANCELLED) => {
                 // Only this wrapper writes CANCELLED, so reaching it means a
@@ -3528,7 +3540,7 @@ where
                 "request exceeded {}s; work continues",
                 limit.as_secs()
             );
-            serde_json::json!({
+            let mut reply = serde_json::json!({
                 "error": format!(
                     "request exceeded the {}s server timeout; the work was not cancelled",
                     limit.as_secs()
@@ -3536,8 +3548,13 @@ where
                 "error_class": "request_timeout",
                 "timeout_seconds": limit.as_secs(),
                 "request_id": request_id,
-                "recover_with": "request.get_status",
-            })
+            });
+            if request_id.is_some() {
+                reply["recover_with"] = serde_json::json!("request.get_status");
+            } else {
+                reply["retryable"] = serde_json::json!(true);
+            }
+            reply
         }
     }
 }
@@ -4497,6 +4514,30 @@ pub async fn handle_request_as(
             request_id,
             owner_actor_id,
         } => request_status(state, verified, request_id, owner_actor_id).await,
+        Request::SettlementProofGet { operation_id } => match verified {
+            Some(actor) => {
+                let config = state.config();
+                let caller = sea_forge_core::types::Actor {
+                    actor_id: actor.actor_id().to_string(),
+                    role: verified_role.clone(),
+                };
+                let root = state.root.clone();
+                tokio::task::spawn_blocking(move || {
+                    cep_authority::settlement_proof(&config, &root, &operation_id, &caller)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    serde_json::json!({
+                        "error": "settlement proof lookup failed",
+                        "error_class": "cep_authority_internal",
+                    })
+                })
+            }
+            None => serde_json::json!({
+                "error": "settlement_proof_get requires a verified socket identity",
+                "error_class": "identity_required",
+            }),
+        },
         Request::EventsGetRange {
             from_cursor,
             to_cursor,

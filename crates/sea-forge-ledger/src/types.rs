@@ -1974,6 +1974,52 @@ impl LedgerStream {
         })
     }
 
+    /// Read-only inclusion proof for `entry_ulid` against the latest already-committed checkpoint
+    /// covering that entry. Appends neither entries nor checkpoints; returns `Ok(None)` when no
+    /// committed checkpoint covers `entry_ulid`.
+    pub fn prove_entry_at_committed_checkpoint(
+        &self,
+        entry_ulid: &str,
+    ) -> Result<Option<(LedgerEntry, LedgerCheckpoint, MerkleProof, MmrState)>, ForgeError> {
+        self.with_shared_lock(|| {
+            let entries = self.read_entries_unlocked()?;
+            let Some(entry_pos) = entries.iter().position(|e| e.entry_ulid == entry_ulid) else {
+                return Ok(None);
+            };
+            let entry_ordinal = entries[entry_pos].append_ordinal;
+            let checkpoints = self.read_checkpoints()?;
+            let Some(checkpoint) = checkpoints
+                .into_iter()
+                .rev()
+                .find(|cp| cp.last_ordinal >= entry_ordinal)
+            else {
+                return Ok(None);
+            };
+            let end_idx = entries
+                .iter()
+                .position(|e| e.append_ordinal == checkpoint.last_ordinal)
+                .ok_or_else(|| {
+                    ForgeError::Internal(
+                        "ledger_integrity_error: checkpoint ordinal missing from entries".into(),
+                    )
+                })?;
+            let prefix = &entries[..=end_idx];
+            let mut mmr = MmrState::empty();
+            for item in prefix {
+                mmr = mmr.append(&item.entry_hash)?;
+            }
+            if mmr.root()? != checkpoint.mmr_root {
+                return Err(ForgeError::Internal(
+                    "ledger_integrity_error: committed checkpoint root disagrees with entries"
+                        .into(),
+                ));
+            }
+            let proof = prove_from_snapshot(prefix, &mmr, entry_ulid)?;
+            let entry = prefix[proof.leaf_index as usize].clone();
+            Ok(Some((entry, checkpoint, proof, mmr)))
+        })
+    }
+
     /// Append a payload to the stream and return the committed entry.
     /// Rejects payloads containing plaintext secret sentinels (§7.0c redaction).
     pub fn append(
