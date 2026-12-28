@@ -210,7 +210,7 @@ impl ActionGrant {
         workspace_root: &Path,
         compensating_controls: &[String],
     ) -> Result<(), ForgeError> {
-        if sea_forge_core::timefmt::now() > self.expires_at {
+        if sea_forge_core::timefmt::now() >= self.expires_at {
             return Err(ForgeError::Input("authority grant expired".into()));
         }
         if &self.action != action
@@ -2117,7 +2117,7 @@ impl PolicyAuthorityEngine {
         // Wall-clock expiry is the one check that can still fail after the
         // append (residual: only if the window closes between validation and
         // this line). It is re-checked here so no expired grant is returned.
-        if sea_forge_core::timefmt::now() > validated.expires_at {
+        if sea_forge_core::timefmt::now() >= validated.expires_at {
             return Err(ForgeError::Input("authority decision expired".into()));
         }
         let mut grant = self.mint_grant(decision, committed_decision, action, assurance, validated);
@@ -2252,7 +2252,7 @@ impl PolicyAuthorityEngine {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        let expires_at = if let Some(expiry) = approval_expiry {
+        let mut expires_at = if let Some(expiry) = approval_expiry {
             expiry
         } else {
             let decision_hash = issued_decision_key(decision)?;
@@ -2272,7 +2272,18 @@ impl PolicyAuthorityEngine {
                 .to_offset(time::UtcOffset::UTC)
                 + time::Duration::minutes(5)
         };
-        if sea_forge_core::timefmt::now() > expires_at {
+        if let Some(rule_expiry) = decision
+            .matched_rule
+            .as_deref()
+            .and_then(|name| self.bundle.rules.iter().find(|r| r.name == name))
+            .and_then(|rule| rule.expires_at.as_deref())
+        {
+            let rule_expires = sea_forge_core::timefmt::parse_rfc3339(rule_expiry)
+                .map_err(|_| ForgeError::Input("matched rule expiry timestamp is invalid".into()))?
+                .to_offset(time::UtcOffset::UTC);
+            expires_at = std::cmp::min(expires_at, rule_expires);
+        }
+        if sea_forge_core::timefmt::now() >= expires_at {
             return Err(ForgeError::Input("authority decision expired".into()));
         }
         let sandbox_class = sandbox_class
@@ -5248,6 +5259,46 @@ mod tests {
             .unwrap();
         let (_root, committed) = commit(&decision);
         assert!(engine.grant(&decision, &committed, &action, None).is_err());
+    }
+
+    #[test]
+    fn grant_expiry_is_capped_by_matched_rule_expires_at() {
+        let cap = sea_forge_core::timefmt::now() + time::Duration::seconds(30);
+        let cap_rfc3339 = sea_forge_core::timefmt::to_rfc3339(cap);
+        let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&format!(
+            "version: \"0.1\"\nrules:\n  - name: short_write\n    verdict: allow\n    actor_role: operator\n    operation_kind: write_file\n    expires_at: \"{cap_rfc3339}\"\n"
+        ))
+        .unwrap();
+        let engine = PolicyAuthorityEngine::new(bundle).unwrap();
+        let actor = actor();
+        let action = AuthorityAction::WriteFile {
+            path: "model.sea".into(),
+            content_hint: "bounded".into(),
+        };
+        let decision = engine
+            .evaluate(AuthorityEvaluation {
+                actor: &actor,
+                binding: binding(),
+                run_id: "run_20260710T120000Z_abcdef",
+                case_id: "case_test",
+                plan_item_id: "item_01",
+                sequence: 1,
+                action: &action,
+                workspace_root: Path::new("/tmp/workspace"),
+                evidence_refs: vec![],
+                artifacts_root: None,
+                timeout_secs: None,
+                env_keys: Default::default(),
+                opa_candidate: None,
+                environment: None,
+            })
+            .unwrap();
+        let (_root, committed) = commit(&decision);
+        let grant = engine.grant(&decision, &committed, &action, None).unwrap();
+        let expected_cap = sea_forge_core::timefmt::parse_rfc3339(&cap_rfc3339)
+            .unwrap()
+            .to_offset(time::UtcOffset::UTC);
+        assert_eq!(grant.expires_at(), expected_cap);
     }
 
     #[test]
