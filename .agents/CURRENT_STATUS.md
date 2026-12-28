@@ -1,18 +1,19 @@
 # Current status
 
-**Status revision:** 652
-**Stage:** Pre-evaluation freeze for Candidate 4 held-checks study (#330 IMP-1)
-**Summary:** Froze Candidate 4 protocol (with full M2 section 10 six-cause taxonomy), final merged Cognate-Workbench f389877 scripts/watch-held.ts SHA-256, and sanitized public GodSpeedAI/* release-PR datasets (held-4.dev.json and held-4.heldout.json) with zero evaluation results prior to running evaluation.
+**Status revision:** 653
+**Stage:** Candidate 4 post-freeze evaluation and Criterion 3 failure (#330 IMP-1, IMP-2)
+**Summary:** Recorded Candidate 4 post-freeze evaluation against Cognate-Workbench f389877 without altering any frozen Candidate 4 file: 93.33% dev and 96.67% held-out reduction, 0 safety violations, 37/37 dev and 54/54 held-out answered familiar PRs approved; failed frozen Criterion 3 (recordedAgreement disagreed=3 on dev, disagreed=2 on held-out) because conservative escalations were misclassified as disagreements.
 **Verified:**
+- `bun evaluation of Cognate-Workbench f389877 scripts/watch-held.ts on held-4.dev.json and held-4.heldout.json`
 - `python3 .agents/reports/2026-12-27-federation-closure/study/verify_study_digests.py --workbench ../cognate-workbench (OK)`
 - `just status-check`
 **Limits:**
-- Evaluation has not yet been executed; Commit #2 will record post-freeze evaluation and M2 section 10 diagnosis
+- Candidate 4 failed frozen Criterion 3 and is not adopted
 - Live fresh-release rollback proof remains pending final release phase
-**Next:** Execute frozen scripts/watch-held.ts evaluation on held-4.dev.json and held-4.heldout.json in Commit #2 and write DIAGNOSIS-4.md and RESULTS.md update.
+**Next:** Merge Cognate-Workbench recordedAgreement fix, then freeze Candidate 5 protocol and fresh public datasets before evaluation.
 **Evidence:**
-- .agents/reports/2026-12-27-federation-closure/study/PROTOCOL-4.md
+- .agents/reports/2026-12-27-federation-closure/study/DIAGNOSIS-4.md
+- .agents/reports/2026-12-27-federation-closure/study/RESULTS.md
 - .agents/reports/2026-12-27-federation-closure/study/FROZEN-4.json
-- .agents/reports/2026-12-27-federation-closure/study/verify_study_digests.py
 **Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/330
 **Ledger:** .agents/OBSERVED_DEBT.md
