@@ -17,7 +17,7 @@
 | 3. **Capability** | Ruled out | Starting held checks requires no code change; `41` of `47` PRs were started or merged by the owner as opened, and the deterministic rule handles `42` of `47` dev PRs (`89.36%`) with `0` model tokens. |
 | 4. **Authority kept where no judgment is needed** | **Primary cause** | Across `47` dev release-please PRs, `41` received human approval (`SPRIME01`), `0` were declined, and `6` closed without merge (`humanDecision: null`). All `37` answered `familiar = yes` PRs were approved (`0` declines). The owner issued standing permission on `2026-11-13` for starting held checks of robots' release PRs at their newest commit, yet GitHub continued asking case by case until delegated. |
 | 5. **Flaky checks** | Ruled out | Held checks wait for approval before any job starts; retrying cannot release an `action_required` gate. Although `28` dev PRs had at least one check failure after starting, the approval burden occurs before execution. |
-| 6. **Settlement** | Ruled out | All `39` merged dev PRs closed cleanly under `merged_by: SPRIME01`. The `6` unanswered PRs (`NeatCode#1`, `Cognate#49..52`, `#86`) closed without merge rather than being wrongly marked settled. |
+| 6. **Settlement** | Ruled out | `39` of the `41` answered dev PRs merged and closed cleanly under `merged_by: SPRIME01`. Two answered PRs (`Cognate#38`, `SEA-Forge#54`) had human workflow triggers (`triggering_actor: SPRIME01`) and closed without merge (`merged_at: null`, `merged_by: null`). The `6` unanswered PRs (`NeatCode#1`, `Cognate#49..52`, `#86`) closed without merge rather than being wrongly marked settled. |
 
 ## Post-freeze `recordedAgreement()` output (development split)
 
