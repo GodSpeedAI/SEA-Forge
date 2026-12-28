@@ -14,7 +14,7 @@ description = "SEA Forge OS bindings (Windows FFI): the only crate in the worksp
 # synchronous windows-sys primitives, so tokio never enters a kernel graph.
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
