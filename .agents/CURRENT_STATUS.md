@@ -1,17 +1,22 @@
 # Current status
 
-**Status revision:** 649
-**Stage:** Federation closure #333 (PRIV-1, PRIV-3): deterministic context-release policy unit test and dated containment chronology
-**Summary:** Added deterministic PolicyAuthorityEngine unit test verifying context.send resource matching distinguishes provider host, information class (workspace vs selection), and unencrypted remote transport (http:); added verifiable UTC containment chronology to INCIDENT-context-disclosure.md establishing containment merged before the first subsequent external model run.
+**Status revision:** 650
+**Stage:** Read-only settlement_proof_get inspect verb for #326 (FED-7) SDK boundary compliance
+**Summary:** Added strictly read-only settlement_proof_get verb in sea-forge-server (with LedgerStream::open_existing so fresh cells create zero ledger dirs/files) returning the committed settlement receipt projection and signed ledger proof for an already-settled operation without mutating or settling, enabling Cognate-Workbench to route all authority_* calls strictly through SeaForgeAuthority.
 **Verified:**
 - `cargo fmt --check`
-- `cargo test -p sea-forge-authority --lib context_release_policy_distinguishes_provider_class_and_transport`
-- `cargo clippy -p sea-forge-authority --all-targets -- -D warnings`
+- `cargo clippy -p sea-forge-server --all-targets -- -D warnings`
+- `cargo test -p sea-forge-server --test conformance_cep_authority`
+- `cargo test -p sea-forge-server --test conformance_sfwp`
+- `just status-check`
 **Limits:**
-- Companion Workbench PR #142 covers PRIV-2 model-path isolation and live CI context-release enforcement; independent re-check runs after merge and release.
-**Next:** Open SEA-Forge PR for #333 (PRIV-1/PRIV-3), merge SEA-Forge PR #339, then rebase and finish Cognate-Workbench PR #139.
+- Federation closure requirements remain unsettled until fixes merge, release, and pass independent re-checks
+- Cognate-Workbench PR #139 pending this SEA-Forge revision merge and SEA_FORGE_REV pin update
+**Next:** Merge SEA-Forge PR #339 once all CI checks pass, then update SEA_FORGE_REV in Cognate-Workbench PR #139.
 **Evidence:**
-- crates/sea-forge-authority/src/lib.rs
-- .agents/reports/2026-12-27-federation-closure/INCIDENT-context-disclosure.md
-**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/333
+- crates/sea-forge-server/src/cep_authority.rs
+- crates/sea-forge-server/src/lib.rs
+- crates/sea-forge-server/src/identity.rs
+- crates/sea-forge-server/tests/conformance_cep_authority.rs
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/326
 **Ledger:** .agents/OBSERVED_DEBT.md

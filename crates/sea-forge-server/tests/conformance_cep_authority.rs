@@ -2428,4 +2428,58 @@ async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_pr
         settled["proof"]["entry"]["payload"], settled["receipt"],
         "{settled}"
     );
+
+    // Read-only settlement_proof_get returns the same verified receipt and proof for the settled operation.
+    let fetched = c
+        .call(service_call(json!({
+            "verb": "settlement_proof_get",
+            "operation_id": "op-settle-proof"
+        })))
+        .await;
+    assert_eq!(fetched["ok"], true, "{fetched}");
+    assert_eq!(fetched["receipt"], settled["receipt"], "{fetched}");
+    assert_eq!(
+        fetched["proof"]["entry"]["record_kind"], "settlement_receipt",
+        "{fetched}"
+    );
+    assert_eq!(
+        fetched["proof"]["entry"]["payload"], settled["receipt"],
+        "{fetched}"
+    );
+
+    // Read-only settlement_proof_get on an unsettled operation refuses and never settles it.
+    let dec2 = c
+        .call(verb(
+            request(&world, "op-unsettled-proof", "action", "run.start"),
+            "op-unsettled-proof",
+        ))
+        .await;
+    assert_eq!(decision(&dec2), "allow", "{dec2}");
+    let ev2 = c
+        .call(service_call(json!({
+            "verb": "authority_evidence",
+            "envelope": evidence_packet(&world, "op-unsettled-proof", "supports"),
+            "request_id": "ev-op-unsettled-proof"
+        })))
+        .await;
+    assert_eq!(ev2["ok"], true, "{ev2}");
+    let before_entries = authority_entries(_root.path()).len();
+    let unsettled = c
+        .call(service_call(json!({
+            "verb": "settlement_proof_get",
+            "operation_id": "op-unsettled-proof"
+        })))
+        .await;
+    assert!(unsettled.get("error").is_some(), "{unsettled}");
+    assert_eq!(authority_entries(_root.path()).len(), before_entries);
+
+    // Unauthorized role (operator has no settlement_declaration allow rule in EVIDENCE_POLICY) is refused.
+    let unauth = c
+        .call(json!({
+            "verb": "settlement_proof_get",
+            "actor": { "actor_id": "operator-local", "role": "operator" },
+            "operation_id": "op-settle-proof"
+        }))
+        .await;
+    assert!(unauth.get("error").is_some(), "{unauth}");
 }

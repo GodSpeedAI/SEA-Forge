@@ -858,6 +858,43 @@ pub fn recovered_receipt(config: &ServerConfig, root: &Path, stored: &Value) -> 
     response
 }
 
+/// Read-only retrieval of a committed settlement receipt projection and its cryptographic ledger proof
+/// for an already-settled operation (`settlement_proof_get` verb). Never settles an unsettled operation
+/// and refuses callers who do not hold settlement authority for `operation_id`.
+pub fn settlement_proof(
+    config: &ServerConfig,
+    root: &Path,
+    operation_id: &str,
+    caller: &Actor,
+) -> Value {
+    with_service(config, root, |service| {
+        if let Err(e) = service.require_settlement_authority(operation_id, caller) {
+            return refusal(e.class(), e);
+        }
+        match service.recover_settlement_receipt(operation_id, caller) {
+            Ok(receipt) => {
+                let projection = service
+                    .committed_settlement_receipt_projection(&receipt.ledger_entry)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| receipt_json_for(config, &receipt));
+                let mut response = json!({
+                    "ok": true,
+                    "operation_id": operation_id,
+                    "receipt": projection.clone(),
+                });
+                if config.ledger_signing.is_some() {
+                    attach_settlement_proof(&mut response, config, service, &receipt, &projection);
+                } else {
+                    response["proof_unavailable"] = json!("ledger_signing_disabled");
+                }
+                response
+            }
+            Err(e) => refusal(e.class(), e),
+        }
+    })
+}
+
 /// Stable class and fixed public sentence for a receipt refusal. Never the error's own Display text:
 /// that can carry stored payload text, caller-chosen ids or upstream diagnostics.
 fn receipt_error(e: &sea_forge_authority::cep::CepAuthorityError) -> (&'static str, &'static str) {
