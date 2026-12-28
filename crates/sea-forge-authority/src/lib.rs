@@ -5301,6 +5301,87 @@ mod tests {
         assert_eq!(grant.expires_at(), expected_cap);
     }
 
+    /// PRIV-3 deterministic policy proof: resource allowlists distinguish provider host,
+    /// information class (`workspace` vs `selection`), and unencrypted remote transport (`http:`).
+    #[test]
+    fn context_release_policy_distinguishes_provider_class_and_transport() {
+        let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(
+            r#"version: "0.1"
+rules:
+  - name: allow-workspace-to-allowed-provider
+    verdict: allow
+    actor_role: service
+    operation_kind: cognate_capability
+    resources: ["context.send:workspace:allowed.example"]
+"#,
+        )
+        .unwrap();
+        let engine = PolicyAuthorityEngine::new(bundle).unwrap();
+        let service_actor = Actor {
+            actor_id: "cognate-service".into(),
+            role: ActorRole::Service,
+        };
+        let service_binding = IdentityBinding {
+            identity_id: Some("identity:cognate-service".into()),
+            principal: "cognate-service".into(),
+            roles: vec![ActorRole::Service],
+            actor_type: ActorType::Service,
+            binding_resolution: BindingResolution::LocalDefault,
+            identity_binding_source: "local-slice-default".into(),
+            source: Some("local-slice-default".into()),
+            sponsor: None,
+            issued_at: None,
+            expires_at: None,
+            identity_binding_hash: Some(sha256_bytes(b"cognate-service:Service")),
+        };
+        let eval_resource = |resource: &str| {
+            let action = AuthorityAction::Reserved {
+                resource_type: "cognate_capability".into(),
+                resource_id: resource.into(),
+                parameters: serde_json::json!({ "subject_actor_ref": "actor:local/operator" }),
+            };
+            engine
+                .evaluate(AuthorityEvaluation {
+                    actor: &service_actor,
+                    binding: service_binding.clone(),
+                    run_id: "run_20261228T120000Z_priv3",
+                    case_id: "case_priv3",
+                    plan_item_id: "item_priv3",
+                    sequence: 1,
+                    action: &action,
+                    workspace_root: Path::new("/tmp/workspace"),
+                    evidence_refs: vec![],
+                    artifacts_root: None,
+                    timeout_secs: None,
+                    env_keys: Default::default(),
+                    opa_candidate: None,
+                    environment: None,
+                })
+                .unwrap()
+                .verdict
+        };
+
+        assert_eq!(
+            eval_resource("context.send:workspace:allowed.example"),
+            Verdict::Allow
+        );
+        // Wrong provider host -> denied.
+        assert_eq!(
+            eval_resource("context.send:workspace:other.example"),
+            Verdict::Deny
+        );
+        // Same provider host, wrong information class (`selection`) -> denied.
+        assert_eq!(
+            eval_resource("context.send:selection:allowed.example"),
+            Verdict::Deny
+        );
+        // Same provider host, unencrypted remote transport (`http:`) -> denied.
+        assert_eq!(
+            eval_resource("context.send:workspace:http:allowed.example"),
+            Verdict::Deny
+        );
+    }
+
     #[test]
     fn execution_grant_rejects_timeout_or_artifact_substitution() {
         let executable = std::env::current_exe().unwrap();
