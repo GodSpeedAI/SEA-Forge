@@ -2380,8 +2380,38 @@ async fn a_receipt_committed_before_a_crash_is_still_recoverable_through_status(
 
 #[tokio::test]
 async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_proof() {
+    use sea_forge_ledger::signing::{verify_signature, VerifyingKey};
+    use sea_forge_ledger::types::verify_proof;
+
     let keys = tempfile::tempdir().unwrap();
-    let (_root, _socket_dir, config) = boot_signed_with(keys.path(), EVIDENCE_POLICY).await;
+    let (root, mut config) = fixture(true, EVIDENCE_POLICY);
+    // Also allow the test UID's service binding to authenticate with the `operator` role so the
+    // policy-denial test passes identity verification and reaches settlement authorization.
+    for binding in &mut config.identity.bindings {
+        if binding.actor_id == "cognate-service" {
+            binding
+                .roles
+                .push(sea_forge_core::types::ActorRole::Operator);
+        }
+    }
+    let socket_dir = tempfile::tempdir().unwrap();
+    config.socket_path = socket_dir.path().join("sea-forge.sock");
+    config.ledger_signing = Some(sea_forge_server::config::LedgerSigningConfig {
+        key_dir: keys.path().to_path_buf(),
+        key_id: "gateway-ledger-1".into(),
+    });
+    let socket = config.socket_path.clone();
+    let run_config = config.clone();
+    tokio::spawn(async move {
+        let _ = sea_forge_server::run(run_config).await;
+    });
+    for _ in 0..500 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
     let mut c = PublicClient::connect(&config.socket_path).await;
     let world = world_ref();
     let dec = c
@@ -2429,25 +2459,87 @@ async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_pr
         "{settled}"
     );
 
-    // Read-only settlement_proof_get returns the same verified receipt and proof for the settled operation.
+    let ledger_stream = sea_forge_ledger::LedgerStream::open(
+        root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "test",
+    )
+    .unwrap();
+    let entries_path = ledger_stream.entries_path().to_path_buf();
+    let checkpoints_path = entries_path.with_file_name("checkpoints.jsonl");
+    let durable_sizes = || {
+        (
+            std::fs::metadata(&entries_path)
+                .map(|m| m.len())
+                .unwrap_or(0),
+            std::fs::metadata(&checkpoints_path)
+                .map(|m| m.len())
+                .unwrap_or(0),
+        )
+    };
+
+    // Read-only settlement_proof_get returns a cryptographically verifiable receipt & proof
+    // without appending any entry or checkpoint to durable ledger files.
+    let before_read = durable_sizes();
     let fetched = c
         .call(service_call(json!({
             "verb": "settlement_proof_get",
             "operation_id": "op-settle-proof"
         })))
         .await;
+    assert_eq!(
+        durable_sizes(),
+        before_read,
+        "read-only lookup wrote durable state"
+    );
     assert_eq!(fetched["ok"], true, "{fetched}");
     assert_eq!(fetched["receipt"], settled["receipt"], "{fetched}");
+    let trust: Value = serde_json::from_slice(
+        &std::fs::read(
+            config
+                .socket_path
+                .parent()
+                .unwrap()
+                .join("sea-forge.sock.ledger-trust.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let public: [u8; 32] = hex::decode(trust["public_key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let verifying = VerifyingKey::from_bytes(&public).unwrap();
+    let proof = &fetched["proof"];
+    let entry: sea_forge_ledger::LedgerEntry =
+        serde_json::from_value(proof["entry"].clone()).unwrap();
+    let checkpoint: sea_forge_ledger::LedgerCheckpoint =
+        serde_json::from_value(proof["checkpoint"].clone()).unwrap();
+    let inclusion: sea_forge_ledger::MerkleProof =
+        serde_json::from_value(proof["inclusion"].clone()).unwrap();
+    let mmr: sea_forge_ledger::types::MmrState =
+        serde_json::from_value(proof["mmr"].clone()).unwrap();
+    assert_eq!(entry.record_kind, "settlement_receipt");
+    assert_eq!(entry.payload, settled["receipt"]);
     assert_eq!(
-        fetched["proof"]["entry"]["record_kind"], "settlement_receipt",
-        "{fetched}"
+        sea_forge_ledger::types::entry_hash(&entry).unwrap(),
+        entry.entry_hash
     );
     assert_eq!(
-        fetched["proof"]["entry"]["payload"], settled["receipt"],
-        "{fetched}"
+        sea_forge_ledger::types::stream_root(&mmr).unwrap(),
+        checkpoint.mmr_root
     );
+    assert!(mmr
+        .peaks
+        .iter()
+        .any(|peak| verify_proof(&entry.entry_hash, peak, &inclusion)));
+    let mut preimage = serde_json::to_value(&checkpoint).unwrap();
+    preimage.as_object_mut().unwrap().remove("signature");
+    preimage.as_object_mut().unwrap().remove("checkpoint_hash");
+    let bytes = sea_forge_core::canonical::canonical_json(&preimage).unwrap();
+    verify_signature(&verifying, &bytes, &checkpoint.signature).unwrap();
 
-    // Read-only settlement_proof_get on an unsettled operation refuses and never settles it.
+    // Read-only settlement_proof_get on an unsettled operation refuses and appends nothing.
     let dec2 = c
         .call(verb(
             request(&world, "op-unsettled-proof", "action", "run.start"),
@@ -2463,7 +2555,7 @@ async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_pr
         })))
         .await;
     assert_eq!(ev2["ok"], true, "{ev2}");
-    let before_entries = authority_entries(_root.path()).len();
+    let before_unsettled = durable_sizes();
     let unsettled = c
         .call(service_call(json!({
             "verb": "settlement_proof_get",
@@ -2471,15 +2563,23 @@ async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_pr
         })))
         .await;
     assert!(unsettled.get("error").is_some(), "{unsettled}");
-    assert_eq!(authority_entries(_root.path()).len(), before_entries);
+    assert_eq!(durable_sizes(), before_unsettled);
 
-    // Unauthorized role (operator has no settlement_declaration allow rule in EVIDENCE_POLICY) is refused.
+    // Authenticated operator without settlement_declaration policy permission is refused at
+    // settlement authorization (not identity resolution) and leaves durable files untouched.
+    let before_denied = durable_sizes();
     let unauth = c
         .call(json!({
             "verb": "settlement_proof_get",
-            "actor": { "actor_id": "operator-local", "role": "operator" },
+            "actor": { "actor_id": "cognate-service", "role": "operator" },
             "operation_id": "op-settle-proof"
         }))
         .await;
-    assert!(unauth.get("error").is_some(), "{unauth}");
+    assert_eq!(unauth["error_class"], "cep_evidence_refused", "{unauth}");
+    assert_eq!(unauth["no_side_effect"], true, "{unauth}");
+    assert_eq!(
+        durable_sizes(),
+        before_denied,
+        "denied lookup wrote durable state"
+    );
 }

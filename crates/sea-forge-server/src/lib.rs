@@ -3474,7 +3474,7 @@ async fn bounded_admitted(
                     world_ref = correlation.world_ref.as_deref(),
                     "request deadline reached after admission; durable work continues"
                 );
-                serde_json::json!({
+                let mut reply = serde_json::json!({
                     "error": format!(
                         "request exceeded the {}s server timeout after admission; the work continues",
                         limit.as_secs()
@@ -3482,8 +3482,13 @@ async fn bounded_admitted(
                     "error_class": "request_timeout",
                     "timeout_seconds": limit.as_secs(),
                     "request_id": request_id,
-                    "recover_with": "request.get_status",
-                })
+                });
+                if request_id.is_some() {
+                    reply["recover_with"] = serde_json::json!("request.get_status");
+                } else {
+                    reply["retryable"] = serde_json::json!(true);
+                }
+                reply
             }
             Err(ADMISSION_CANCELLED) => {
                 // Only this wrapper writes CANCELLED, so reaching it means a
@@ -3535,7 +3540,7 @@ where
                 "request exceeded {}s; work continues",
                 limit.as_secs()
             );
-            serde_json::json!({
+            let mut reply = serde_json::json!({
                 "error": format!(
                     "request exceeded the {}s server timeout; the work was not cancelled",
                     limit.as_secs()
@@ -3543,8 +3548,13 @@ where
                 "error_class": "request_timeout",
                 "timeout_seconds": limit.as_secs(),
                 "request_id": request_id,
-                "recover_with": "request.get_status",
-            })
+            });
+            if request_id.is_some() {
+                reply["recover_with"] = serde_json::json!("request.get_status");
+            } else {
+                reply["retryable"] = serde_json::json!(true);
+            }
+            reply
         }
     }
 }

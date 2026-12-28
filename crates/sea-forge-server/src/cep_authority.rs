@@ -859,8 +859,8 @@ pub fn recovered_receipt(config: &ServerConfig, root: &Path, stored: &Value) -> 
 }
 
 /// Read-only retrieval of a committed settlement receipt projection and its cryptographic ledger proof
-/// for an already-settled operation (`settlement_proof_get` verb). Never settles an unsettled operation
-/// and refuses callers who do not hold settlement authority for `operation_id`.
+/// for an already-settled operation (`settlement_proof_get` verb). Never settles an unsettled operation,
+/// never repairs rollback holds, never writes denial decisions, and never appends attestations or checkpoints.
 pub fn settlement_proof(
     config: &ServerConfig,
     root: &Path,
@@ -868,10 +868,10 @@ pub fn settlement_proof(
     caller: &Actor,
 ) -> Value {
     with_service(config, root, |service| {
-        if let Err(e) = service.require_settlement_authority(operation_id, caller) {
+        if let Err(e) = service.check_settlement_authority_readonly(operation_id, caller) {
             return refusal(e.class(), e);
         }
-        match service.recover_settlement_receipt(operation_id, caller) {
+        match service.inspect_settlement_receipt(operation_id, caller) {
             Ok(receipt) => {
                 let projection = service
                     .committed_settlement_receipt_projection(&receipt.ledger_entry)
@@ -884,7 +884,26 @@ pub fn settlement_proof(
                     "receipt": projection.clone(),
                 });
                 if config.ledger_signing.is_some() {
-                    attach_settlement_proof(&mut response, config, service, &receipt, &projection);
+                    match service.inspect_settlement_proof(&receipt.ledger_entry, &projection) {
+                        Ok(Some(proof)) => {
+                            if let Ok(value) = serde_json::to_value(proof) {
+                                response["proof"] = value;
+                            } else {
+                                response["proof_unavailable"] = json!("proof_serialization_failed");
+                            }
+                        }
+                        Ok(None) => {
+                            response["proof_unavailable"] = json!("settlement_proof_not_committed");
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                operation_id,
+                                error = %e,
+                                "settlement_proof_get: read-only proof verification failed"
+                            );
+                            response["proof_unavailable"] = json!("proof_verification_failed");
+                        }
+                    }
                 } else {
                     response["proof_unavailable"] = json!("ledger_signing_disabled");
                 }

@@ -2016,6 +2016,45 @@ impl CepAuthorityService<'_> {
         self.prove_entry(attestation.entry_ulid(), key, key_id)
     }
 
+    /// Read-only proof lookup for an already-committed `settlement_receipt` attestation entry
+    /// matching `projection`. Appends neither attestation entries nor checkpoints; returns `Ok(None)`
+    /// when no matching committed attestation or covering checkpoint exists.
+    pub fn inspect_settlement_proof(
+        &self,
+        settlement_ulid: &str,
+        projection: &Value,
+    ) -> Result<Option<DecisionProof>, CepAuthorityError> {
+        let ledger = self.ledger()?;
+        let entries = ledger.verified_snapshot_locked()?;
+        let key = format!("{SETTLEMENT_RECEIPT_KEY}{settlement_ulid}");
+        let Some(attestation) = entries
+            .with_key(&key)
+            .find(|e| e.record_kind == SETTLEMENT_RECEIPT_KIND && e.payload == *projection)
+        else {
+            return Ok(None);
+        };
+        let Some((entry, checkpoint, inclusion, mmr)) =
+            ledger.prove_entry_at_committed_checkpoint(&attestation.entry_ulid)?
+        else {
+            return Ok(None);
+        };
+        let bound = mmr.root()? == checkpoint.mmr_root
+            && mmr.peaks.iter().any(|peak| {
+                sea_forge_ledger::types::verify_proof(&entry.entry_hash, peak, &inclusion)
+            });
+        if !bound {
+            return Err(CepAuthorityError::Internal(
+                "ledger_integrity_error: inclusion proof does not reach the checkpoint root".into(),
+            ));
+        }
+        Ok(Some(DecisionProof {
+            entry,
+            checkpoint,
+            inclusion,
+            mmr,
+        }))
+    }
+
     /// Return the already-committed `settlement_receipt` attestation payload for `settlement_ulid`, if any,
     /// so replays under a changed server profile reuse the committed projection rather than rebuilding a conflicting one.
     pub fn committed_settlement_receipt_projection(
@@ -3342,6 +3381,85 @@ impl CepAuthorityService<'_> {
                 replayed: false,
             },
         )
+    }
+
+    /// Read-only inspection of an operation's committed final settlement receipt for `caller`.
+    /// Unlike `recover_settlement_receipt`, never appends rollback holds or mutates durable state.
+    pub fn inspect_settlement_receipt(
+        &self,
+        operation_id: &str,
+        caller: &Actor,
+    ) -> Result<SettlementReceipt, CepAuthorityError> {
+        let mismatch = || CepAuthorityError::Receipt(ReceiptRefusal::ReferenceMismatch);
+        let ledger = self.ledger()?;
+        let entries = ledger
+            .verified_snapshot_locked()
+            .map_err(|_| CepAuthorityError::Receipt(ReceiptRefusal::IntegrityFailed))?;
+        let key = format!("{SETTLE_SUFFIX_FINAL}{operation_id}");
+        let mut finals = entries
+            .with_key(&key)
+            .filter(|e| e.record_kind == "settlement_packet");
+        let (Some(settlement), None) = (finals.next(), finals.next()) else {
+            return Err(mismatch());
+        };
+        let declared_by = settlement
+            .payload
+            .pointer("/extensions/godspeed.settlement_packet/declared_by")
+            .and_then(Value::as_str);
+        if declared_by != Some(caller.actor_id.as_str()) {
+            return Err(mismatch());
+        }
+        self.receipt_of(
+            operation_id,
+            &SettlementOutcome {
+                status: settlement_status_of(&settlement.payload),
+                final_status: true,
+                envelope: settlement.payload.clone(),
+                committed: committed_ref(settlement),
+                replayed: false,
+            },
+        )
+    }
+
+    /// Non-recording settlement-authority check for read-only proof inspection. Preserves policy
+    /// evaluation and refusal classes without appending any denial decision to the ledger.
+    pub fn check_settlement_authority_readonly(
+        &self,
+        operation_id: &str,
+        caller: &Actor,
+    ) -> Result<(), CepAuthorityError> {
+        if operation_id.is_empty()
+            || operation_id.len() > MAX_OPERATION_ID_BYTES
+            || operation_id.chars().any(char::is_control)
+        {
+            return Err(CepAuthorityError::Malformed("operation_id"));
+        }
+        let ingress = VerifiedSettlementIngress::verified(
+            SettlementIngress::CepSettlement,
+            SettlementTransport::None,
+            None,
+            caller,
+            vec![format!("operation:{operation_id}")],
+        )?;
+        let class = derive_settlement_authority_class(&ingress);
+        let decision = evaluate_gate(
+            self.engine,
+            self.bundle,
+            self.root,
+            "settlement_declaration",
+            settlement_parameters(operation_id, class),
+            operation_id,
+            caller,
+        )?;
+        match decision.verdict {
+            Verdict::Allow => Ok(()),
+            Verdict::Escalate => Err(CepAuthorityError::Approval(
+                "settlement authority requires approval".into(),
+            )),
+            Verdict::Deny => Err(CepAuthorityError::Evidence(
+                "caller is not authorized to declare settlement for this operation".into(),
+            )),
+        }
     }
 
     /// Refuse a caller without settlement authority (recording the denial) before anything about the
