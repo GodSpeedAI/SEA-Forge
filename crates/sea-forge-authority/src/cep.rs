@@ -3885,6 +3885,11 @@ impl CepAuthorityService<'_> {
         if let Some(contract_sha256) = &allowed.contract_sha256 {
             settlement_ext["contract_sha256"] = json!(contract_sha256);
         }
+        if !packets.is_empty() {
+            let evidence_entries: Vec<&str> =
+                packets.iter().map(|p| p.entry_ulid.as_str()).collect();
+            settlement_ext["evidence_ledger_entries"] = json!(evidence_entries);
+        }
         if let (Some(improvement), Some(digest)) = (improvement, &residue_digest) {
             settlement_ext["residue"] = improvement.residue.to_value()?;
             settlement_ext["residue_sha256"] = json!(digest);

@@ -2377,3 +2377,55 @@ async fn a_receipt_committed_before_a_crash_is_still_recoverable_through_status(
     let second = receipt(&mut c, "op-crash", request_id).await;
     assert_eq!(second["error_class"], "receipt_replay_refused", "{second}");
 }
+
+#[tokio::test]
+async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_proof() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_root, _socket_dir, config) = boot_signed_with(keys.path(), EVIDENCE_POLICY).await;
+    let mut c = PublicClient::connect(&config.socket_path).await;
+    let world = world_ref();
+    let dec = c
+        .call(verb(
+            request(&world, "op-settle-proof", "action", "run.start"),
+            "op-settle-proof",
+        ))
+        .await;
+    assert_eq!(decision(&dec), "allow", "{dec}");
+    assert!(dec.get("proof").is_some(), "{dec}");
+    let ev = c
+        .call(service_call(json!({
+            "verb": "authority_evidence",
+            "envelope": evidence_packet(&world, "op-settle-proof", "supports"),
+            "request_id": "ev-op-settle-proof"
+        })))
+        .await;
+    assert_eq!(ev["ok"], true, "{ev}");
+    let ev_ulid = ev["ledger_entry"].as_str().unwrap();
+    let settled = c
+        .call(service_call(json!({
+            "verb": "authority_settle",
+            "operation_id": "op-settle-proof",
+            "request_id": "st-op-settle-proof"
+        })))
+        .await;
+    assert_eq!(settled["ok"], true, "{settled}");
+    assert_eq!(settled["status"], "settled", "{settled}");
+    assert_eq!(
+        settled["envelope"]["extensions"]["godspeed.settlement_packet"]["evidence_ledger_entries"],
+        json!([ev_ulid]),
+        "{settled}"
+    );
+    assert_eq!(
+        settled["receipt"]["ledger_entry"], settled["ledger_entry"],
+        "{settled}"
+    );
+    assert!(settled.get("proof").is_some(), "{settled}");
+    assert_eq!(
+        settled["proof"]["entry"]["record_kind"], "settlement_receipt",
+        "{settled}"
+    );
+    assert_eq!(
+        settled["proof"]["entry"]["payload"], settled["receipt"],
+        "{settled}"
+    );
+}

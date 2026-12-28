@@ -155,6 +155,7 @@ fn rule(verdict: Verdict, argv0: Option<&str>, env: Option<&str>) -> PolicyRule 
         subjects: None,
         resources: None,
         resource_prefix: None,
+        expires_at: None,
     }
 }
 

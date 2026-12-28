@@ -966,6 +966,11 @@ pub struct PolicyRule {
     /// family name is not part of the family. Not together with `resources`. Omitted from the serialized form when absent so bundle hashes do not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_prefix: Option<String>,
+    /// Optional RFC 3339 expiry timestamp. Once `now >= expires_at`, the rule no longer matches
+    /// (failing closed). Omitted from the serialized form when absent so existing bundle hashes do
+    /// not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 impl AuthorityPolicyBundle {
@@ -1524,6 +1529,11 @@ impl AuthorityPolicyBundle {
                         "resource_prefix applies only to cognate_action / cognate_capability, not together with resources, and must be printable ASCII ending in ':', '/' or '.'".into(),
                     ));
                 }
+            }
+            if let Some(expires_at) = &rule.expires_at {
+                sea_forge_core::timefmt::parse_rfc3339(expires_at).map_err(|_| {
+                    schema("rule expires_at must be a valid RFC 3339 timestamp".into())
+                })?;
             }
             if rule.compensating_controls.iter().any(|control| {
                 !matches!(
@@ -3157,6 +3167,14 @@ fn matches_rule_inner(
 ) -> bool {
     if rule.actor_role != actor.role {
         return false;
+    }
+    if let Some(expires_at) = &rule.expires_at {
+        let Ok(expires) = sea_forge_core::timefmt::parse_rfc3339(expires_at) else {
+            return false;
+        };
+        if sea_forge_core::timefmt::now() >= expires.to_offset(time::UtcOffset::UTC) {
+            return false;
+        }
     }
     // A sandbox command is matched only by a sandbox-command rule, and a
     // sandbox-command rule only by a sandbox command. Host commands never

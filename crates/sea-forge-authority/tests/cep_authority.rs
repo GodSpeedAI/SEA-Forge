@@ -520,7 +520,137 @@ fn a_prefix_is_rejected_where_it_has_no_meaning() {
 #[test]
 fn rules_without_resources_serialize_exactly_as_before() {
     let b = bundle(&rule("r", "cognate_capability", ""));
-    assert!(!serde_json::to_string(&b).unwrap().contains("resource"));
+    let serialized = serde_json::to_string(&b).unwrap();
+    assert!(!serialized.contains("resource"));
+    assert!(!serialized.contains("expires_at"));
+}
+
+#[test]
+fn a_rule_with_expires_at_stops_allowing_once_expired() {
+    let past = "2020-01-01T00:00:00Z";
+    let future = "2099-01-01T00:00:00Z";
+    let rules = format!(
+        "{}{}",
+        rule(
+            "expired-cell",
+            "cognate_capability",
+            &format!("    resources: [\"cell:expired\"]\n    expires_at: \"{past}\"\n")
+        ),
+        rule(
+            "active-cell",
+            "cognate_capability",
+            &format!("    resources: [\"cell:active\"]\n    expires_at: \"{future}\"\n")
+        )
+    );
+    let f = fixture(&rules);
+    let denied = request(
+        &f.world,
+        "op-exp-past",
+        "capability",
+        "invoke",
+        "cell:expired",
+    );
+    assert_eq!(
+        decision_of(&f.service().decide(&denied, &caller()).unwrap()),
+        "deny"
+    );
+    let allowed = request(
+        &f.world,
+        "op-exp-future",
+        "capability",
+        "invoke",
+        "cell:active",
+    );
+    assert_eq!(
+        decision_of(&f.service().decide(&allowed, &caller()).unwrap()),
+        "allow"
+    );
+}
+
+#[test]
+fn a_rule_with_invalid_expires_at_is_rejected() {
+    let yaml = format!(
+        "version: \"0.1\"\nrules:\n{}",
+        rule(
+            "bad-exp",
+            "cognate_capability",
+            "    expires_at: \"not-a-timestamp\"\n"
+        )
+    );
+    let b: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&yaml).unwrap();
+    assert!(PolicyAuthorityEngine::new(b).is_err());
+}
+
+#[test]
+fn settlement_packet_binds_evidence_ledger_entries() {
+    let rules = format!(
+        "{}{}{}",
+        rule("cap", "cognate_capability", ""),
+        rule("ev", "evidence_mutation", ""),
+        rule("settle", "settlement_declaration", "")
+    );
+    let f = fixture(&rules);
+    let svc = f.service();
+    let req = request(&f.world, "op-bind-ev", "capability", "invoke", "cell:a");
+    let dec = svc.decide(&req, &caller()).unwrap();
+    assert_eq!(decision_of(&dec), "allow");
+    let ev = json!({
+        "envelope_id": "env-evidence_packet-op-bind-ev-1",
+        "cep_version": "1.0.0",
+        "envelope_version": "1.0",
+        "envelope_kind": "evidence_packet",
+        "created_at": "2026-12-27T00:00:00Z",
+        "created_by": "cognate-realitytrace-adapter",
+        "scope": {"evaluation_context": "godspeed-evidence_packet", "world_ref": f.world},
+        "boundary_record": {
+            "scope": "evidence for one operation",
+            "included_sections": ["evidence", "questions"],
+            "excluded_sections": [],
+            "known_omissions": ["only RealityTrace-recorded evidence"],
+            "unknowns": [],
+            "redactions": [],
+            "compression_notes": [],
+            "out_of_scope_entities": [],
+            "classification": "internal",
+            "limitations": []
+        },
+        "completeness_status": "partial",
+        "omission_status": "marked",
+        "provenance_refs": ["prov-1"],
+        "validation_status": "valid",
+        "lineage_refs": ["env-execution_trace-op-bind-ev"],
+        "provenance": [{
+            "provenance_id": "prov-1",
+            "source_system_refs": ["realitytrace"],
+            "producer_refs": ["cognate-realitytrace-adapter"],
+            "production_method": "evidence_packaging",
+            "created_at": "2026-12-27T00:00:00Z"
+        }],
+        "questions": [{"question_id": "q-1", "question_form": "Did it succeed?"}],
+        "evidence": [{
+            "evidence_id": "sxr-op-bind-ev",
+            "question_ref": "q-1",
+            "target_entity_ref": "concept:runtime_execution",
+            "direction": "supports",
+            "reliability": "high"
+        }],
+        "extensions": {
+            "cep.profile": {"profile_id": "godspeed.evidence_packet", "profile_version": "1.0.0"},
+            "godspeed.evidence_packet": {
+                "operation_id": "op-bind-ev",
+                "authority_decision_ref": dec.envelope["envelope_id"],
+                "execution_trace_ref": "env-execution_trace-op-bind-ev"
+            }
+        }
+    });
+    let ack = svc.submit_evidence(&ev, &caller()).unwrap();
+    let settled = svc.settle("op-bind-ev", &caller()).unwrap();
+    let entries = settled
+        .envelope
+        .pointer("/extensions/godspeed.settlement_packet/evidence_ledger_entries")
+        .and_then(Value::as_array)
+        .expect("evidence_ledger_entries on settlement_packet");
+    assert_eq!(entries, &[json!(ack.committed.entry_ulid())]);
 }
 
 // ---- profile conformance, validated by the CEP repository's own validator ----
