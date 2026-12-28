@@ -2414,6 +2414,32 @@ async fn authority_settle_with_ledger_signing_attaches_verifiable_receipt_and_pr
 
     let mut c = PublicClient::connect(&config.socket_path).await;
     let world = world_ref();
+
+    // Fresh cell with no authority history: lookup refuses without creating ledgers/cognate-authority.
+    let authority_dir = root
+        .path()
+        .join("ledgers")
+        .join(sea_forge_authority::cep::LEDGER_ID);
+    assert!(
+        !authority_dir.exists(),
+        "fresh cell should have no authority ledger dir"
+    );
+    let fresh = c
+        .call(service_call(json!({
+            "verb": "settlement_proof_get",
+            "operation_id": "op-never-seen"
+        })))
+        .await;
+    assert_eq!(
+        fresh["error_class"], "receipt_reference_mismatch",
+        "{fresh}"
+    );
+    assert_eq!(fresh["no_side_effect"], true, "{fresh}");
+    assert!(
+        !authority_dir.exists(),
+        "fresh-cell lookup must not create ledger directory"
+    );
+
     let dec = c
         .call(verb(
             request(&world, "op-settle-proof", "action", "run.start"),

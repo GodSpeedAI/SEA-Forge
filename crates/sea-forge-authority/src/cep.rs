@@ -1374,6 +1374,14 @@ impl CepAuthorityService<'_> {
         )?)
     }
 
+    fn ledger_existing(&self) -> Result<Option<LedgerStream>, CepAuthorityError> {
+        let stream = LedgerStream::open_existing(self.root, LEDGER_ID, "sea-forge-cep-authority")?;
+        if !stream.entries_path().exists() {
+            return Ok(None);
+        }
+        Ok(Some(stream))
+    }
+
     /// The standing of one approval, from the ledger. `None` if no such approvable escalation exists.
     fn standing_in(
         &self,
@@ -2024,7 +2032,9 @@ impl CepAuthorityService<'_> {
         settlement_ulid: &str,
         projection: &Value,
     ) -> Result<Option<DecisionProof>, CepAuthorityError> {
-        let ledger = self.ledger()?;
+        let Some(ledger) = self.ledger_existing()? else {
+            return Ok(None);
+        };
         let entries = ledger.verified_snapshot_locked()?;
         let key = format!("{SETTLEMENT_RECEIPT_KEY}{settlement_ulid}");
         let Some(attestation) = entries
@@ -2061,7 +2071,9 @@ impl CepAuthorityService<'_> {
         &self,
         settlement_ulid: &str,
     ) -> Result<Option<Value>, CepAuthorityError> {
-        let ledger = self.ledger()?;
+        let Some(ledger) = self.ledger_existing()? else {
+            return Ok(None);
+        };
         let entries = ledger.verified_snapshot_locked()?;
         let key = format!("{SETTLEMENT_RECEIPT_KEY}{settlement_ulid}");
         let found = entries
@@ -3391,7 +3403,9 @@ impl CepAuthorityService<'_> {
         caller: &Actor,
     ) -> Result<SettlementReceipt, CepAuthorityError> {
         let mismatch = || CepAuthorityError::Receipt(ReceiptRefusal::ReferenceMismatch);
-        let ledger = self.ledger()?;
+        let Some(ledger) = self.ledger_existing()? else {
+            return Err(mismatch());
+        };
         let entries = ledger
             .verified_snapshot_locked()
             .map_err(|_| CepAuthorityError::Receipt(ReceiptRefusal::IntegrityFailed))?;
