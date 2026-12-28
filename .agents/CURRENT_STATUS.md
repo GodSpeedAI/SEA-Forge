@@ -1,22 +1,17 @@
 # Current status
 
-**Status revision:** 650
-**Stage:** Read-only settlement_proof_get inspect verb for #326 (FED-7) SDK boundary compliance
-**Summary:** Added strictly read-only settlement_proof_get verb in sea-forge-server (with LedgerStream::open_existing so fresh cells create zero ledger dirs/files) returning the committed settlement receipt projection and signed ledger proof for an already-settled operation without mutating or settling, enabling Cognate-Workbench to route all authority_* calls strictly through SeaForgeAuthority.
+**Status revision:** 651
+**Stage:** Sync institution-conformance fixture with DomainForge PR #206 (#322 TWIN-1, #328 CONF-2)
+**Summary:** Synced crates/sea-forge-server/tests/fixtures/institution-conformance/ and SUMS_DIGEST to DomainForge resealed conformance fixture (PIN da12b9934240467a7b288f2fe26530e4c030b6c985494b180ad2a35368a82b8a, world_ref world:conformance-organization@sha256:8ada913434a8cfdf0c473acb9fdfb6490ef86a0eb7d1aeb0e7a7eb39a1ac9a5f) covering all 12 TWIN-1 kinds and CONF-2 relations.
 **Verified:**
-- `cargo fmt --check`
-- `cargo clippy -p sea-forge-server --all-targets -- -D warnings`
-- `cargo test -p sea-forge-server --test conformance_cep_authority`
-- `cargo test -p sea-forge-server --test conformance_sfwp`
+- `cargo test -p sea-forge-server --test institution_conformance` (3 passed, 0 failed, 1 ignored)
 - `just status-check`
 **Limits:**
+- Requires DomainForge PR #206 merge for cross-repo pin parity
 - Federation closure requirements remain unsettled until fixes merge, release, and pass independent re-checks
-- Cognate-Workbench PR #139 pending this SEA-Forge revision merge and SEA_FORGE_REV pin update
-**Next:** Merge SEA-Forge PR #339 once all CI checks pass, then update SEA_FORGE_REV in Cognate-Workbench PR #139.
+**Next:** Merge DomainForge PR #206, this SEA-Forge conformance sync PR, and matching Cognate-Workbench/Horizon PRs for #328/#322.
 **Evidence:**
-- crates/sea-forge-server/src/cep_authority.rs
-- crates/sea-forge-server/src/lib.rs
-- crates/sea-forge-server/src/identity.rs
-- crates/sea-forge-server/tests/conformance_cep_authority.rs
-**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/326
+- crates/sea-forge-server/tests/institution_conformance.rs
+- crates/sea-forge-server/tests/fixtures/institution-conformance/SHA256SUMS
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/322
 **Ledger:** .agents/OBSERVED_DEBT.md

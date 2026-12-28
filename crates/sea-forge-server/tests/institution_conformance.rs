@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const SUMS_DIGEST: &str = "9c6ee8b0c2ebfaa7e35358f7365b99d271d15391e5317475aaa9215a3d41aeb0";
+const SUMS_DIGEST: &str = "da12b9934240467a7b288f2fe26530e4c030b6c985494b180ad2a35368a82b8a";
 const RECORD_KINDS: [&str; 4] = [
     "episode.frozen",
     "run.started",
