@@ -1,23 +1,17 @@
 # Current status
 
-**Status revision:** 648
-**Stage:** PR #337 review fixes for #326 (FED-5, FED-7): grant expiry cap and settlement receipt replay reuse
-**Summary:** Capped minted ActionGrant expiry at the matched PolicyRule expires_at (rejecting now >= expires_at) and reused the committed settlement_receipt attestation projection on authority_settle replay across profile changes.
+**Status revision:** 649
+**Stage:** Federation closure #333 (PRIV-1, PRIV-3): deterministic context-release policy unit test and dated containment chronology
+**Summary:** Added deterministic PolicyAuthorityEngine unit test verifying context.send resource matching distinguishes provider host, information class (workspace vs selection), and unencrypted remote transport (http:); added verifiable UTC containment chronology to INCIDENT-context-disclosure.md establishing containment merged before the first subsequent external model run.
 **Verified:**
-- `cargo fmt --all --check`
-- `cargo clippy --locked -p sea-forge-authority -p sea-forge-server --all-targets -- -D warnings`
-- `cargo test --locked -p sea-forge-authority --lib grant_expiry_is_capped_by_matched_rule_expires_at`
-- `cargo test --locked -p sea-forge-authority --test cep_authority`
-- `cargo test --locked -p sea-forge-server --test signing_surface --test conformance_cep_authority`
-- `just no-async-kernel`
+- `cargo fmt --check`
+- `cargo test -p sea-forge-authority --lib context_release_policy_distinguishes_provider_class_and_transport`
+- `cargo clippy -p sea-forge-authority --all-targets -- -D warnings`
 **Limits:**
-- 120 of 123 federation closure requirements remain unsettled until fixes merge, release, and pass independent re-checks
-- Cognate-Workbench #326 PR pending this SEA-Forge revision merge and setup-sea-stack pin update
-**Next:** Wait for SEA-Forge PR #337 CI green and zero open review comments, merge PR, then pin merged SHA in Cognate-Workbench #326 PR.
+- Companion Workbench PR #142 covers PRIV-2 model-path isolation and live CI context-release enforcement; independent re-check runs after merge and release.
+**Next:** Open SEA-Forge PR for #333 (PRIV-1/PRIV-3), merge SEA-Forge PR #339, then rebase and finish Cognate-Workbench PR #139.
 **Evidence:**
 - crates/sea-forge-authority/src/lib.rs
-- crates/sea-forge-authority/tests/cep_authority.rs
-- crates/sea-forge-server/tests/conformance_cep_authority.rs
-- crates/sea-forge-server/tests/signing_surface.rs
-**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/326
+- .agents/reports/2026-12-27-federation-closure/INCIDENT-context-disclosure.md
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/333
 **Ledger:** .agents/OBSERVED_DEBT.md
