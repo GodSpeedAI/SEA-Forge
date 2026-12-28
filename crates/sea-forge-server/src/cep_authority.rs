@@ -927,6 +927,23 @@ pub fn settle(
                     "envelope": done.envelope,
                     "ledger_entry": done.committed.entry_ulid(),
                 });
+                if done.final_status && config.ledger_signing.is_some() {
+                    if let Ok(receipt) = service.recover_settlement_receipt(operation_id, caller) {
+                        let projection = service
+                            .committed_settlement_receipt_projection(&receipt.ledger_entry)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| receipt_json_for(config, &receipt));
+                        response["receipt"] = projection.clone();
+                        attach_settlement_proof(
+                            &mut response,
+                            config,
+                            service,
+                            &receipt,
+                            &projection,
+                        );
+                    }
+                }
                 // The digest of the file bytes an accepted criterion decision measured.
                 let mut accepted_content: Option<String> = None;
                 // The criterion decision is a SEPARATE record in the settlement ledger (#212): the

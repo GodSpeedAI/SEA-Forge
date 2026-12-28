@@ -2016,6 +2016,22 @@ impl CepAuthorityService<'_> {
         self.prove_entry(attestation.entry_ulid(), key, key_id)
     }
 
+    /// Return the already-committed `settlement_receipt` attestation payload for `settlement_ulid`, if any,
+    /// so replays under a changed server profile reuse the committed projection rather than rebuilding a conflicting one.
+    pub fn committed_settlement_receipt_projection(
+        &self,
+        settlement_ulid: &str,
+    ) -> Result<Option<Value>, CepAuthorityError> {
+        let ledger = self.ledger()?;
+        let entries = ledger.verified_snapshot_locked()?;
+        let key = format!("{SETTLEMENT_RECEIPT_KEY}{settlement_ulid}");
+        let found = entries
+            .with_key(&key)
+            .find(|e| e.record_kind == SETTLEMENT_RECEIPT_KIND)
+            .map(|e| e.payload.clone());
+        Ok(found)
+    }
+
     /// Idempotently append the `settlement_receipt` attestation for the committed settlement the projection
     /// names. The settlement entry is re-read and must match the projection (kind, operation, payload hash,
     /// envelope id); otherwise nothing is written. Two calls, or a call after a crash, yield one entry.
@@ -3884,6 +3900,16 @@ impl CepAuthorityService<'_> {
         });
         if let Some(contract_sha256) = &allowed.contract_sha256 {
             settlement_ext["contract_sha256"] = json!(contract_sha256);
+        }
+        if !packets.is_empty() {
+            let evidence_entries: Vec<&str> =
+                packets.iter().map(|p| p.entry_ulid.as_str()).collect();
+            settlement_ext["evidence_ledger_entries"] = json!(evidence_entries);
+        }
+        if !packets.is_empty() {
+            let evidence_entries: Vec<&str> =
+                packets.iter().map(|p| p.entry_ulid.as_str()).collect();
+            settlement_ext["evidence_ledger_entries"] = json!(evidence_entries);
         }
         if let (Some(improvement), Some(digest)) = (improvement, &residue_digest) {
             settlement_ext["residue"] = improvement.residue.to_value()?;

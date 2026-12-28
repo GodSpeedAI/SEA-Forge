@@ -1,25 +1,23 @@
 # Current status
 
-**Status revision:** 646
-**Stage:** Federation closure: an independent model has judged 73 of 123 requirements; handed over
-**Summary:** Workbench 0.5.2 and Horizon 0.8.1 are published. An independent model judged the 73 requirements that need only code, tests or the running programs: 3 pass and the owner accepted them, 27 fail, 43 are not proved. The other 50 have not been judged. 3 of 123 are settled. Each gap is in a ticket. The owner's walkthrough now has steps and an answer sheet.
+**Status revision:** 648
+**Stage:** PR #337 review fixes for #326 (FED-5, FED-7): grant expiry cap and settlement receipt replay reuse
+**Summary:** Capped minted ActionGrant expiry at the matched PolicyRule expires_at (rejecting now >= expires_at) and reused the committed settlement_receipt attestation projection on authority_settle replay across profile changes.
 **Verified:**
-- published archives, clean and upgraded: results on #315
-- critic round: results on #316
-- two machines over tailscale serve with SEA-Forge on both: results on #312
-- scale from 3 to 30,000 participants, one run: results on #314
-- journeys A to H with a real model passed once before the last release: results on #313
+- `cargo fmt --all --check`
+- `cargo clippy --locked -p sea-forge-authority -p sea-forge-server --all-targets -- -D warnings`
+- `cargo test --locked -p sea-forge-authority --lib grant_expiry_is_capped_by_matched_rule_expires_at`
+- `cargo test --locked -p sea-forge-authority --test cep_authority`
+- `cargo test --locked -p sea-forge-server --test signing_surface --test conformance_cep_authority`
+- `just no-async-kernel`
 **Limits:**
-- 120 requirements are not settled; 27 contradict their criterion
-- On the published versions the journeys did not pass: the run ended in D/E at a time limit
-- Critics are programs, not people
-- A refusal of new work by the working machine is not shown there
-- Scale without SEA-Forge, bursts and recovery is not measured
-**Next:** Tickets #326, #323, #329, #327, #333 first; the order is in HANDOFF.md. START-PROMPT.md starts a new agent.
+- 120 of 123 federation closure requirements remain unsettled until fixes merge, release, and pass independent re-checks
+- Cognate-Workbench #326 PR pending this SEA-Forge revision merge and setup-sea-stack pin update
+**Next:** Wait for SEA-Forge PR #337 CI green and zero open review comments, merge PR, then pin merged SHA in Cognate-Workbench #326 PR.
 **Evidence:**
-- .agents/reports/2026-12-27-federation-closure/HANDOFF.md
-- .agents/reports/2026-12-27-federation-closure/START-PROMPT.md
-- .agents/reports/2026-12-27-federation-closure/verify/verdicts.json
-- .agents/reports/2026-12-27-federation-closure/WALKTHROUGH.md
-**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/305
+- crates/sea-forge-authority/src/lib.rs
+- crates/sea-forge-authority/tests/cep_authority.rs
+- crates/sea-forge-server/tests/conformance_cep_authority.rs
+- crates/sea-forge-server/tests/signing_surface.rs
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/326
 **Ledger:** .agents/OBSERVED_DEBT.md
