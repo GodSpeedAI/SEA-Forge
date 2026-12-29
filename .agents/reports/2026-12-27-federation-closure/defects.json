@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-29T00:35:00Z",
+  "updated_at": "2026-12-29T03:55:00Z",
   "note": "Honest ledger of open material defects blocking mission closure (VER-5). matrix.py check fails whenever open_material_defects is non-empty.",
   "open_material_defects": [
     {
       "id": "DEF-RELEASE-PINS",
       "severity": "material",
       "requirements": ["REL-1", "REL-2", "VER-3"],
-      "summary": "Final release combination (DomainForge 0.24+, SEA-Forge, Cognate-Workbench, Horizon) is not yet published and pinned in lockstep after pending PRs merge.",
-      "remaining_step": "Merge #331/#335/#334 PRs, wait for main CI green, publish releases, reconcile pins, and run cross-version clean-install + upgrade check."
+      "summary": "Final release combination (DomainForge 0.25.0, SEA-Forge 0.14.0, Cognate-Workbench 0.6.0, Horizon 0.9.0) is not yet fully published and pinned in lockstep.",
+      "remaining_step": "Finish DomainForge v0.25.0 and Horizon horizon-v0.9.0 publication, release SEA-Forge v0.14.0 and Cognate-Workbench v0.6.0 pinned to 0.25.0, and run cross-version clean-install + upgrade check."
     },
     {
       "id": "DEF-LIVE-PROOFS",
@@ -23,13 +23,16 @@
       "requirements": ["VER-4", "VER-5"],
       "summary": "Independent re-checks (verify/README.md) and owner acceptance (#317, 21 human UX requirements) are not yet completed on final revisions.",
       "remaining_step": "Run read-only independent verifier on final revisions, record verdicts unchanged, and collect owner walkthrough statements for #317."
-    },
+    }
+  ],
+  "deferred_with_owner_approval": [
     {
       "id": "DEF-SCALE-STORAGE-FOLLOWUP",
-      "severity": "material",
       "requirements": ["SCALE-4", "SCALE-6"],
-      "summary": "Workbench registryThread quadratic snapshot bloat (637-642 MB at 3,000 teams), dutiesThread(shard) kb/case ratio (2.40-2.46x), and SEA-Forge cognate-authority JSONL / per-request stream growth under 3,000-team from-scratch setup remain open follow-ups.",
-      "remaining_step": "Track and either resolve or obtain explicit owner disposition before declaring full scale closure."
+      "disposition": "Deferred by owner on 2026-12-28 as non-blocking post-closure follow-up.",
+      "approved_by": "owner (in session)",
+      "mitigation_landed": "Cognate-Workbench#151 (e398f231) implemented incremental paged institution registry (REGISTRY_PAGE_SIZE=32), reducing 30,000-participant joining.kb from 163.78 KB to 34.66 KB (4.7x) and setup storage from 642.46 MB to 266.02 MB (2.4x, -376.4 MB).",
+      "remaining_followup": "dutiesThread(shard) kb/case payload (60.89 KB at 3,000 teams) and SEA-Forge cognate-authority JSONL / per-request stream growth under 3,000-team from-scratch setup remain tracked as post-closure follow-ups."
     }
   ]
 }
