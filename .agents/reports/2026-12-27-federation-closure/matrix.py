@@ -160,7 +160,7 @@ def load(name, default):
     p = HERE / name
     return json.loads(p.read_text()) if p.exists() else default
 
-def drift():
+def drift(check_published=True):
     frozen = load("FROZEN.json", None)
     if frozen is None:
         return ["the criteria are not frozen"]
@@ -168,20 +168,43 @@ def drift():
     if not frozen.get("approved_by") or not frozen.get("at"):
         problems.append("FROZEN.json must record approved_by and at")
     was = frozen["criteria"]
-    now = {r["id"]: digest(r) for r in rows()}
+    table_rows = rows()
+    seen_table = set()
+    now = {}
+    for r in table_rows:
+        rid = r.get("id")
+        if rid in seen_table:
+            problems.append(f"{rid}: duplicate criterion id in matrix.py")
+        seen_table.add(rid)
+        now[rid] = digest(r)
     for i in sorted(set(now) | set(was)):
         if now.get(i) != was.get(i):
             problems.append(f"{i}: criterion changed, added or removed after the freeze")
+    if not check_published:
+        return problems
     req_path = HERE / "requirements.json"
     if not req_path.exists():
         problems.append("requirements.json is missing")
     else:
         try:
             pub_rows = json.loads(req_path.read_text())
-            pub = {r["id"]: digest(r) for r in pub_rows}
-            for i in sorted(set(pub) | set(was)):
-                if pub.get(i) != was.get(i):
-                    problems.append(f"{i}: requirements.json differs from FROZEN.json")
+            if not isinstance(pub_rows, list):
+                problems.append("requirements.json must contain a list of requirement objects")
+            else:
+                seen_pub = set()
+                pub = {}
+                for r in pub_rows:
+                    rid = r.get("id") if isinstance(r, dict) else None
+                    if not rid:
+                        problems.append("requirements.json contains a row without an id")
+                        continue
+                    if rid in seen_pub:
+                        problems.append(f"{rid}: duplicate id in requirements.json")
+                    seen_pub.add(rid)
+                    pub[rid] = digest(r)
+                for i in sorted(set(pub) | set(was)):
+                    if pub.get(i) != was.get(i):
+                        problems.append(f"{i}: requirements.json differs from FROZEN.json")
         except Exception as exc:
             problems.append(f"requirements.json could not be parsed: {exc}")
     return problems
@@ -219,8 +242,10 @@ def assurance_problems(i, s, need):
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "report"
     if cmd == "build":
-        if (HERE / "FROZEN.json").exists() and drift():
-            sys.exit("\n".join(drift()))
+        if (HERE / "FROZEN.json").exists():
+            build_drift = drift(check_published=False)
+            if build_drift:
+                sys.exit("\n".join(build_drift))
         (HERE / "requirements.json").write_text(json.dumps(rows(), indent=1) + "\n")
         print(len(rows()), "requirements")
         return
@@ -229,7 +254,8 @@ def main():
             sys.exit("already frozen")
         (HERE / "FROZEN.json").write_text(json.dumps({"approved_by": sys.argv[2], "at": sys.argv[3], "criteria": {r["id"]: digest(r) for r in rows()}}, indent=1) + "\n")
         return
-    settled, problems, need = load("settlement.json", {}), drift(), load("assurance.json", None)
+    criteria_drift = drift()
+    settled, problems, need = load("settlement.json", {}), list(criteria_drift), load("assurance.json", None)
     frozen = load("FROZEN.json", {}) or {}
     approver = frozen.get("approved_by")
     d_probs, open_defects = defect_problems()
@@ -285,7 +311,7 @@ def main():
     print("\nM2 section 18 figures:")
     print(f"  1. verified mission coverage: {len(counts.get('VERIFIED', []))}/{total}")
     print(f"  2. non-verified count: {len(blockers)}/{total}")
-    print(f"  3. frozen criteria intact: {'yes' if not any('criterion' in p or 'requirements.json' in p or 'FROZEN.json' in p for p in problems) else 'no'}")
+    print(f"  3. frozen criteria intact: {'yes' if not criteria_drift else 'no'}")
     print(f"  4. 5-role attribution & independent verifier: {attributed_ok}/{total}")
     print(f"  5. final revision recorded: {revision_aligned}/{total}")
     print(f"  6. open material defects: {'unknown' if open_defects is None else len(open_defects)}")

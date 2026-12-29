@@ -24,11 +24,11 @@
       "repo": "sea-forge",
       "source": ".agents/LESSONS.md",
       "heading": "## 2026-07-11: Keep settled attempts separate from proven capability",
-      "summary": "Minimum envelope records a governed attempt and kernel-local verification; promotion requires independent evidence.",
+      "summary": "Minimum envelope records a governed attempt and kernel-local verification; promotion requires independent approval and the requester cannot self-approve.",
       "check_type": "test",
-      "test_file": "crates/sea-forge-server/tests/conformance_lifecycle.rs",
-      "symbol_or_assertion": "#[test]",
-      "command": "cargo test -p sea-forge-server --test conformance_lifecycle"
+      "test_file": "crates/sea-forge-authority/tests/promote_changeset.rs",
+      "symbol_or_assertion": "the_requester_cannot_approve_their_own_promotion",
+      "command": "cargo test -p sea-forge-authority --test promote_changeset"
     },
     {
       "id": "DF-L1",
@@ -71,7 +71,7 @@
       "summary": "Avoid wall-clock-expiring conformance fixtures; pin clock or use non-expiring facts.",
       "check_type": "test",
       "test_file": "domainforge-core/tests/ai_learning_tests.rs",
-      "symbol_or_assertion": "fn ",
+      "symbol_or_assertion": "determinism_byte_identical_across_runs",
       "command": "cargo test -p domainforge-core --test ai_learning_tests"
     },
     {
@@ -115,7 +115,7 @@
       "summary": "No side effect escapes the governed capability/effect doors.",
       "check_type": "test",
       "test_file": "test/boundary-sfwp.test.ts",
-      "symbol_or_assertion": "test(",
+      "symbol_or_assertion": "src/ contains no raw SFWP socket client",
       "command": "bun test test/boundary-sfwp.test.ts test/effect-doors.test.ts"
     },
     {

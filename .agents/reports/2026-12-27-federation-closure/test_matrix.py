@@ -55,9 +55,13 @@ class MatrixGateTests(unittest.TestCase):
             make_all_verified_clean(d)
             res = self.run_matrix(d, "check")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn("verified mission coverage: 123/123", res.stdout)
-            self.assertIn("5-role attribution & independent verifier: 123/123", res.stdout)
-            self.assertIn("open material defects: 0", res.stdout)
+            self.assertIn("1. verified mission coverage: 123/123", res.stdout)
+            self.assertIn("2. non-verified count: 0/123", res.stdout)
+            self.assertIn("3. frozen criteria intact: yes", res.stdout)
+            self.assertIn("4. 5-role attribution & independent verifier: 123/123", res.stdout)
+            self.assertIn("5. final revision recorded: 123/123", res.stdout)
+            self.assertIn("6. open material defects: 0", res.stdout)
+            self.assertIn("7. incomplete blockers listed: 0 requirement(s), 0 open defect(s)", res.stdout)
 
     def test_tampering_requirements_json_fails_check_ver2(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -104,6 +108,36 @@ class MatrixGateTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("HUM-2: VERIFIED without human", res.stdout)
 
+    def test_duplicate_id_in_requirements_json_fails_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            reqs = json.loads((d / "requirements.json").read_text())
+            tampered = dict(reqs[0])
+            tampered["criterion"] += " (dup tampered)"
+            reqs.insert(0, tampered)
+            (d / "requirements.json").write_text(json.dumps(reqs, indent=1) + "\n")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("DISC-1: duplicate id in requirements.json", res.stdout)
+
+    def test_build_repairs_missing_requirements_json_when_frozen_intact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            (d / "requirements.json").unlink()
+            res = self.run_matrix(d, "build")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue((d / "requirements.json").exists())
+
+    def test_missing_frozen_json_reports_not_intact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            (d / "FROZEN.json").unlink()
+            (d / "settlement.json").write_text("{}\n")
+            res = self.run_matrix(d, "report")
+            self.assertIn("3. frozen criteria intact: no", res.stdout)
+            self.assertIn("PROBLEM the criteria are not frozen", res.stdout)
+
     def test_verify_lessons_inventory_rejects_unmapped_and_missing_file_dur2(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -122,6 +156,7 @@ class MatrixGateTests(unittest.TestCase):
             res = subprocess.run([
                 "python3", str(HERE / "verify_lessons_inventory.py"),
                 "--inventory", str(inv),
+                "--allow-partial",
                 "--sea-forge", str(root),
                 "--domainforge", str(root / "no-df"),
                 "--cognate-workbench", str(root / "no-wb"),
@@ -130,6 +165,40 @@ class MatrixGateTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("missing test/check file", res.stdout)
             self.assertIn("unmapped SEA-Forge lesson heading: ## 2026-12-30: Unmapped lesson", res.stdout)
+
+    def test_verify_lessons_inventory_rejects_absent_repo_and_missing_source(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ok.test.ts").write_text("test('real', () => {});\n")
+            inv = root / "inv.json"
+            inv.write_text(json.dumps({
+                "lessons": [
+                    {
+                        "id": "L1", "repo": "sea-forge", "source": ".agents/LESSONS.md",
+                        "heading": "## 2026-12-29: Missing", "summary": "x",
+                        "check_type": "test", "test_file": "ok.test.ts",
+                        "symbol_or_assertion": "real", "command": "true",
+                    },
+                    {
+                        "id": "L2", "repo": "domainforge", "source": ".agents/lessons/a.md",
+                        "heading": "a.md", "summary": "x",
+                        "check_type": "test", "test_file": "ok.test.ts",
+                        "symbol_or_assertion": "real", "command": "true",
+                    },
+                ],
+            }))
+            res = subprocess.run([
+                "python3", str(HERE / "verify_lessons_inventory.py"),
+                "--inventory", str(inv),
+                "--sea-forge", str(root),
+                "--domainforge", str(root / "absent-df"),
+                "--cognate-workbench", str(root / "absent-wb"),
+                "--horizon", str(root / "absent-hz"),
+            ], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing canonical lesson source: sea-forge:.agents/LESSONS.md", res.stdout)
+            self.assertIn("missing lesson source file sea-forge:.agents/LESSONS.md", res.stdout)
+            self.assertIn("unavailable repository checkout: domainforge", res.stdout)
 
 
 if __name__ == "__main__":
