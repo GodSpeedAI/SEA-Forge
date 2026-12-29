@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.13.0...v0.14.0) (2026-12-29)
+
+
+### Features
+
+* **authority:** add PolicyRule expires_at and bind settlement receipt proofs ([#326](https://github.com/GodSpeedAI/SEA-Forge/issues/326)) ([#337](https://github.com/GodSpeedAI/SEA-Forge/issues/337)) ([e2914c4](https://github.com/GodSpeedAI/SEA-Forge/commit/e2914c4401e81fbf97db086c1d0bb6f9670f7fe1))
+* **closure:** add DUR-2 lessons verifier and VER-2/4/5 matrix gates ([#349](https://github.com/GodSpeedAI/SEA-Forge/issues/349)) ([431a910](https://github.com/GodSpeedAI/SEA-Forge/commit/431a91045c924a4e074ab79f554e7ca8ac798510))
+* **server:** add read-only settlement_proof_get inspect verb ([#326](https://github.com/GodSpeedAI/SEA-Forge/issues/326)) ([#339](https://github.com/GodSpeedAI/SEA-Forge/issues/339)) ([5016653](https://github.com/GodSpeedAI/SEA-Forge/commit/5016653ef4be8b1b2045639753834915887f2dce))
+
 ## [0.13.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.12.0...v0.13.0) (2026-12-27)
 
 
