@@ -25,11 +25,11 @@ fn current(src: &str) -> (WorldRegistry, String) {
 }
 
 #[test]
-fn the_0_21_0_fixture_mints_the_recorded_prior_ref_and_the_0_23_0_build_mints_the_current_one() {
+fn the_0_21_0_fixture_mints_the_recorded_prior_ref_and_the_0_25_0_build_mints_the_current_one() {
     let (mut reg, now) = current(SRC);
     assert_eq!(
         now,
-        "world:demo@sha256:e4df6ec8b46de82bc35a31110725295c2ef489acafafad6c384866597af2fb63"
+        "world:demo@sha256:6ef53a25d168175c7f973b5821517c2978313845a7ed2d57af976931a8c6169d"
     );
     let prior = reg
         .register_prior_identity_json("demo", FIXTURE_0_21_0)

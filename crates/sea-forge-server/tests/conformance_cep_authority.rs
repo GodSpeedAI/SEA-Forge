@@ -927,9 +927,9 @@ const PRIOR_PATH: &str = "identities/demo.domainforge-0.21.0.json";
 const OLD_REF: &str =
     "world:demo@sha256:c2d3978a06cad4f44b8f50ef4a9e570c4800f1ba6b7e4ac76a0128337e0f3439";
 const NEW_REF: &str =
-    "world:demo@sha256:e4df6ec8b46de82bc35a31110725295c2ef489acafafad6c384866597af2fb63";
+    "world:demo@sha256:6ef53a25d168175c7f973b5821517c2978313845a7ed2d57af976931a8c6169d";
 
-/// The cell with one current world (`SRC`, DomainForge 0.23.0) and `prior_doc` written as its prior identity.
+/// The cell with one current world (`SRC`, DomainForge 0.25.0) and `prior_doc` written as its prior identity.
 fn upgrade_fixture(prior_doc: &str) -> (tempfile::TempDir, ServerConfig) {
     let (root, mut config) = fixture(true, TRANSITION_POLICY);
     std::fs::create_dir_all(root.path().join("identities")).unwrap();
@@ -949,7 +949,7 @@ async fn a_prior_identity_boots_resolves_and_its_compiler_upgrade_is_allowed_and
     assert_eq!(
         world_ref(),
         NEW_REF,
-        "the current world is the 0.23.0 build"
+        "the current world is the 0.25.0 build"
     );
 
     // The prior ref resolves: it is the source of the transition.
