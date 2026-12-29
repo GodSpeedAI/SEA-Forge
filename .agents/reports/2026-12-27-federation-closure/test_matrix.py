@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Negative and positive tests for matrix.py (VER-2, VER-4, VER-5) and verify_lessons_inventory.py (DUR-2)."""
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def copy_closure_dir(dst: Path) -> Path:
+    closure = dst / ".agents" / "reports" / "2026-12-27-federation-closure"
+    closure.mkdir(parents=True, exist_ok=True)
+    for name in ("matrix.py", "requirements.json", "FROZEN.json", "assurance.json", "settlement.json", "defects.json"):
+        shutil.copy2(HERE / name, closure / name)
+    return closure
+
+
+def make_all_verified_clean(dst: Path) -> None:
+    reqs = json.loads((dst / "requirements.json").read_text())
+    assurance = json.loads((dst / "assurance.json").read_text())
+    settlement = {}
+    for r in reqs:
+        ev = []
+        for kind in assurance["needs"][r["id"]]:
+            item = {"kind": kind, "ref": "test-ref"}
+            if kind == "human":
+                item.update({"person": "owner", "at": "2026-12-29T00:00:00Z", "said": "ok"})
+            if kind == "live-model":
+                item["model"] = "test-model"
+            ev.append(item)
+        settlement[r["id"]] = {
+            "status": "VERIFIED",
+            "implementation": "src/example.rs",
+            "evidence": ev,
+            "implemented_by": "builder-agent",
+            "evidence_by": "ci-runner",
+            "verified_by": "independent-checker",
+            "accepted_by": "owner",
+            "revision": "abc123",
+        }
+    (dst / "settlement.json").write_text(json.dumps(settlement, indent=1) + "\n")
+    (dst / "defects.json").write_text(json.dumps({"schema_version": 1, "open_material_defects": []}) + "\n")
+
+
+class MatrixGateTests(unittest.TestCase):
+    def run_matrix(self, cwd: Path, cmd: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["python3", str(cwd / "matrix.py"), cmd], capture_output=True, text=True)
+
+    def test_clean_all_verified_passes_and_prints_seven_figures(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            res = self.run_matrix(d, "check")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("verified mission coverage: 123/123", res.stdout)
+            self.assertIn("5-role attribution & independent verifier: 123/123", res.stdout)
+            self.assertIn("open material defects: 0", res.stdout)
+
+    def test_tampering_requirements_json_fails_check_ver2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            reqs = json.loads((d / "requirements.json").read_text())
+            reqs[0]["criterion"] += " (tampered)"
+            (d / "requirements.json").write_text(json.dumps(reqs, indent=1) + "\n")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("requirements.json differs from FROZEN.json", res.stdout)
+
+    def test_implementer_self_verification_fails_check_ver4(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            s = json.loads((d / "settlement.json").read_text())
+            s["DISC-1"]["verified_by"] = s["DISC-1"]["implemented_by"]
+            (d / "settlement.json").write_text(json.dumps(s, indent=1) + "\n")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("DISC-1: verified by whoever implemented it", res.stdout)
+
+    def test_open_material_defect_blocks_completion_ver5(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            (d / "defects.json").write_text(json.dumps({
+                "schema_version": 1,
+                "open_material_defects": [{"id": "DEF-1", "summary": "blocking defect"}],
+            }) + "\n")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("open material defect DEF-1", res.stdout)
+
+    def test_missing_assurance_kind_fails_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            s = json.loads((d / "settlement.json").read_text())
+            s["HUM-2"]["evidence"] = [e for e in s["HUM-2"]["evidence"] if e["kind"] != "human"]
+            (d / "settlement.json").write_text(json.dumps(s, indent=1) + "\n")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("HUM-2: VERIFIED without human", res.stdout)
+
+    def test_verify_lessons_inventory_rejects_unmapped_and_missing_file_dur2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents/LESSONS.md").write_text("## 2026-12-29: Real lesson\n\n## 2026-12-30: Unmapped lesson\n")
+            (root / "ok.test.ts").write_text("test('real', () => {});\n")
+            inv = root / "inv.json"
+            inv.write_text(json.dumps({
+                "lessons": [{
+                    "id": "L1", "repo": "sea-forge", "source": ".agents/LESSONS.md",
+                    "heading": "## 2026-12-29: Real lesson", "summary": "x",
+                    "check_type": "test", "test_file": "missing.test.ts",
+                    "symbol_or_assertion": "nope", "command": "true",
+                }],
+            }))
+            res = subprocess.run([
+                "python3", str(HERE / "verify_lessons_inventory.py"),
+                "--inventory", str(inv),
+                "--sea-forge", str(root),
+                "--domainforge", str(root / "no-df"),
+                "--cognate-workbench", str(root / "no-wb"),
+                "--horizon", str(root / "no-hz"),
+            ], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing test/check file", res.stdout)
+            self.assertIn("unmapped SEA-Forge lesson heading: ## 2026-12-30: Unmapped lesson", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

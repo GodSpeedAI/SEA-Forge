@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-29T00:35:00Z",
+  "note": "Honest ledger of open material defects blocking mission closure (VER-5). matrix.py check fails whenever open_material_defects is non-empty.",
+  "open_material_defects": [
+    {
+      "id": "DEF-RELEASE-PINS",
+      "severity": "material",
+      "requirements": ["REL-1", "REL-2", "VER-3"],
+      "summary": "Final release combination (DomainForge 0.24+, SEA-Forge, Cognate-Workbench, Horizon) is not yet published and pinned in lockstep after pending PRs merge.",
+      "remaining_step": "Merge #331/#335/#334 PRs, wait for main CI green, publish releases, reconcile pins, and run cross-version clean-install + upgrade check."
+    },
+    {
+      "id": "DEF-LIVE-PROOFS",
+      "severity": "material",
+      "requirements": ["IMP-4", "MAND-10", "NERV-5", "TWIN-1"],
+      "summary": "Fresh-release live bounded use + rollback (IMP-4, M2.10 measures 2 & 3) and live proof issues (#312, #313, #314, #316) have not yet run against final published releases.",
+      "remaining_step": "Run live proofs against final published releases and record immutable evidence."
+    },
+    {
+      "id": "DEF-INDEPENDENT-RECHECKS",
+      "severity": "material",
+      "requirements": ["VER-4", "VER-5"],
+      "summary": "Independent re-checks (verify/README.md) and owner acceptance (#317, 21 human UX requirements) are not yet completed on final revisions.",
+      "remaining_step": "Run read-only independent verifier on final revisions, record verdicts unchanged, and collect owner walkthrough statements for #317."
+    },
+    {
+      "id": "DEF-SCALE-STORAGE-FOLLOWUP",
+      "severity": "material",
+      "requirements": ["SCALE-4", "SCALE-6"],
+      "summary": "Workbench registryThread quadratic snapshot bloat (637-642 MB at 3,000 teams), dutiesThread(shard) kb/case ratio (2.40-2.46x), and SEA-Forge cognate-authority JSONL / per-request stream growth under 3,000-team from-scratch setup remain open follow-ups.",
+      "remaining_step": "Track and either resolve or obtain explicit owner disposition before declaring full scale closure."
+    }
+  ]
+}
