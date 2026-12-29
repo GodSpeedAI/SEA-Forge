@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "generated_for": "DUR-2",
+  "repos": {
+    "sea-forge": ".",
+    "domainforge": "../domainforge",
+    "cognate-workbench": "../cognate-workbench",
+    "horizon": "../Horizon"
+  },
+  "lessons": [
+    {
+      "id": "SF-L1",
+      "repo": "sea-forge",
+      "source": ".agents/LESSONS.md",
+      "heading": "## 2026-07-10: Keep executable operations narrower than authority actions",
+      "summary": "AuthorityAction classifies reserved/malformed surfaces that executable planner Operation never executes.",
+      "check_type": "test",
+      "test_file": "crates/sea-forge-server/tests/conformance_authority_nonbypass.rs",
+      "symbol_or_assertion": "t04_8_unknown_operation_kind_cannot_mint_canonical_vocabulary",
+      "command": "cargo test -p sea-forge-server --test conformance_authority_nonbypass"
+    },
+    {
+      "id": "SF-L2",
+      "repo": "sea-forge",
+      "source": ".agents/LESSONS.md",
+      "heading": "## 2026-07-11: Keep settled attempts separate from proven capability",
+      "summary": "Minimum envelope records a governed attempt and kernel-local verification; promotion requires independent approval and the requester cannot self-approve.",
+      "check_type": "test",
+      "test_file": "crates/sea-forge-authority/tests/promote_changeset.rs",
+      "symbol_or_assertion": "the_requester_cannot_approve_their_own_promotion",
+      "command": "cargo test -p sea-forge-authority --test promote_changeset"
+    },
+    {
+      "id": "DF-L1",
+      "repo": "domainforge",
+      "source": ".agents/lessons/2026-06-09-release-runner-and-publish-gates.md",
+      "heading": "2026-06-09-release-runner-and-publish-gates.md",
+      "summary": "Explicit release runners, workflow_dispatch fallback, and SHA-256 verification gates.",
+      "check_type": "workflow",
+      "test_file": ".github/workflows/release-crates.yml",
+      "symbol_or_assertion": "workflow_dispatch:",
+      "command": "test -f .github/workflows/release-crates.yml"
+    },
+    {
+      "id": "DF-L2",
+      "repo": "domainforge",
+      "source": ".agents/lessons/commit-scope-hook.md",
+      "heading": "commit-scope-hook.md",
+      "summary": "Conventional commit scope enforced via lefthook + commitlint.",
+      "check_type": "hook",
+      "test_file": "lefthook.yml",
+      "symbol_or_assertion": "commitlint:",
+      "command": "test -f lefthook.yml && test -f commitlint.config.cjs"
+    },
+    {
+      "id": "DF-L3",
+      "repo": "domainforge",
+      "source": ".agents/lessons/omc_stalling_fix.md",
+      "heading": "omc_stalling_fix.md",
+      "summary": "Process lesson preventing delegation loops on documentation/report tasks (operational policy, no runtime failure mode).",
+      "check_type": "policy",
+      "test_file": "AGENTS.md",
+      "symbol_or_assertion": "",
+      "command": "test -f .agents/lessons/omc_stalling_fix.md"
+    },
+    {
+      "id": "DF-L4",
+      "repo": "domainforge",
+      "source": ".agents/lessons/time_sensitive_conformance_fixtures.md",
+      "heading": "time_sensitive_conformance_fixtures.md",
+      "summary": "Avoid wall-clock-expiring conformance fixtures; pin clock or use non-expiring facts.",
+      "check_type": "test",
+      "test_file": "domainforge-core/tests/ai_learning_tests.rs",
+      "symbol_or_assertion": "determinism_byte_identical_across_runs",
+      "command": "cargo test -p domainforge-core --test ai_learning_tests"
+    },
+    {
+      "id": "WB-L1",
+      "repo": "cognate-workbench",
+      "source": "PR #128 review regressions",
+      "heading": "Version-only release familiarity and strict yes/digest approval",
+      "summary": "A release is familiar only where a version is the whole of what changed; agreed changes never overwrite newer edits.",
+      "check_type": "test",
+      "test_file": "test/J-REVIEW-128.test.ts",
+      "symbol_or_assertion": "a release is familiar only where a version is the whole of what changed",
+      "command": "bun test test/J-REVIEW-128.test.ts"
+    },
+    {
+      "id": "WB-L2",
+      "repo": "cognate-workbench",
+      "source": "Crash-recovery review regressions",
+      "heading": "Pre-commit and post-commit crash recovery on standing responsibilities",
+      "summary": "Events are worked once and dirty mandate writes reconcile without skipping enlist/conflict/looks.",
+      "check_type": "test",
+      "test_file": "test/J-STOPS.test.ts",
+      "symbol_or_assertion": "a responsibility approved just before a stop still hears",
+      "command": "bun test test/J-STOPS.test.ts"
+    },
+    {
+      "id": "WB-L3",
+      "repo": "cognate-workbench",
+      "source": "Scale & authorization regressions (#331)",
+      "heading": "O(dirty) cold settle and strict authorization denial classification",
+      "summary": "Cold settle() stays bounded across idle team counts and mixed unauthorized calls never count operational errors as refusals.",
+      "check_type": "test",
+      "test_file": "test/scale-governance.test.ts",
+      "symbol_or_assertion": "isAuthorizationDenial accepts genuine denials and rejects unrelated failures",
+      "command": "bun test test/scale-governance.test.ts"
+    },
+    {
+      "id": "WB-L4",
+      "repo": "cognate-workbench",
+      "source": "Boundary & effect-door invariants",
+      "heading": "SFWP boundary and single effect-door enforcement",
+      "summary": "No side effect escapes the governed capability/effect doors.",
+      "check_type": "test",
+      "test_file": "test/boundary-sfwp.test.ts",
+      "symbol_or_assertion": "src/ contains no raw SFWP socket client",
+      "command": "bun test test/boundary-sfwp.test.ts test/effect-doors.test.ts"
+    },
+    {
+      "id": "HZ-L1",
+      "repo": "horizon",
+      "source": "PR review regressions",
+      "heading": "Organization desk must not hide failures or silently drop fields",
+      "summary": "Unreachable mandates/changes surface loudly; unedited trigger/end fields are preserved; newly created team opens directly.",
+      "check_type": "test",
+      "test_file": "test/organization-experience.test.tsx",
+      "symbol_or_assertion": "what a review of the pull request found",
+      "command": "bun test test/organization-experience.test.tsx"
+    },
+    {
+      "id": "HZ-L2",
+      "repo": "horizon",
+      "source": "UX continuity & preregistration (#332)",
+      "heading": "Shared design tokens and immutable preregistered UX limits",
+      "summary": "Prevents second design system roots, checks axe-core + reduced motion, and enforces before/after walk timing tolerance.",
+      "check_type": "test",
+      "test_file": "test/design-system-continuity.test.ts",
+      "symbol_or_assertion": "preregistration digests match immutable LIMITS.json",
+      "command": "bun test test/design-system-continuity.test.ts"
+    },
+    {
+      "id": "HZ-L3",
+      "repo": "horizon",
+      "source": "Single decision surface & raw proposed.kind mismatch (#335)",
+      "heading": "Needs You single surface and raw Workbench proposed.kind classification",
+      "summary": "All eight M1 section 9 kinds flow through institution.attention -> needKind -> needsShown with no duplicate decision list.",
+      "check_type": "test",
+      "test_file": "test/hum1-decision-surfaces.test.ts",
+      "symbol_or_assertion": "all eight M1 section 9 kinds map deterministically through needKind()",
+      "command": "bun test test/hum1-decision-surfaces.test.ts"
+    }
+  ]
+}

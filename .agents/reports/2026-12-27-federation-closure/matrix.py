@@ -160,13 +160,68 @@ def load(name, default):
     p = HERE / name
     return json.loads(p.read_text()) if p.exists() else default
 
-def drift():
+def drift(check_published=True):
     frozen = load("FROZEN.json", None)
     if frozen is None:
         return ["the criteria are not frozen"]
-    now = {r["id"]: digest(r) for r in rows()}
+    problems = []
+    if not frozen.get("approved_by") or not frozen.get("at"):
+        problems.append("FROZEN.json must record approved_by and at")
     was = frozen["criteria"]
-    return [f"{i}: criterion changed, added or removed after the freeze" for i in sorted(set(now) | set(was)) if now.get(i) != was.get(i)]
+    table_rows = rows()
+    seen_table = set()
+    now = {}
+    for r in table_rows:
+        rid = r.get("id")
+        if rid in seen_table:
+            problems.append(f"{rid}: duplicate criterion id in matrix.py")
+        seen_table.add(rid)
+        now[rid] = digest(r)
+    for i in sorted(set(now) | set(was)):
+        if now.get(i) != was.get(i):
+            problems.append(f"{i}: criterion changed, added or removed after the freeze")
+    if not check_published:
+        return problems
+    req_path = HERE / "requirements.json"
+    if not req_path.exists():
+        problems.append("requirements.json is missing")
+    else:
+        try:
+            pub_rows = json.loads(req_path.read_text())
+            if not isinstance(pub_rows, list):
+                problems.append("requirements.json must contain a list of requirement objects")
+            else:
+                seen_pub = set()
+                pub = {}
+                for r in pub_rows:
+                    rid = r.get("id") if isinstance(r, dict) else None
+                    if not rid:
+                        problems.append("requirements.json contains a row without an id")
+                        continue
+                    if rid in seen_pub:
+                        problems.append(f"{rid}: duplicate id in requirements.json")
+                    seen_pub.add(rid)
+                    pub[rid] = digest(r)
+                for i in sorted(set(pub) | set(was)):
+                    if pub.get(i) != was.get(i):
+                        problems.append(f"{i}: requirements.json differs from FROZEN.json")
+        except Exception as exc:
+            problems.append(f"requirements.json could not be parsed: {exc}")
+    return problems
+
+def defect_problems():
+    path = HERE / "defects.json"
+    if not path.exists():
+        return ["defects.json is missing"], None
+    try:
+        data = json.loads(path.read_text())
+    except Exception as exc:
+        return [f"defects.json could not be parsed: {exc}"], None
+    open_defects = data.get("open_material_defects")
+    if not isinstance(open_defects, list):
+        return ["defects.json must contain open_material_defects list"], None
+    probs = [f"open material defect {d.get('id', '<unnamed>')}: {d.get('summary', '')}" for d in open_defects]
+    return probs, open_defects
 
 def assurance_problems(i, s, need):
     """Each needed kind has evidence of its own. One kind never stands in for another."""
@@ -187,8 +242,10 @@ def assurance_problems(i, s, need):
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "report"
     if cmd == "build":
-        if (HERE / "FROZEN.json").exists() and drift():
-            sys.exit("\n".join(drift()))
+        if (HERE / "FROZEN.json").exists():
+            build_drift = drift(check_published=False)
+            if build_drift:
+                sys.exit("\n".join(build_drift))
         (HERE / "requirements.json").write_text(json.dumps(rows(), indent=1) + "\n")
         print(len(rows()), "requirements")
         return
@@ -197,9 +254,17 @@ def main():
             sys.exit("already frozen")
         (HERE / "FROZEN.json").write_text(json.dumps({"approved_by": sys.argv[2], "at": sys.argv[3], "criteria": {r["id"]: digest(r) for r in rows()}}, indent=1) + "\n")
         return
-    settled, problems, need = load("settlement.json", {}), drift(), load("assurance.json", None)
+    criteria_drift = drift()
+    settled, problems, need = load("settlement.json", {}), list(criteria_drift), load("assurance.json", None)
+    frozen = load("FROZEN.json", {}) or {}
+    approver = frozen.get("approved_by")
+    d_probs, open_defects = defect_problems()
+    problems += d_probs
     lacking = {}
     counts = {}
+    attributed_ok = 0
+    revision_aligned = 0
+    blockers = []
     for r in rows():
         s = settled.get(r["id"], {"status": "MISSING"})
         if s["status"] not in STATUSES:
@@ -208,14 +273,33 @@ def main():
         problems += wrong
         for k in lacks:
             lacking.setdefault(k, []).append(r["id"])
+        # VER-2: 11 M2 section 3 fields (8 frozen fields + implementation, status, evidence).
+        eleven_present = all(k in r for k in FIELDS) and all(k in s for k in ("implementation", "status", "evidence"))
+        if not eleven_present:
+            problems.append(f"{r['id']}: missing one of the 11 M2 section 3 fields")
+        roles_ok = all(s.get(k) for k in ("implemented_by", "evidence_by", "verified_by", "accepted_by")) and bool(approver)
+        independent_ok = bool(s.get("verified_by")) and s.get("verified_by") != s.get("implemented_by")
+        if roles_ok and independent_ok:
+            attributed_ok += 1
+        if s.get("revision"):
+            revision_aligned += 1
         if s["status"] == "VERIFIED":
             if lacks:
                 problems.append(f"{r['id']}: VERIFIED without {', '.join(lacks)}")
             missing = [k for k in ("implementation", "evidence", "implemented_by", "evidence_by", "verified_by", "accepted_by", "revision") if not s.get(k)]
+            if not approver:
+                missing.append("criterion_approved_by (FROZEN.json)")
             if missing:
                 problems.append(f"{r['id']}: VERIFIED needs {', '.join(missing)}")
             if s.get("verified_by") and s.get("verified_by") == s.get("implemented_by"):
                 problems.append(f"{r['id']}: verified by whoever implemented it")
+        else:
+            blockers.append({
+                "id": r["id"],
+                "status": s["status"],
+                "missing_assurance": lacks,
+                "evidence_count": len(s.get("evidence", [])),
+            })
         counts.setdefault(s["status"], []).append(r["id"])
     total = len(rows())
     for k, v in sorted(counts.items()):
@@ -224,7 +308,16 @@ def main():
     for k in need["kinds"]:
         wanted = [i for i in need["needs"] if k in need["needs"][i]]
         print(f"  {k}: {len(wanted) - len(lacking.get(k, []))}/{len(wanted)}")
-    print(f"verified mission coverage: {len(counts.get('VERIFIED', []))}/{total}")
+    print("\nM2 section 18 figures:")
+    print(f"  1. verified mission coverage: {len(counts.get('VERIFIED', []))}/{total}")
+    print(f"  2. non-verified count: {len(blockers)}/{total}")
+    print(f"  3. frozen criteria intact: {'yes' if not criteria_drift else 'no'}")
+    print(f"  4. 5-role attribution & independent verifier: {attributed_ok}/{total}")
+    print(f"  5. final revision recorded: {revision_aligned}/{total}")
+    print(f"  6. open material defects: {'unknown' if open_defects is None else len(open_defects)}")
+    print(f"  7. incomplete blockers listed: {len(blockers)} requirement(s), {0 if open_defects is None else len(open_defects)} open defect(s)")
+    if cmd == "report" and blockers:
+        print(f"incomplete report: {len(blockers)} requirements remain (see settlement.json, defects.json, and verify/verdicts.json for per-clause blockers, attempts, and remaining steps)")
     for p in problems:
         print("PROBLEM", p)
     if cmd == "check" and (problems or len(counts.get("VERIFIED", [])) != total):
