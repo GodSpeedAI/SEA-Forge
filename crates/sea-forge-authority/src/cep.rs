@@ -4061,6 +4061,7 @@ impl CepAuthorityService<'_> {
             || allowed.world_ref.clone(),
             |p| text_at(&p.payload, "/scope/world_ref"),
         );
+        set_hash.truncate(12);
         let settle_key = format!("cep-settle:{operation_id}:{set_hash}");
         let non_final_replay = (!final_status)
             .then(|| {
@@ -4072,7 +4073,6 @@ impl CepAuthorityService<'_> {
             .flatten();
         drop(packets);
         drop(entries);
-        set_hash.truncate(12);
         let envelope = json!({
             "envelope_id": format!("env-settlement_packet-{operation_id}-{set_hash}"),
             "cep_version": "1.0.0",

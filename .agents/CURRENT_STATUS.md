@@ -15,6 +15,7 @@
 - `standing-scale.ts 30000 30 --authority=on` full live (`3.405ms` p50, `6.74 eps`, `18.131 KB/case`, `0/57,836` errors, `eventLedger.ok=true`, `5m50s`)
 **Limits:**
 - Federation closure remains incomplete (never call complete until `matrix.py check` passes at 123/123 with 0 open material defects)
+- 3 open material defects remain in `.agents/reports/2026-12-27-federation-closure/defects.json`: `DEF-RELEASE-PINS`, `DEF-LIVE-PROOFS`, `DEF-INDEPENDENT-RECHECKS`
 - 2 host-network `CLOSED_PORT=1` tests in `sea-forge-server` (`t04_3_provider_unreachable...`, `t12_6_unreachable...`) timed out locally because this host drops port 1; CI verifies them on Linux runners
 - `v0.14.1` release, remaining live proofs (`#312`–`#316`, `UX-10`, `IMP-4`, `ARCH-2`), final 102/102 independent check, and formal `#317` owner walkthrough remain pending
 **Next:** Merge this fix PR, release SEA-Forge `v0.14.1`, stage Linux x64 binary, update `start-walkthrough.sh`, and complete remaining live proofs and closure.
@@ -23,5 +24,6 @@
 - crates/sea-forge-authority/src/cep.rs
 - crates/sea-forge-authority/src/cep/obligation.rs
 - crates/sea-forge-authority/src/cep/world_pin.rs
+- .agents/reports/2026-12-27-federation-closure/defects.json
 **Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/318
 **Ledger:** .agents/OBSERVED_DEBT.md

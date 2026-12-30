@@ -336,8 +336,27 @@ fn an_execution_with_only_unknown_evidence_is_not_settled_and_can_be_settled_lat
         .as_str()
         .unwrap()
         .contains("supporting"));
-    // Same evidence, same answer, same record.
-    assert_eq!(settle(&c, "op-2").unwrap().envelope, first.envelope);
+    // Same evidence, same answer, same record, keyed by the legacy 12-char hash prefix.
+    let second = settle(&c, "op-2").unwrap();
+    assert!(second.replayed);
+    assert_eq!(second.committed.entry_ulid(), first.committed.entry_ulid());
+    assert_eq!(second.envelope, first.envelope);
+    let entries = sea_forge_ledger::LedgerStream::open(
+        c.root.path(),
+        sea_forge_authority::cep::LEDGER_ID,
+        "test",
+    )
+    .unwrap()
+    .read_entries()
+    .unwrap();
+    let recorded = entries
+        .iter()
+        .find(|e| e.entry_ulid == first.committed.entry_ulid())
+        .unwrap();
+    let key = recorded.idempotency_key.as_deref().unwrap();
+    let suffix = key.strip_prefix("cep-settle:op-2:").unwrap();
+    assert_eq!(suffix.len(), 12);
+    assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
     // Real supporting evidence arrives; now it can settle.
     submit(
         &c,
