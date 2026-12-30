@@ -23,12 +23,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The entries of a stream in order, and where each idempotency key is. A lookup by key does not grow with the
-/// stream, so no caller searches the history to answer what is true now.
+/// The entries of a stream in order, and where each idempotency key and subject ref is. Lookups by key or
+/// subject do not grow with the stream, so no caller searches the history to answer what is true now.
 #[derive(Debug, Default, Clone)]
 pub struct Entries {
     list: Vec<LedgerEntry>,
     by_key: HashMap<String, Vec<usize>>,
+    by_subject: HashMap<String, Vec<usize>>,
 }
 
 impl Entries {
@@ -42,16 +43,26 @@ impl Entries {
     pub fn of_kind<'e>(&'e self, record_kind: &str, key: &str) -> Option<&'e LedgerEntry> {
         self.with_key(key).find(|e| e.record_kind == record_kind)
     }
+
+    /// The entries referencing this subject, oldest first, without repeating an entry that names it twice.
+    pub fn with_subject<'e>(&'e self, subject: &str) -> impl Iterator<Item = &'e LedgerEntry> + 'e {
+        let places = self.by_subject.get(subject).map_or(&[][..], Vec::as_slice);
+        places.iter().map(|at| &self.list[*at])
+    }
 }
 
 impl Extend<LedgerEntry> for Entries {
     fn extend<I: IntoIterator<Item = LedgerEntry>>(&mut self, entries: I) {
         for entry in entries {
+            let idx = self.list.len();
             if let Some(key) = &entry.idempotency_key {
-                self.by_key
-                    .entry(key.clone())
-                    .or_default()
-                    .push(self.list.len());
+                self.by_key.entry(key.clone()).or_default().push(idx);
+            }
+            for subject in &entry.subject_refs {
+                let places = self.by_subject.entry(subject.clone()).or_default();
+                if places.last() != Some(&idx) {
+                    places.push(idx);
+                }
             }
             self.list.push(entry);
         }
@@ -81,8 +92,12 @@ impl<'e> IntoIterator for &'e Entries {
     }
 }
 
-/// Streams kept at once. The one read longest ago makes room for a new one.
+/// Streams kept at once. One-shot small streams make room before a large hot stream is evicted.
 const KEPT_STREAMS: usize = 32;
+
+/// Streams at or below this serialized size are preferred for eviction when the cache is full, so many
+/// one-shot admission streams cannot evict a large hot authority stream and force a full re-parse.
+const SMALL_STREAM_BYTES: usize = 16 * 1024;
 
 /// How long plain reads may rely on the last comparison of the whole file.
 const COMPARED_FOR: Duration = Duration::from_secs(10);
@@ -135,7 +150,14 @@ fn slot(path: &Path) -> Slot {
         Some(at) => streams.remove(at),
         None => {
             if streams.len() == KEPT_STREAMS {
-                streams.remove(0);
+                let evict = streams
+                    .iter()
+                    .position(|(_, slot)| {
+                        slot.try_lock()
+                            .is_ok_and(|p| p.bytes.len() <= SMALL_STREAM_BYTES)
+                    })
+                    .unwrap_or(0);
+                streams.remove(evict);
             }
             (path.to_path_buf(), Slot::default())
         }
@@ -539,5 +561,97 @@ mod tests {
         }
         assert!(STREAMS.lock().unwrap().len() <= KEPT_STREAMS);
         assert_eq!(numbers(&stream), [0]);
+    }
+
+    #[test]
+    fn a_subject_finds_its_entries_after_appends_and_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let (stream, path) = stream(root.path(), 1);
+        let check = |entries: &Entries| {
+            for subject in ["cognate", "op-1", "op-2", "absent"] {
+                let searched: Vec<_> = entries
+                    .iter()
+                    .filter(|e| e.subject_refs.iter().any(|s| s == subject))
+                    .collect();
+                assert_eq!(entries.with_subject(subject).collect::<Vec<_>>(), searched);
+            }
+        };
+        stream
+            .append(
+                "decision",
+                vec!["cognate".into(), "op-1".into(), "op-1".into()],
+                json!({ "n": 1 }),
+                vec![],
+            )
+            .unwrap();
+        check(&stream.read_entries().unwrap());
+        stream
+            .append(
+                "evidence",
+                vec!["cognate".into(), "op-1".into()],
+                json!({ "n": 2 }),
+                vec![],
+            )
+            .unwrap();
+        stream
+            .append(
+                "decision",
+                vec!["cognate".into(), "op-2".into()],
+                json!({ "n": 3 }),
+                vec![],
+            )
+            .unwrap();
+        let entries = stream.read_entries().unwrap();
+        check(&entries);
+        assert_eq!(entries.with_subject("op-1").count(), 2);
+        assert_eq!(entries.with_subject("op-2").count(), 1);
+        assert_eq!(entries.with_subject("absent").count(), 0);
+
+        let text = fs::read_to_string(&path).unwrap();
+        tick();
+        fs::write(&path, text.replace("\"op-1\"", "\"op-9\"")).unwrap();
+        let entries = stream.read_entries().unwrap();
+        assert_eq!(entries.with_subject("op-1").count(), 0);
+        assert_eq!(entries.with_subject("op-9").count(), 2);
+    }
+
+    #[test]
+    fn small_streams_do_not_evict_large_hot_stream() {
+        let _kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let hot = LedgerStream::open(root.path(), "hot-large", "test").unwrap();
+        let payload = "x".repeat(20 * 1024);
+        hot.append(
+            "note",
+            vec!["hot".into()],
+            json!({ "pad": payload }),
+            vec![],
+        )
+        .unwrap();
+        let hot_path = hot.entries_path();
+        assert_eq!(hot.read_entries().unwrap().len(), 1);
+        let before = slot(&hot_path).lock().unwrap().known.map(|(_, at)| at);
+        let before_bytes = slot(&hot_path).lock().unwrap().bytes.len();
+        assert_eq!(before.is_some(), cfg!(unix));
+        assert!(before_bytes > SMALL_STREAM_BYTES);
+
+        for n in 0..KEPT_STREAMS * 2 {
+            let small = LedgerStream::open(root.path(), format!("small-{n}"), "test").unwrap();
+            small
+                .append("note", vec![], json!({ "n": n }), vec![])
+                .unwrap();
+            assert_eq!(small.read_entries().unwrap().len(), 1);
+        }
+
+        let streams = STREAMS.lock().unwrap();
+        assert!(streams.len() <= KEPT_STREAMS);
+        assert!(streams.iter().any(|(p, _)| p == &hot_path));
+        drop(streams);
+        let hot_slot = slot(&hot_path);
+        let hot_guard = hot_slot.lock().unwrap();
+        assert_eq!(hot_guard.bytes.len(), before_bytes);
+        if cfg!(unix) {
+            assert_eq!(hot_guard.known.map(|(_, at)| at), before);
+        }
     }
 }
