@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.0...v0.14.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **ledger,authority:** keep parsed ledger cache hot and index subjects ([#351](https://github.com/GodSpeedAI/SEA-Forge/issues/351)) ([fca58a5](https://github.com/GodSpeedAI/SEA-Forge/commit/fca58a5fbacce4fe1d816f2a194ab2c933760aae))
+
 ## [0.14.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.13.0...v0.14.0) (2026-12-29)
 
 
