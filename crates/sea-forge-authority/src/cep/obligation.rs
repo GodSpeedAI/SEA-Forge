@@ -399,6 +399,7 @@ impl CepAuthorityService<'_> {
             &obligation,
             execution_floor(&entries, operation_id)?,
         )?;
+        drop(entries);
         let record = json!({
             "operation_id": operation_id,
             "ledger_id": obligation.threshold_ledger,
@@ -441,7 +442,15 @@ impl CepAuthorityService<'_> {
         let entries = ledger.read_entries()?;
         let (allowed, obligation) = self.obligation_for(&entries, operation_id)?;
         let final_key = format!("{SETTLE_SUFFIX_FINAL}{operation_id}");
-        if let Some(done) = entries.with_key(&final_key).next() {
+        let final_replay = entries.with_key(&final_key).next().map(|done| {
+            (
+                settlement_status_of(&done.payload),
+                done.payload.clone(),
+                committed_ref(done),
+            )
+        });
+        if let Some((status, payload, committed)) = final_replay {
+            drop(entries);
             let ingress = VerifiedSettlementIngress::verified(
                 SettlementIngress::ObligationClosure,
                 SettlementTransport::None,
@@ -451,10 +460,10 @@ impl CepAuthorityService<'_> {
             )?;
             self.gate_settlement_declaration(&ledger, operation_id, &ingress)?;
             return Ok(SettlementOutcome {
-                status: settlement_status_of(&done.payload),
+                status,
                 final_status: true,
-                envelope: done.payload.clone(),
-                committed: committed_ref(done),
+                envelope: payload,
+                committed,
                 replayed: true,
             });
         }
@@ -464,11 +473,9 @@ impl CepAuthorityService<'_> {
                 "the window is still open; settlement is pending".into(),
             ));
         }
-        let closure = entries.iter().find(|e| {
-            e.record_kind == CLOSURE_KIND
-                && e.idempotency_key.as_deref()
-                    == Some(format!("{CLOSURE_KEY}{operation_id}").as_str())
-        });
+        let closure = entries
+            .with_key(&format!("{CLOSURE_KEY}{operation_id}"))
+            .find(|e| e.record_kind == CLOSURE_KIND);
         if closure.is_none() && now <= obligation.latest_closure() {
             return Err(CepAuthorityError::SettlementPending(
                 "the closure has not been recorded yet; settlement is pending".into(),
@@ -637,6 +644,7 @@ impl CepAuthorityService<'_> {
         // The allow is recorded here, immediately before the settlement it authorizes, so a request
         // refused earlier (not settleable yet, unprojectable receipt) appends nothing. A denial was
         // already recorded by the first gate evaluation.
+        drop(entries);
         self.gate_settlement_declaration(&ledger, operation_id, &ingress)?;
         let subjects = vec!["cognate".to_string(), operation_id.to_string()];
         let committed = match ledger.commit_typed_new(

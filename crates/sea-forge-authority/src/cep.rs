@@ -1968,6 +1968,7 @@ impl CepAuthorityService<'_> {
             ));
         }
         let committed = committed_ref(entry);
+        drop(entries);
         let out = decision_envelope(envelope, request, &stored, committed.entry_ulid(), &note)?;
         Ok(Some(self.seal_envelope(ledger, out, stored, committed)?))
     }
@@ -2388,6 +2389,7 @@ impl CepAuthorityService<'_> {
             self.read_phase(self.engine, &request, caller, &phase_entries, &|| {
                 crate::decision_holds::active(self.root)
             })?;
+        drop(phase_entries);
         let mut note = ApprovalNote::default();
 
         if let Some(approval_id) = &request.approval_ref {
@@ -2459,6 +2461,7 @@ impl CepAuthorityService<'_> {
                 // records `criterion-binding:<sha256>` in the decision's policy references (SPEC #201
                 // §7.2.2). The binding was already validated above; this only records it on the allow.
                 self.bind_criterion(&request, caller, &entries, &mut decision);
+                drop(entries);
                 self.precheck_envelope(
                     envelope,
                     &request,
@@ -2601,6 +2604,7 @@ impl CepAuthorityService<'_> {
         let Some(standing) =
             self.standing_in(&entries, approval_id, sea_forge_core::timefmt::now())
         else {
+            drop(entries);
             if approval_id.starts_with("apr-")
                 && approval_id[4..].starts_with(SETTLEMENT_PENDING_PREFIX)
             {
@@ -2616,6 +2620,7 @@ impl CepAuthorityService<'_> {
                 "{approval_id} is not an approvable escalation"
             )));
         };
+        drop(entries);
         if resolver.actor_id == standing.requester {
             // Audit the attempt before refusing. Policy is not evaluated for self-resolution.
             #[derive(serde::Serialize)]
@@ -2987,7 +2992,7 @@ impl CepAuthorityService<'_> {
             .is_none_or(|c| !c.contains_key("modality"))
         {
             let packets_agree = entries
-                .iter()
+                .with_subject(operation_id)
                 .filter(|e| {
                     e.record_kind == "evidence_packet" && operation_subject(e) == Some(operation_id)
                 })
@@ -3227,7 +3232,7 @@ pub fn operation_subject(entry: &LedgerEntry) -> Option<&str> {
 }
 
 pub fn allowed_operation(entries: &Entries, operation_id: &str) -> Option<AllowedOperation> {
-    entries.iter().find_map(|entry| {
+    entries.with_subject(operation_id).find_map(|entry| {
         let key = entry.idempotency_key.as_deref()?;
         if entry.record_kind != "authority_decision"
             || !(key.starts_with("cep:") || key.starts_with("cep-approval-use:"))
@@ -3627,6 +3632,7 @@ impl CepAuthorityService<'_> {
                 "evidence is for a different world than the decision".into(),
             ));
         }
+        drop(entries);
         self.gate(&ledger, "evidence_mutation", &operation_id, caller)?;
         let corroborated_by = corroborate(&items, corroboration)?;
         let mut subjects = vec!["cognate".to_string(), operation_id.clone()];
@@ -3774,10 +3780,16 @@ impl CepAuthorityService<'_> {
             None
         };
         // A final settlement is not made twice.
-        if let Some(done) = entries.iter().find(|e| {
-            e.idempotency_key.as_deref()
-                == Some(format!("{SETTLE_SUFFIX_FINAL}{operation_id}").as_str())
-        }) {
+        let final_key = format!("{SETTLE_SUFFIX_FINAL}{operation_id}");
+        let final_replay = entries.with_key(&final_key).next().map(|done| {
+            (
+                settlement_status_of(&done.payload),
+                done.payload.clone(),
+                committed_ref(done),
+            )
+        });
+        if let Some((status, payload, committed)) = final_replay {
+            drop(entries);
             let ingress = VerifiedSettlementIngress::verified(
                 SettlementIngress::CepSettlement,
                 SettlementTransport::None,
@@ -3786,19 +3798,21 @@ impl CepAuthorityService<'_> {
                 vec![format!("operation:{operation_id}")],
             )?;
             self.gate_settlement_declaration(&ledger, operation_id, &ingress)?;
-            let status = settlement_status_of(&done.payload);
             // Idempotent, so a settle that failed after committing the packet is repaired by the next one.
-            self.record_rollback(&entries, operation_id, &allowed)?;
+            if allowed.rollback.is_some() {
+                let entries = ledger.read_entries()?;
+                self.record_rollback(&entries, operation_id, &allowed)?;
+            }
             return Ok(SettlementOutcome {
                 status,
                 final_status: true,
-                envelope: done.payload.clone(),
-                committed: committed_ref(done),
+                envelope: payload,
+                committed,
                 replayed: true,
             });
         }
         let packets: Vec<&LedgerEntry> = entries
-            .iter()
+            .with_subject(operation_id)
             .filter(|e| {
                 e.record_kind == "evidence_packet"
                     && operation_subject(e) == Some(operation_id)
@@ -4038,11 +4052,6 @@ impl CepAuthorityService<'_> {
                 packets.iter().map(|p| p.entry_ulid.as_str()).collect();
             settlement_ext["evidence_ledger_entries"] = json!(evidence_entries);
         }
-        if !packets.is_empty() {
-            let evidence_entries: Vec<&str> =
-                packets.iter().map(|p| p.entry_ulid.as_str()).collect();
-            settlement_ext["evidence_ledger_entries"] = json!(evidence_entries);
-        }
         if let (Some(improvement), Some(digest)) = (improvement, &residue_digest) {
             settlement_ext["residue"] = improvement.residue.to_value()?;
             settlement_ext["residue_sha256"] = json!(digest);
@@ -4053,6 +4062,17 @@ impl CepAuthorityService<'_> {
             |p| text_at(&p.payload, "/scope/world_ref"),
         );
         set_hash.truncate(12);
+        let settle_key = format!("cep-settle:{operation_id}:{set_hash}");
+        let non_final_replay = (!final_status)
+            .then(|| {
+                entries
+                    .with_key(&settle_key)
+                    .next()
+                    .map(|done| (done.payload.clone(), committed_ref(done)))
+            })
+            .flatten();
+        drop(packets);
+        drop(entries);
         let envelope = json!({
             "envelope_id": format!("env-settlement_packet-{operation_id}-{set_hash}"),
             "cep_version": "1.0.0",
@@ -4105,7 +4125,7 @@ impl CepAuthorityService<'_> {
         let committed = if final_status {
             match ledger.commit_typed_new(
                 "settlement_packet",
-                format!("{SETTLE_SUFFIX_FINAL}{operation_id}"),
+                final_key.clone(),
                 subjects,
                 &envelope,
                 vec![],
@@ -4114,15 +4134,9 @@ impl CepAuthorityService<'_> {
                 Err(_) => {
                     // Another settlement became final first: return that one.
                     let entries = ledger.read_entries()?;
-                    let done = entries
-                        .iter()
-                        .find(|e| {
-                            e.idempotency_key.as_deref()
-                                == Some(format!("{SETTLE_SUFFIX_FINAL}{operation_id}").as_str())
-                        })
-                        .ok_or_else(|| {
-                            CepAuthorityError::Internal("final settlement vanished".into())
-                        })?;
+                    let done = entries.with_key(&final_key).next().ok_or_else(|| {
+                        CepAuthorityError::Internal("final settlement vanished".into())
+                    })?;
                     return Ok(SettlementOutcome {
                         status: settlement_status_of(&done.payload),
                         final_status: true,
@@ -4134,19 +4148,25 @@ impl CepAuthorityService<'_> {
             }
         } else {
             // The same evidence set gives the same unsettled answer: return the recorded one.
-            let key = format!("cep-settle:{operation_id}:{set_hash}");
-            if let Some(done) = entries.with_key(&key).next() {
+            if let Some((payload, committed)) = non_final_replay {
                 return Ok(SettlementOutcome {
                     status,
                     final_status: false,
-                    envelope: done.payload.clone(),
-                    committed: committed_ref(done),
+                    envelope: payload,
+                    committed,
                     replayed: true,
                 });
             }
-            ledger.commit_typed_once("settlement_packet", key, subjects, &envelope, vec![])?
+            ledger.commit_typed_once(
+                "settlement_packet",
+                settle_key,
+                subjects,
+                &envelope,
+                vec![],
+            )?
         };
-        if final_status {
+        if final_status && allowed.rollback.is_some() {
+            let entries = ledger.read_entries()?;
             self.record_rollback(&entries, operation_id, &allowed)?;
         }
         Ok(SettlementOutcome {
@@ -4571,6 +4591,7 @@ pub fn record_command_launch(
         )))
         }
     };
+    drop(entries);
     ledger.commit_typed_once(
         SETTLEMENT_STATE_KIND,
         state_key(pending_id, &format!("launched:{attempt}")),
@@ -4729,7 +4750,7 @@ pub fn admitted_binding(
     operation_id: &str,
 ) -> Result<Option<crate::evidence_chain::AdmissionBinding>, CepAuthorityError> {
     let entries = settlement_ledger(root)?.read_entries()?;
-    Ok(entries.iter().find_map(|entry| {
+    let found = entries.with_subject(operation_id).find_map(|entry| {
         let key = entry.idempotency_key.as_deref()?;
         if entry.record_kind != "authority_decision"
             || !(key.starts_with("cep:") || key.starts_with("cep-approval-use:"))
@@ -4744,7 +4765,8 @@ pub fn admitted_binding(
         let action = serde_json::to_value(&decision.action_request.action).ok()?;
         let raw = action.pointer("/parameters/admission_binding")?.clone();
         serde_json::from_value(raw).ok()
-    }))
+    });
+    Ok(found)
 }
 
 fn malformed_pending() -> CepAuthorityError {
@@ -5130,6 +5152,7 @@ fn gate_on_status(
             declaration_ref,
         }),
         SettlementStatus::Resuming { attempt } => {
+            drop(entries);
             refuse_approval(ledger, record, "already_claimed")?;
             Err(CepAuthorityError::Approval(format!(
                 "settlement_resume_in_progress: {} attempt {attempt} is claimed and has no recorded outcome; reconcile it before resuming",
@@ -5141,6 +5164,7 @@ fn gate_on_status(
             record.pending_id
         ))),
         SettlementStatus::Rejected => {
+            drop(entries);
             commit_terminal(ledger, record, "rejected", json!({}))?;
             Err(CepAuthorityError::Approval(format!(
                 "settlement {} was rejected; no declaration was made",
@@ -5148,6 +5172,7 @@ fn gate_on_status(
             )))
         }
         SettlementStatus::Expired => {
+            drop(entries);
             commit_terminal(ledger, record, "expired", json!({}))?;
             refuse_approval(ledger, record, "expired")?;
             Err(CepAuthorityError::Approval(format!(

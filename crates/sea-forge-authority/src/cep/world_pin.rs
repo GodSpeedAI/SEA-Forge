@@ -585,6 +585,7 @@ impl CepAuthorityService<'_> {
             );
         }
         let key = format!("world-pin-slot:{}", pins.len());
+        drop(existing);
         ledger
             .commit_typed_new(
                 PIN_KIND,
