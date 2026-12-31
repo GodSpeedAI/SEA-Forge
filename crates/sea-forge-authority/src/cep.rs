@@ -4157,13 +4157,34 @@ impl CepAuthorityService<'_> {
                     replayed: true,
                 });
             }
-            ledger.commit_typed_once(
+            match ledger.commit_typed_new(
                 "settlement_packet",
-                settle_key,
+                settle_key.clone(),
                 subjects,
                 &envelope,
                 vec![],
-            )?
+            ) {
+                Ok(c) => c,
+                Err(err)
+                    if matches!(
+                        &err,
+                        ForgeError::Internal(msg) if msg.contains("idempotency key already committed")
+                    ) =>
+                {
+                    let entries = ledger.read_entries()?;
+                    let done = entries.with_key(&settle_key).next().ok_or_else(|| {
+                        CepAuthorityError::Internal("non-final settlement vanished".into())
+                    })?;
+                    return Ok(SettlementOutcome {
+                        status: settlement_status_of(&done.payload),
+                        final_status: false,
+                        envelope: done.payload.clone(),
+                        committed: committed_ref(done),
+                        replayed: true,
+                    });
+                }
+                Err(err) => return Err(err.into()),
+            }
         };
         if final_status && allowed.rollback.is_some() {
             let entries = ledger.read_entries()?;
