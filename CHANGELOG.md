@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.3](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.2...v0.14.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **domainforge:** bump pinned domainforge-core to 0.25.1 ([#355](https://github.com/GodSpeedAI/SEA-Forge/issues/355)) ([2be4994](https://github.com/GodSpeedAI/SEA-Forge/commit/2be49940e99c2f47a79dc1d1b5d704753c57c7b1))
+
 ## [0.14.2](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.1...v0.14.2) (2026-12-31)
 
 
