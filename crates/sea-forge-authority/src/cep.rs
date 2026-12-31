@@ -4165,19 +4165,25 @@ impl CepAuthorityService<'_> {
                 vec![],
             ) {
                 Ok(c) => c,
-                Err(err) => {
+                Err(err)
+                    if matches!(
+                        &err,
+                        ForgeError::Internal(msg) if msg.contains("idempotency key already committed")
+                    ) =>
+                {
                     let entries = ledger.read_entries()?;
-                    if let Some(done) = entries.with_key(&settle_key).next() {
-                        return Ok(SettlementOutcome {
-                            status: settlement_status_of(&done.payload),
-                            final_status: false,
-                            envelope: done.payload.clone(),
-                            committed: committed_ref(done),
-                            replayed: true,
-                        });
-                    }
-                    return Err(err.into());
+                    let done = entries.with_key(&settle_key).next().ok_or_else(|| {
+                        CepAuthorityError::Internal("non-final settlement vanished".into())
+                    })?;
+                    return Ok(SettlementOutcome {
+                        status: settlement_status_of(&done.payload),
+                        final_status: false,
+                        envelope: done.payload.clone(),
+                        committed: committed_ref(done),
+                        replayed: true,
+                    });
                 }
+                Err(err) => return Err(err.into()),
             }
         };
         if final_status && allowed.rollback.is_some() {
