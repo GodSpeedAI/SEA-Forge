@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.2](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.1...v0.14.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **authority:** resolve concurrent non-final settlement replays via winning record (VER-1-07) ([#353](https://github.com/GodSpeedAI/SEA-Forge/issues/353)) ([43d5ef5](https://github.com/GodSpeedAI/SEA-Forge/commit/43d5ef5f2e57ac22b56d558f1cb20ce810f69855))
+
 ## [0.14.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.0...v0.14.1) (2026-12-31)
 
 
