@@ -372,6 +372,61 @@ fn an_execution_with_only_unknown_evidence_is_not_settled_and_can_be_settled_lat
 }
 
 #[test]
+fn concurrent_non_final_settlements_return_winning_record_with_exact_replay_flag() {
+    use std::sync::{Arc, Barrier};
+
+    let c = Arc::new(cell());
+    for i in 0..8 {
+        let op = format!("op-race-{i}");
+        allow(&c, &op);
+        submit(
+            &c,
+            &packet(
+                &c.world,
+                &op,
+                &format!("env-evidence_packet-race-{i}"),
+                vec![item(&format!("ev-race-{i}"), "unknown", "medium")],
+            ),
+        )
+        .unwrap();
+
+        let workers = 4;
+        let barrier = Arc::new(Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let c = Arc::clone(&c);
+            let op = op.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                settle(&c, &op)
+            }));
+        }
+        let mut outcomes = Vec::with_capacity(workers);
+        for h in handles {
+            outcomes.push(h.join().unwrap().unwrap_or_else(|e| {
+                panic!("concurrent non-final settlement for {op} must not fail: {e:?}")
+            }));
+        }
+        let first_ulid = outcomes[0].committed.entry_ulid();
+        let first_env = &outcomes[0].envelope;
+        let fresh_count = outcomes.iter().filter(|o| !o.replayed).count();
+        let replay_count = outcomes.iter().filter(|o| o.replayed).count();
+        for o in &outcomes {
+            assert_eq!(o.status, "unsettled");
+            assert!(!o.final_status);
+            assert_eq!(o.committed.entry_ulid(), first_ulid);
+            assert_eq!(&o.envelope, first_env);
+        }
+        assert_eq!(
+            fresh_count, 1,
+            "exactly one concurrent caller must report replayed=false for {op} (got fresh={fresh_count}, replay={replay_count})"
+        );
+        assert_eq!(replay_count, workers - 1);
+    }
+}
+
+#[test]
 fn contradicting_evidence_rejects_and_later_support_cannot_undo_it() {
     let c = cell();
     allow(&c, "op-3");

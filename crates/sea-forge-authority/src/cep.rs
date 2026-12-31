@@ -4157,13 +4157,28 @@ impl CepAuthorityService<'_> {
                     replayed: true,
                 });
             }
-            ledger.commit_typed_once(
+            match ledger.commit_typed_new(
                 "settlement_packet",
-                settle_key,
+                settle_key.clone(),
                 subjects,
                 &envelope,
                 vec![],
-            )?
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    let entries = ledger.read_entries()?;
+                    if let Some(done) = entries.with_key(&settle_key).next() {
+                        return Ok(SettlementOutcome {
+                            status: settlement_status_of(&done.payload),
+                            final_status: false,
+                            envelope: done.payload.clone(),
+                            committed: committed_ref(done),
+                            replayed: true,
+                        });
+                    }
+                    return Err(err.into());
+                }
+            }
         };
         if final_status && allowed.rollback.is_some() {
             let entries = ledger.read_entries()?;
