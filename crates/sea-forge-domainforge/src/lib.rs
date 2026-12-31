@@ -97,8 +97,28 @@ pub const MAX_AST_NODES: usize = 10_000;
 /// far above any legitimate model.
 pub const MAX_NESTING_DEPTH: usize = 256;
 
-/// The pinned DomainForge version this adapter expects.
-pub const EXPECTED_DOMAINFORGE_VERSION: &str = "0.25.1";
+/// Minimum compatible DomainForge version this adapter requires (`>=0.25.1, <0.26.0`).
+pub const MIN_DOMAINFORGE_VERSION: &str = "0.25.1";
+/// Kept for callers/tests referencing the baseline DomainForge version constant.
+pub const EXPECTED_DOMAINFORGE_VERSION: &str = MIN_DOMAINFORGE_VERSION;
+
+/// Returns `true` iff `version` is a clean `M.m.p` semver in `>=0.25.1, <0.26.0`.
+pub fn is_supported_domainforge_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let (Some(major), Some(minor), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(major), Ok(minor), Ok(patch)) = (
+        major.parse::<u64>(),
+        minor.parse::<u64>(),
+        patch.parse::<u64>(),
+    ) else {
+        return false;
+    };
+    major == 0 && minor == 25 && patch >= 1
+}
 
 /// Return the SHA-256 digest of `bytes` as 64 lowercase hexadecimal characters.
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -147,9 +167,9 @@ fn normalize_entry_uri(uri: &str) -> String {
 // one graph — all without touching the filesystem or a CLI.
 pub fn load_validate(source_set: &SeaSourceSet) -> Result<DomainModel, ForgeError> {
     // ── Version check ──
-    if domainforge_core::VERSION != EXPECTED_DOMAINFORGE_VERSION {
+    if !is_supported_domainforge_version(domainforge_core::VERSION) {
         return Err(domain_model_error(format!(
-            "unsupported DomainForge version: expected={EXPECTED_DOMAINFORGE_VERSION} linked={}",
+            "unsupported DomainForge version: expected>={MIN_DOMAINFORGE_VERSION},<0.26.0 linked={}",
             domainforge_core::VERSION
         )));
     }
