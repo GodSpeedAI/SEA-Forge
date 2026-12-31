@@ -7,12 +7,13 @@ name: Portability
 # request is already covered by the pull_request trigger (so no feat/** push).
 on:
   pull_request:
-    paths-ignore:
-      - '**/README.md'
-      - '*.md'
-      - '.agents/CURRENT_STATUS.*'
-      - '.agents/reports/**'
-      - '.agents/plans/**'
+    paths:
+      - 'crates/sea-forge-sandbox/**'
+      - 'crates/sea-forge-os/**'
+      - 'crates/sea-forge-cli/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/portability.yml'
   push:
     branches: [main]
     paths-ignore:
