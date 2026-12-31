@@ -135,14 +135,14 @@ fn decision(d: &CepDecision) -> &str {
 }
 
 #[test]
-fn the_recorded_0_21_0_and_the_0_25_0_refs_are_what_these_tests_assume() {
+fn the_recorded_0_21_0_and_the_0_25_1_refs_are_what_these_tests_assume() {
     let (_, old, new) = upgrade_pair();
     assert_eq!(old, OLD_REF);
     assert_eq!(new, NEW_REF);
 }
 
 #[test]
-fn a_compiler_upgrade_from_0_21_0_to_0_25_0_is_allowed_and_recorded_with_both_producer_versions() {
+fn a_compiler_upgrade_from_0_21_0_to_0_25_1_is_allowed_and_recorded_with_both_producer_versions() {
     let root = tempfile::tempdir().unwrap();
     let (reg, old, new) = upgrade_pair();
     let d = with_worlds(root.path(), &reg, OPEN, |s| {
