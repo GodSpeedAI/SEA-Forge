@@ -37,6 +37,7 @@ jobs:
       pull-requests: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      platform_changed: ${{ steps.scope.outputs.platform_changed }}
     steps:
       - name: Classify the change
         id: scope
@@ -47,7 +48,9 @@ jobs:
         run: |
           set -euo pipefail
           docs_only=false
+          platform_changed=true
           if [ "$EVENT" = "pull_request" ]; then
+            platform_changed=false
             files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
             # READMEs, root markdown, status ledger and reports only. docs/ and
             # .agents/specs are inputs to gates, so they are not docs-only.
@@ -55,9 +58,14 @@ jobs:
             if [ -n "$files" ] && ! grep -Evq "$docs_re" <<<"$files"; then
               docs_only=true
             fi
+            platform_re='^(crates/sea-forge-(sandbox|os|cli)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'
+            if [ -n "$files" ] && grep -Eq "$platform_re" <<<"$files"; then
+              platform_changed=true
+            fi
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "scope: docs_only=$docs_only"
+          echo "platform_changed=$platform_changed" >> "$GITHUB_OUTPUT"
+          echo "scope: docs_only=$docs_only platform_changed=$platform_changed"
 
   # Fast feedback: context + fmt + clippy + check + deny + gitleaks.
   lint:
@@ -306,7 +314,7 @@ jobs:
   macos:
     name: verify (macos, ${{ matrix.shard }})
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: needs.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || needs.scope.outputs.platform_changed == 'true')
     runs-on: macos-latest
     timeout-minutes: 25
     strategy:
@@ -425,6 +433,8 @@ jobs:
       - name: Evaluate required jobs
         env:
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          PLATFORM_CHANGED: ${{ needs.scope.outputs.platform_changed }}
+          EVENT_NAME: ${{ github.event_name }}
           SCOPE_RESULT: ${{ needs.scope.result }}
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -449,7 +459,7 @@ jobs:
           echo "workbench: $WORKBENCH_RESULT"
           echo "macos:     $MACOS_RESULT"
           echo "authority-opa: $AUTHORITY_OPA_RESULT"
-          echo "scope:     $SCOPE_RESULT (docs_only=$DOCS_ONLY)"
+          echo "scope:     $SCOPE_RESULT (docs_only=$DOCS_ONLY platform_changed=$PLATFORM_CHANGED event=$EVENT_NAME)"
           fail=0
           if [ "$SCOPE_RESULT" != "success" ]; then
             echo "gate: scope returned '$SCOPE_RESULT' — refusing to pass"
@@ -463,12 +473,15 @@ jobs:
             case "$r" in
               success) ;;
               skipped)
-                # The scope job is the one documented change-detection rule: a
-                # docs-only pull request skips the heavy jobs, and nothing else may.
+                # The scope job defines two documented skip rules:
+                # 1. docs-only PRs skip heavy jobs (lint still runs).
+                # 2. non-platform PRs skip macos (main/push and platform PRs always run it).
                 if [ "$DOCS_ONLY" = "true" ] && [ "$name" != "lint" ]; then
                   echo "gate: $name skipped for a docs-only change"
+                elif [ "$name" = "macos" ] && [ "$EVENT_NAME" = "pull_request" ] && [ "$PLATFORM_CHANGED" != "true" ]; then
+                  echo "gate: macos skipped for a non-platform pull request (runs on main and platform PRs)"
                 else
-                  echo "gate: $name was skipped outside a docs-only change — treating as failure"
+                  echo "gate: $name was skipped unexpectedly — treating as failure"
                   fail=1
                 fi
                 ;;

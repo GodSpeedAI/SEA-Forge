@@ -352,14 +352,28 @@ fn import_depth_limit_uses_domainforge_normalized_entry_id() {
 
 #[test]
 fn unsupported_version_is_guarded() {
-    // The adapter const must match the linked library version (proves the
-    // guard is maintained). If someone bumps domainforge-core without
-    // updating the adapter, load_validate returns domain_model_error.
-    assert_eq!(
-        sea_forge_domainforge::EXPECTED_DOMAINFORGE_VERSION,
-        domainforge_core::VERSION,
-        "adapter version constant must track the pinned library"
-    );
+    assert!(sea_forge_domainforge::is_supported_domainforge_version(
+        domainforge_core::VERSION
+    ));
+    assert!(sea_forge_domainforge::is_supported_domainforge_version(
+        "0.25.1"
+    ));
+    assert!(sea_forge_domainforge::is_supported_domainforge_version(
+        "0.25.9"
+    ));
+    for bad in [
+        "0.25.0",
+        "0.24.9",
+        "0.26.0",
+        "0.25.1-rc.1",
+        "0.25",
+        "not-a-version",
+    ] {
+        assert!(
+            !sea_forge_domainforge::is_supported_domainforge_version(bad),
+            "version {bad:?} must be rejected"
+        );
+    }
 }
 
 #[test]
