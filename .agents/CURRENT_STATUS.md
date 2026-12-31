@@ -1,20 +1,23 @@
 # Current Status
 
-**Status revision:** 662
-**Recorded At:** 2026-12-31T05:25:00Z
-**Stage:** Tighten non-final settlement replay guard (PR #353 review)
-**Summary:** Narrowed the commit_typed_new error fallback in crates/sea-forge-authority/src/cep.rs to only replay existing entries on ForgeError::Internal containing 'idempotency key already committed', propagating storage/flush/MMR failures as errors.
+**Status revision:** 663
+**Recorded At:** 2026-12-31T19:14:00Z
+**Stage:** Bump pinned domainforge-core to 0.25.1 (REL-1)
+**Summary:** Updated crates/sea-forge-domainforge/Cargo.toml, src/lib.rs, Cargo.lock, and the three world:demo expected world_ref constants (prior_identity.rs, cep_compiler_upgrade.rs, conformance_cep_authority.rs) from domainforge-core 0.25.0 to 0.25.1.
 **Verified:**
-- cargo test -p sea-forge-authority --test cep_settlement (86 passed, 0 failed)
-- cargo fmt --check (clean)
-- cargo clippy -p sea-forge-authority --all-targets -- -D warnings (clean)
+- just no-async-kernel (ok: 20 kernel crates)
+- cargo test -p sea-forge-domainforge (22+4+5+11 passed, 0 failed)
+- cargo test -p sea-forge-authority --test cep_compiler_upgrade (9 passed, 0 failed)
+- cargo test -p sea-forge-server --test conformance_cep_authority (40 passed, 0 failed)
+- cargo clippy -p sea-forge-domainforge --all-targets -- -D warnings (clean)
+- cargo fmt --check -p sea-forge-domainforge (clean)
 **Limits:**
 - Federation closure remains incomplete (never call complete until matrix.py check passes at 123/123 with 0 open material defects)
 - 3 open material defects remain in .agents/reports/2026-12-27-federation-closure/defects.json: DEF-RELEASE-PINS, DEF-LIVE-PROOFS, DEF-INDEPENDENT-RECHECKS
-- 2 host-network CLOSED_PORT=1 tests in sea-forge-server timed out locally because this host drops port 1; CI verifies them on Linux runners
-- PR #353 and Cognate-Workbench #160 await CI/review before merge; Horizon remediation (VER-1-11..13, DOC-1) follows
-**Next:** Push PR #353 update, resolve CodeRabbit thread PRRT_kwDOTUetsc7Kvb46, then proceed to Wave 3B-2 Horizon remediation (VER-1-11..13, DOC-1).
+**Next:** Open and merge the domainforge-core 0.25.1 PR, publish v0.14.3, then bump Cognate-Workbench domainforge and setup-sea-stack.sh pins in lockstep.
 **Evidence:**
-- `crates/sea-forge-authority/src/cep.rs`
+- `crates/sea-forge-domainforge/Cargo.toml`
+- `crates/sea-forge-domainforge/src/lib.rs`
+- `Cargo.lock`
 **Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/318
 **Ledger:** `.agents/OBSERVED_DEBT.md`

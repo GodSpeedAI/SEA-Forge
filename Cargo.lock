@@ -615,9 +615,9 @@ dependencies = [
 
 [[package]]
 name = "domainforge-core"
-version = "0.25.0"
+version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a714afb814a17156413621767e6ad905c5359637202cc4826d3885527e6bdade"
+checksum = "5b1f365390189f55a1f62b991b14ccdad340c0127d5faaecf3ea1f69f61349b2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

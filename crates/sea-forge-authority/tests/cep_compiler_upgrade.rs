@@ -1,5 +1,5 @@
 //! `compiler_upgrade` is the one explicit, auditable move for a producer upgrade (for example DomainForge
-//! 0.21.0 to 0.25.0). SEA-Forge allows it only when every meaning-bearing identity field is equal and only
+//! 0.21.0 to 0.25.1). SEA-Forge allows it only when every meaning-bearing identity field is equal and only
 //! `producer_version` moved. A prior identity is a place to move work out of, never to act in.
 
 use sea_forge_authority::cep::{CepAuthorityError, CepAuthorityService, CepDecision};
@@ -15,7 +15,7 @@ const BASE: &str = "@namespace \"t\"\nentity \"Tank\" { key id: uuid }\n";
 const OLD_REF: &str =
     "world:demo@sha256:c2d3978a06cad4f44b8f50ef4a9e570c4800f1ba6b7e4ac76a0128337e0f3439";
 const NEW_REF: &str =
-    "world:demo@sha256:6ef53a25d168175c7f973b5821517c2978313845a7ed2d57af976931a8c6169d";
+    "world:demo@sha256:c50dbd47baf857f67a98878446f1f018dea95c2247e668dd651670f9842496b6";
 /// A different model: a real semantic change, never an upgrade.
 const CHANGED: &str =
     "@namespace \"t\"\nentity \"Tank\" { key id: uuid }\nentity \"Pump\" { key id: uuid }\n";
@@ -47,7 +47,7 @@ fn in_process(worlds: &mut WorldRegistry, src: &str) -> String {
         .to_string()
 }
 
-/// The 0.21.0 fixture as a prior identity, and the in-process (0.25.0) world for `BASE`.
+/// The 0.21.0 fixture as a prior identity, and the in-process (0.25.1) world for `BASE`.
 fn upgrade_pair() -> (WorldRegistry, String, String) {
     let mut reg = WorldRegistry::new();
     let old = reg
@@ -165,7 +165,7 @@ fn a_compiler_upgrade_from_0_21_0_to_0_25_0_is_allowed_and_recorded_with_both_pr
         rec["evidence_refs"],
         json!([
             "domainforge.producer_version.source:0.21.0",
-            "domainforge.producer_version.target:0.25.0"
+            "domainforge.producer_version.target:0.25.1"
         ])
     );
 }
@@ -334,7 +334,7 @@ fn a_governed_action_in_a_prior_identity_is_refused_and_the_same_action_in_the_c
     assert_eq!(decision(&d), "allow");
 }
 
-/// Work decided in the 0.21.0 world can be cited in the 0.25.0 world only through the allowed upgrade.
+/// Work decided in the 0.21.0 world can be cited in the 0.25.1 world only through the allowed upgrade.
 #[test]
 fn lineage_crosses_the_upgrade_only_through_the_allowed_compiler_upgrade() {
     let root = tempfile::tempdir().unwrap();
