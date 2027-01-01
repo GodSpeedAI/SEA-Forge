@@ -222,7 +222,7 @@ class GitHub:
     def threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/")
         q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:5){nodes{body}}}}}}}"""
+          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
         out, cursor = [], None
         while True:
             got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
@@ -232,6 +232,8 @@ class GitHub:
                 more, cursor = t["pageInfo"]["hasNextPage"], t["pageInfo"]["endCursor"]
             except (KeyError, TypeError) as e:
                 raise No("the review comments could not be read") from e
+            if any(n["comments"]["pageInfo"]["hasNextPage"] for n in t["nodes"] if not n["isResolved"]):
+                raise No("an open thread has more comments than can be read at once: resolve it")
             if not more:
                 return out
 

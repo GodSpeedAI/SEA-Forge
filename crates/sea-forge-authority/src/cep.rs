@@ -262,6 +262,9 @@ pub enum OperationKind {
     Capability,
     /// Moves work from one immutable semantic world to another (Stage 10).
     WorldTransition,
+    /// Gives a device the right to act for an operator. A kind of its own, so that no rule about capabilities
+    /// or actions can allow it, and a server that does not know it refuses it.
+    DeviceEnrollment,
 }
 
 impl OperationKind {
@@ -270,6 +273,7 @@ impl OperationKind {
             Self::Action => "cognate_action",
             Self::Capability => "cognate_capability",
             Self::WorldTransition => "world_transition",
+            Self::DeviceEnrollment => "device_enrollment",
         }
     }
 }
@@ -372,6 +376,29 @@ fn parse_claims(
         }
     }
     Ok(Some(map.clone()))
+}
+
+/// A decision about a device is about one exact device. Without the digest of what is enrolled the same yes would fit any other.
+fn require_device_digest(
+    claims: Option<&serde_json::Map<String, Value>>,
+) -> Result<(), CepAuthorityError> {
+    let named = claims
+        .and_then(|c| c.get("operation_digest"))
+        .and_then(Value::as_str)
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+    if named {
+        Ok(())
+    } else {
+        Err(CepAuthorityError::Claims(
+            "a device_enrollment request must carry operation_digest as sha256: and 64 lowercase hex digits".into(),
+        ))
+    }
 }
 
 /// A valid trace correlation id (#142 S6): exactly 32 hex characters, stored lowercase (the
@@ -752,16 +779,20 @@ pub fn parse_request(
         .require(world_ref)
         .map_err(|e| CepAuthorityError::World(e.to_string()))?;
     let ns = "/extensions/godspeed.authority_request";
-    let operation_kind = match text(envelope, &format!("{ns}/operation_kind"), "operation_kind")? {
-        "action" => OperationKind::Action,
-        "capability" => OperationKind::Capability,
-        "world_transition" => OperationKind::WorldTransition,
-        _ => {
-            return Err(CepAuthorityError::Malformed(
-                "operation_kind must be action, capability or world_transition",
-            ))
-        }
-    };
+    let operation_kind =
+        match text(envelope, &format!("{ns}/operation_kind"), "operation_kind")? {
+            "action" => OperationKind::Action,
+            "capability" => OperationKind::Capability,
+            "world_transition" => OperationKind::WorldTransition,
+            "device_enrollment" => OperationKind::DeviceEnrollment,
+            _ => return Err(CepAuthorityError::Malformed(
+                "operation_kind must be action, capability, world_transition or device_enrollment",
+            )),
+        };
+    let claims = parse_claims(envelope, ns)?;
+    if operation_kind == OperationKind::DeviceEnrollment {
+        require_device_digest(claims.as_ref())?;
+    }
     // A prior identity is a place to move work out of, never to act in: only a world_transition may name it.
     if operation_kind != OperationKind::WorldTransition && worlds.is_prior(&world.to_string()) {
         return Err(CepAuthorityError::World(format!(
@@ -887,7 +918,7 @@ pub fn parse_request(
             }
         },
         transition,
-        claims: parse_claims(envelope, ns)?,
+        claims,
         contract_ref,
         admission_binding,
         trace_id,

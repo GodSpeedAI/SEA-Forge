@@ -354,5 +354,18 @@ class Command(unittest.TestCase):
             self.assertIn("NO:", said.getvalue())
 
 
+class WholeThreads(unittest.TestCase):
+    def read(self, more, resolved=False):
+        gh = v.GitHub("o/r", "t")
+        gh.ask = lambda path, body=None: {"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
+            {"isResolved": resolved, "path": "a.py", "comments": {"pageInfo": {"hasNextPage": more}, "nodes": [{"body": "nit"}]}}]}}}}}
+        return gh.threads(1)
+
+    def test_an_open_thread_that_was_not_read_to_its_end_is_a_no(self):
+        with self.assertRaises(v.No): self.read(True)
+        self.assertEqual(len(self.read(True, resolved=True)), 1)
+        self.assertEqual(len(self.read(False)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

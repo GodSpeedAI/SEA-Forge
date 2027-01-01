@@ -1371,6 +1371,7 @@ impl AuthorityPolicyBundle {
                     | "cognate_action"
                     | "cognate_capability"
                     | "world_transition"
+                    | "device_enrollment"
                     | "mcp_tool_call"
                     | "database_session"
                     | "request_status_audit"
@@ -1492,22 +1493,58 @@ impl AuthorityPolicyBundle {
                     "degraded rule requires explicit policy permission and controls".into(),
                 ));
             }
+            // Who may bring in a device, and where, is always said: a rule without it would hold for everybody. And a yes
+            // has no conditions, because the desk that asks is told only yes or no. So these are all the fields there are,
+            // and one that is added to PolicyRule later is refused here until somebody decides what it means for a device.
+            if rule.operation_kind == "device_enrollment" && rule.verdict == Verdict::Allow {
+                const FIELDS: [&str; 6] = [
+                    "name",
+                    "verdict",
+                    "actor_role",
+                    "operation_kind",
+                    "subjects",
+                    "resources",
+                ];
+                let said = serde_json::to_value(rule).map_err(|e| schema(e.to_string()))?;
+                let other = said.as_object().and_then(|fields| {
+                    fields.iter().find(|(name, value)| {
+                        let empty = value.is_null()
+                            || value.as_array().is_some_and(Vec::is_empty)
+                            || value.as_object().is_some_and(serde_json::Map::is_empty);
+                        !empty && !FIELDS.contains(&name.as_str())
+                    })
+                });
+                if let Some((name, _)) = other {
+                    return Err(schema(format!(
+                        "a device_enrollment allow rule cannot carry {name}: it is a plain yes for its subjects and resources"
+                    )));
+                }
+                if rule.subjects.is_none() || rule.resources.is_none() {
+                    return Err(schema(
+                        "a device_enrollment allow rule must name its subjects and its resources"
+                            .into(),
+                    ));
+                }
+            }
             if let Some(subjects) = &rule.subjects {
                 if !matches!(
                     rule.operation_kind.as_str(),
-                    "cognate_action" | "cognate_capability"
+                    "cognate_action" | "cognate_capability" | "device_enrollment"
                 ) || subjects.is_empty()
                     || subjects.iter().any(|s| s.is_empty())
                 {
                     return Err(schema(
-                        "subjects applies only to cognate_action / cognate_capability and must be non-empty".into(),
+                        "subjects applies only to cognate_action / cognate_capability / device_enrollment and must be non-empty".into(),
                     ));
                 }
             }
             if let Some(resources) = &rule.resources {
                 if !matches!(
                     rule.operation_kind.as_str(),
-                    "cognate_action" | "cognate_capability" | "request_status_audit"
+                    "cognate_action"
+                        | "cognate_capability"
+                        | "device_enrollment"
+                        | "request_status_audit"
                 ) || resources.is_empty()
                     || resources.iter().any(|r| r.is_empty())
                 {
@@ -3321,7 +3358,7 @@ fn matches_rule_inner(
                             .is_some_and(|allowed| allowed.iter().any(|id| id == resource_id))
                     }
                     "recall_memory" => matches_memory_scope(rule, parameters),
-                    "cognate_action" | "cognate_capability" => {
+                    "cognate_action" | "cognate_capability" | "device_enrollment" => {
                         (!check_profile || execution_profile_permits(rule, parameters))
                             && rule.subjects.as_ref().is_none_or(|allowed| {
                                 parameter_str(parameters, "subject_actor_ref")
@@ -3849,6 +3886,7 @@ fn malformed_action(action: &AuthorityAction) -> bool {
                 "cognate_action",
                 "cognate_capability",
                 "world_transition",
+                "device_enrollment",
                 "mcp_tool_call",
                 "database_session",
                 "request_status_audit",
