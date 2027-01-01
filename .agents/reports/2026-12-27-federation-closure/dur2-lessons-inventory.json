@@ -37,9 +37,9 @@
       "heading": "2026-06-09-release-runner-and-publish-gates.md",
       "summary": "Explicit release runners, workflow_dispatch fallback, and SHA-256 verification gates.",
       "check_type": "workflow",
-      "test_file": ".github/workflows/release-crates.yml",
-      "symbol_or_assertion": "workflow_dispatch:",
-      "command": "test -f .github/workflows/release-crates.yml"
+      "test_file": ".github/workflows/package.yml",
+      "symbol_or_assertion": "sha256sum -c",
+      "command": "grep -q 'workflow_dispatch:' .github/workflows/release-crates.yml && grep -q 'workflow_dispatch:' .github/workflows/package.yml && grep -q 'sha256sum -c' .github/workflows/package.yml"
     },
     {
       "id": "DF-L2",
@@ -50,29 +50,40 @@
       "check_type": "hook",
       "test_file": "lefthook.yml",
       "symbol_or_assertion": "commitlint:",
-      "command": "test -f lefthook.yml && test -f commitlint.config.cjs"
+      "command": "grep -q 'commitlint:' lefthook.yml && test -f commitlint.config.cjs"
     },
     {
       "id": "DF-L3",
       "repo": "domainforge",
       "source": ".agents/lessons/omc_stalling_fix.md",
       "heading": "omc_stalling_fix.md",
-      "summary": "Process lesson preventing delegation loops on documentation/report tasks (operational policy, no runtime failure mode).",
-      "check_type": "policy",
-      "test_file": "AGENTS.md",
-      "symbol_or_assertion": "",
-      "command": "test -f .agents/lessons/omc_stalling_fix.md"
+      "summary": "Process lesson preventing delegation loops on documentation/report tasks (external CLAUDE.md workflow policy; no automated runtime check in DomainForge).",
+      "check_type": "manual-policy",
+      "test_file": ".agents/lessons/omc_stalling_fix.md",
+      "symbol_or_assertion": "Exception: Direct Writing Tasks",
+      "command": "grep -q 'Exception: Direct Writing Tasks' .agents/lessons/omc_stalling_fix.md"
     },
     {
       "id": "DF-L4",
       "repo": "domainforge",
       "source": ".agents/lessons/time_sensitive_conformance_fixtures.md",
       "heading": "time_sensitive_conformance_fixtures.md",
-      "summary": "Avoid wall-clock-expiring conformance fixtures; pin clock or use non-expiring facts.",
+      "summary": "Avoid wall-clock-expiring conformance fixtures; pin clock or explicitly test fresh vs expired boundaries.",
       "check_type": "test",
-      "test_file": "domainforge-core/tests/ai_learning_tests.rs",
-      "symbol_or_assertion": "determinism_byte_identical_across_runs",
-      "command": "cargo test -p domainforge-core --test ai_learning_tests"
+      "test_file": "domainforge-core/tests/authority_conformance_tests.rs",
+      "symbol_or_assertion": "test_fact_envelope_freshness",
+      "command": "cargo test -p domainforge-core --test authority_conformance_tests test_fact_envelope_freshness"
+    },
+    {
+      "id": "DF-L5",
+      "repo": "domainforge",
+      "source": ".agents/lessons/time_sensitive_conformance_fixtures.md",
+      "heading": "time_sensitive_conformance_fixtures.md",
+      "summary": "Expired unsafe override fixtures fail closed with CELL016 against a pinned FIXED_TS clock.",
+      "check_type": "test",
+      "test_file": "domainforge-core/tests/cell_projection_tests.rs",
+      "symbol_or_assertion": "invalid/07_expired_unsafe.toml",
+      "command": "cargo test -p domainforge-core --test cell_projection_tests"
     },
     {
       "id": "WB-L1",
@@ -150,6 +161,28 @@
       "test_file": "test/hum1-decision-surfaces.test.ts",
       "symbol_or_assertion": "all eight M1 section 9 kinds map deterministically through needKind()",
       "command": "bun test test/hum1-decision-surfaces.test.ts"
+    },
+    {
+      "id": "SF-L3",
+      "repo": "sea-forge",
+      "source": ".agents/LESSONS.md",
+      "heading": "## 2026-12-30: `horizon-server` has no standalone `--version` or `--help` flag",
+      "summary": "horizon-server runs createApplication() -> loadConfig() without handling --version/--help; verify release identity via SHA256SUMS and qualification-<target>.json.",
+      "check_type": "workflow",
+      "test_file": ".github/workflows/release-please.yml",
+      "symbol_or_assertion": "sha256sum -c SHA256SUMS",
+      "command": "grep -q 'sha256sum -c SHA256SUMS' .github/workflows/release-please.yml"
+    },
+    {
+      "id": "SF-L4",
+      "repo": "sea-forge",
+      "source": ".agents/LESSONS.md",
+      "heading": "## 2027-01-01: Unlock flocks explicitly in multithreaded processes",
+      "summary": "A child can hold an inherited flock after close; call File::unlock on drop.",
+      "check_type": "test",
+      "test_file": "crates/sea-forge-server/src/admission_crash_tests.rs",
+      "symbol_or_assertion": "dropping_the_owner_releases_its_locks_despite_an_inherited_copy",
+      "command": "cargo test -p sea-forge-server --lib dropping_the_owner_releases_its_locks_despite_an_inherited_copy"
     }
   ]
 }

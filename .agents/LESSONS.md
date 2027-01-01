@@ -25,3 +25,13 @@ Closing a locked file does not release its `flock` while any copy of the open
 file exists, and a child spawned by another thread holds one until it execs. A
 relock right after drop then fails with "already owned". Call `File::unlock` on
 drop. Evidence: #302; test `dropping_the_owner_releases_its_locks_despite_an_inherited_copy`.
+
+## 2026-12-30: `horizon-server` has no standalone `--version` or `--help` flag
+
+Verified against `horizon-v0.9.2` (commit `bf18c818`): invoking `horizon-server --version`,
+`horizon-server --help`, or `horizon-server version` runs `createApplication()` → `loadConfig()`
+before argument handling and exits with
+`ConfigError: CONFIG: cannot read config config/horizon.toml: ENOENT` unless `HORIZON_CONFIG` or
+`config/horizon.toml` exists. To identify a downloaded release binary, verify its archive against
+the release `SHA256SUMS` and check `qualification-<target>.json` (`commit` and
+`status: "QUALIFIED"`).
