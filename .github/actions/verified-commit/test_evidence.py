@@ -4,6 +4,7 @@ import contextlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -321,6 +322,15 @@ class Command(unittest.TestCase):
             with unittest.mock.patch.object(v, "GitHub", lambda *_: Hub()), unittest.mock.patch.object(v, "pending", lambda _: waits), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(v.main(["publish", "--repo", "o/r", "--pending-release", "--expect", expect]), end, (waits, expect))
 
+    def test_a_tag_that_moved_to_another_commit_is_a_no(self):
+        for expect, end in ((SHA, 0), ("any", 0), (OLD, 1), ("", 1)):
+            self.assertEqual(self.ends(Hub(), "--ref", "v1", "--expect", expect)[0], end, expect)
+
+    def test_the_action_hands_over_everything_it_is_given(self):
+        text = (pathlib.Path(__file__).parent / "action.yml").read_text()
+        call = next(line for line in text.splitlines() if "evidence.py\" publish" in line)
+        for name in ("EXPECT", "WAIT", "REASON"): self.assertIn(f'"${name}"', call)
+
     def test_the_actions_run_a_file_that_is_there(self):
         here = pathlib.Path(__file__).parent
         for action in (here, here.parent / "release-guard"):
@@ -352,6 +362,30 @@ class Command(unittest.TestCase):
         with unittest.mock.patch.object(v, "GitHub", lambda *_: Hub(runs=[])), contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(v.main(["publish", "--repo", "o/r", "--ref", "v1"]), 1)
             self.assertIn("NO:", said.getvalue())
+
+
+class WholeThreads(unittest.TestCase):
+    def read(self, more, resolved=False):
+        gh = v.GitHub("o/r", "t")
+        gh.ask = lambda path, body=None: {"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
+            {"isResolved": resolved, "path": "a.py", "comments": {"pageInfo": {"hasNextPage": more}, "nodes": [{"body": "nit"}]}}]}}}}}
+        return gh.threads(1)
+
+    def test_an_open_thread_that_was_not_read_to_its_end_is_a_no(self):
+        with self.assertRaises(v.No): self.read(True)
+        self.assertEqual(len(self.read(True, resolved=True)), 1)
+        self.assertEqual(len(self.read(False)), 1)
+
+
+class UsableElsewhere(unittest.TestCase):
+    def test_every_link_in_the_repository_leads_to_something_in_it(self):
+        """Other repositories run these actions, and GitHub unpacks this whole repository for them. One link that leads nowhere there stops every job that uses them."""
+        root = pathlib.Path(__file__).resolve().parents[3]
+        links = [root / e.split("\t", 1)[1] for e in subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, text=True, check=True).stdout.split("\0") if e.startswith("120000 ")]
+        for link in links:
+            target = link.readlink()
+            self.assertFalse(target.is_absolute(), f"{link} is an absolute link")
+            self.assertTrue((link.parent / target).resolve(strict=True).is_relative_to(root), f"{link} leads out of the repository")
 
 
 if __name__ == "__main__":

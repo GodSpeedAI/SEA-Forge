@@ -222,7 +222,7 @@ class GitHub:
     def threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/")
         q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:5){nodes{body}}}}}}}"""
+          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
         out, cursor = [], None
         while True:
             got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
@@ -232,6 +232,8 @@ class GitHub:
                 more, cursor = t["pageInfo"]["hasNextPage"], t["pageInfo"]["endCursor"]
             except (KeyError, TypeError) as e:
                 raise No("the review comments could not be read") from e
+            if any(n["comments"]["pageInfo"]["hasNextPage"] for n in t["nodes"] if not n["isResolved"]):
+                raise No("an open thread has more comments than can be read at once: resolve it")
             if not more:
                 return out
 
@@ -461,7 +463,7 @@ def main(argv: list[str]) -> int:
             which.add_argument("--ref")
             which.add_argument("--pending-release", action="store_true")
             p.add_argument("--own", default="", help="with --pending-release: the commit this run is for. The release of another one is only waited for")
-            p.add_argument("--expect", default="any", help="with --pending-release: the commit it has to be; any other, or none, is a no")
+            p.add_argument("--expect", default="any", help="the commit it has to be; any other, or none, is a no")
         else:
             p.add_argument("--pr", required=True, type=int)
         p.add_argument("--wait", type=float, default=0, help="minutes to wait for checks that are not finished")
@@ -495,6 +497,8 @@ def main(argv: list[str]) -> int:
                 evidence = overridden(gh, a.ref, a.override_reason.strip(), os.environ.get("GITHUB_RUN_ID", "0"), gh.listed())
             else:
                 evidence = publish(gh, a.ref)
+            if a.what == "publish" and a.expect != "any" and evidence["commit"] != a.expect:
+                raise No(f"{a.ref} is {evidence['commit']}, not {a.expect or 'the one named'}", final=True)
             break
         except No as e:
             # A lost runner fails a check too, and it is run again. A release waits for that as long as it waits for anything.

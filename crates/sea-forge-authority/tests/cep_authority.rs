@@ -380,6 +380,149 @@ fn subjects_is_rejected_where_it_has_no_meaning() {
     }
 }
 
+fn enrollment(world: &str, op: &str, digest: Option<&str>) -> Value {
+    let mut req = request(world, op, "device_enrollment", "enroll", "horizon:desk");
+    if let Some(digest) = digest {
+        req["extensions"]["godspeed.authority_request"]["claims"] =
+            json!({ "operation_digest": digest });
+    }
+    req
+}
+
+#[test]
+fn a_device_is_enrolled_only_by_a_rule_of_its_own() {
+    let subject = request("w", "op", "capability", "invoke", "r")["authority"][0]
+        ["subject_actor_ref"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let broad = format!(
+        "{}{}",
+        rule("every-capability", "cognate_capability", ""),
+        rule("every-action", "cognate_action", "")
+    );
+    let named = |who: &str, what: &str| {
+        rule(
+            "phones",
+            "device_enrollment",
+            &format!("    subjects: [\"{who}\"]\n    resources: [\"{what}\"]\n"),
+        )
+    };
+    for (rules, expected) in [
+        (broad.clone(), "deny"),
+        (
+            format!("{broad}{}", named(&subject, "horizon:desk")),
+            "allow",
+        ),
+        (
+            format!("{broad}{}", named("actor:else/where", "horizon:desk")),
+            "deny",
+        ),
+        (
+            format!("{broad}{}", named(&subject, "horizon:other")),
+            "deny",
+        ),
+    ] {
+        let f = fixture(&rules);
+        let req = enrollment(&f.world, "op-enr-1", Some(&digest));
+        assert_eq!(
+            decision_of(&f.service().decide(&req, &caller()).unwrap()),
+            expected,
+            "{rules}"
+        );
+    }
+}
+
+#[test]
+fn a_device_decision_is_about_one_exact_device() {
+    let f = fixture(&rule("r", "cognate_capability", ""));
+    let upper = format!("sha256:{}", "A".repeat(64));
+    let short = format!("sha256:{}", "a".repeat(63));
+    for digest in [None, Some("a"), Some(upper.as_str()), Some(short.as_str())] {
+        let req = enrollment(&f.world, "op-enr-2", digest);
+        assert!(f.service().decide(&req, &caller()).is_err(), "{digest:?}");
+    }
+    assert!(!f.ledger_dir_exists());
+}
+
+#[test]
+fn no_approval_can_enrol_a_device() {
+    // An approval names an operation and a resource. Given for one device, it would fit every other.
+    let f = fixture(&rule(
+        "phones",
+        "device_enrollment",
+        "    subjects: [\"a\"]\n    resources: [\"horizon:desk\"]\n",
+    ));
+    let mut req = enrollment(
+        &f.world,
+        "op-enr-3",
+        Some(&format!("sha256:{}", "b".repeat(64))),
+    );
+    req["extensions"]["godspeed.authority_request"]["approval_id"] = json!("approval-1");
+    let said = f.service().decide(&req, &caller()).unwrap_err().to_string();
+    assert!(
+        said.contains("cannot be used for a device_enrollment"),
+        "{said}"
+    );
+
+    for verdict in ["allow", "escalate"] {
+        let approval = if verdict == "allow" {
+            "    requires_approval: true\n"
+        } else {
+            ""
+        };
+        let yaml = format!(
+            "version: \"0.1\"\nrules:\n{}",
+            rule("r", "device_enrollment", approval)
+                .replace("verdict: allow", &format!("verdict: {verdict}"))
+        );
+        let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&yaml).unwrap();
+        let refused = PolicyAuthorityEngine::new(bundle)
+            .err()
+            .expect(verdict)
+            .to_string();
+        assert!(refused.contains("allows or denies"), "{refused}");
+    }
+}
+
+#[test]
+fn a_device_rule_says_who_and_where_and_leaves_no_approval_behind() {
+    for (extra, loads) in [
+        ("", false),
+        ("    subjects: [\"a\"]\n", false),
+        ("    resources: [\"r\"]\n", false),
+        (
+            "    subjects: [\"a\"]\n    resources: [\"r\"]\n    requires_approval: true\n",
+            false,
+        ),
+        (
+            "    subjects: [\"a\"]\n    resources: [\"r\"]\n    compensating_controls: [audit]\n",
+            false,
+        ),
+        (
+            "    subjects: [\"a\"]\n    resources: [\"r\"]\n    boundary_constraints: { exposure: [local] }\n",
+            false,
+        ),
+        (
+            "    subjects: [\"a\"]\n    resources: [\"r\"]\n    disposition: degraded\n",
+            false,
+        ),
+        (
+            "    subjects: [\"a\"]\n    resources: [\"r\"]\n    expires_at: \"2030-01-01T00:00:00Z\"\n",
+            false,
+        ),
+        ("    subjects: [\"a\"]\n    resources: [\"r\"]\n", true),
+    ] {
+        let yaml = format!(
+            "version: \"0.1\"\nrules:\n{}",
+            rule("r", "device_enrollment", extra)
+        );
+        let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&yaml).unwrap();
+        assert_eq!(PolicyAuthorityEngine::new(bundle).is_ok(), loads, "{extra}");
+    }
+}
+
 #[test]
 fn rules_without_subjects_serialize_exactly_as_before() {
     let b = bundle(&rule("r", "cognate_action", ""));
