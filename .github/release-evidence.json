@@ -1,20 +1,19 @@
 {
   "about": "The checks that must have succeeded on a commit before automation merges or publishes it (.github/actions/verified-commit). Read from main only.",
   "owner": "SPRIME01",
-  "merge": [
-    "gate",
-    "conventional-commit"
-  ],
-  "publish": [
-    "gate"
-  ],
-  "release_files": [
-    ".github/release-please-manifest.json",
-    "CHANGELOG.md",
-    "Cargo.lock",
-    "Cargo.toml",
-    "crates/*/Cargo.toml"
-  ],
+  "merge": {
+    "ci.yml": [
+      "gate"
+    ],
+    "pr-title.yml": [
+      "conventional-commit"
+    ]
+  },
+  "publish": {
+    "ci.yml": [
+      "gate"
+    ]
+  },
   "test_images": {
     "openshell-live.yml": "pushes the derived images its own live test boots; no product artifact"
   }

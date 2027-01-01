@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import fnmatch
 import json
 import os
 import pathlib
@@ -46,48 +45,95 @@ class No(Exception):
 # ── The rule. Nothing here talks to anything, so that every refusal can be tested. ──────────────────────────────────────────
 
 
-def named(listed: object, moment: str) -> list[str]:
-    names = listed.get(moment) if isinstance(listed, dict) else None
-    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+def named(listed: object, moment: str) -> list[tuple[str, str]]:
+    """The jobs that have to succeed, each with the workflow file it belongs to. A name by itself is anybody's to use."""
+    asked = listed.get(moment) if isinstance(listed, dict) else None
+    ok = isinstance(asked, dict) and asked and all(re.fullmatch(r"[\w.-]+\.ya?ml", str(f)) and isinstance(n, list) and n and all(isinstance(x, str) and x.strip() for x in n) for f, n in asked.items())
+    if not ok:
         raise No(f"{LIST} names no checks for '{moment}'", final=True)
-    return names
+    return [(f, n) for f, names in asked.items() for n in names]
 
 
-def checks_passed(names: list[str], runs: list[dict], sha: str) -> list[dict]:
-    """The newest result of each named check, which must be a success on `sha` itself. Only GitHub Actions is heard."""
+def of(run: dict) -> str:
+    return str(run.get("path", "")).split("@")[0].removeprefix(".github/workflows/")
+
+
+def newest(runs: list[dict]) -> dict:
+    return max(runs, key=lambda r: (r.get("run_number") or 0, r.get("run_attempt") or 0, r.get("id") or 0))
+
+
+def checks_passed(asked: list[tuple[str, str]], runs: list[dict], jobs_of, sha: str, event: str, branch: str | None = None) -> list[dict]:
+    """Each named job succeeded in the newest run of its own workflow on `sha`. Runs and jobs are GitHub's own record: unlike a
+    check or a status, nobody who holds a token can write one."""
     seen = []
-    for name in names:
-        mine = [r for r in runs if r.get("name") == name and r.get("head_sha") == sha and (r.get("app") or {}).get("slug") == "github-actions"]
+    for file, name in asked:
+        mine = [r for r in runs if of(r) == file and r.get("head_sha") == sha and r.get("event") == event and (branch is None or r.get("head_branch") == branch)]
         if not mine:
-            raise No(f"'{name}' has no result on {sha[:12]} yet")
-        if any(r.get("status") != "completed" for r in mine):
-            raise No(f"'{name}' is not finished")
-        last = max(mine, key=lambda r: (r.get("started_at") or "", r.get("id") or 0))
-        if last.get("conclusion") != "success":
-            raise No(f"'{name}' ended as {last.get('conclusion')}", final=True)
-        seen.append({"check": name, "conclusion": "success", "id": last.get("id"), "url": last.get("html_url"), "completed_at": last.get("completed_at")})
+            raise No(f"{file} has not run on {sha[:12]} yet")
+        run = newest(mine)
+        jobs = [j for j in jobs_of(run) if j.get("name") == name]
+        if not jobs:
+            raise No(f"'{name}' has no result in {file} yet", final=run.get("status") == "completed")
+        for j in jobs:
+            if j.get("status") != "completed":
+                raise No(f"'{name}' is not finished")
+            if j.get("conclusion") != "success":
+                raise No(f"'{name}' ended as {j.get('conclusion')}", final=True)
+        seen.append({"check": name, "workflow": file, "conclusion": "success", "run": run.get("id"), "url": jobs[0].get("html_url"), "completed_at": jobs[0].get("completed_at")})
     return seen
 
 
-def all_finished(runs: list[dict], suites: list[dict]) -> None:
+def all_finished(runs: list[dict], others: list[dict]) -> None:
+    """Nothing else failed or still runs: the newest run of every workflow, and the newest check of every other app."""
+    groups: dict = {}
     for r in runs:
+        groups.setdefault((of(r), r.get("event")), []).append(r)
+    last: dict = {}
+    for r in sorted(others, key=lambda r: (r.get("started_at") or "", r.get("id") or 0)):
+        last[((r.get("app") or {}).get("slug"), r.get("name"))] = r
+    for what, r in [(k[0], newest(v)) for k, v in groups.items()] + [(k[1], v) for k, v in last.items()]:
         if r.get("status") != "completed":
-            raise No(f"'{r.get('name')}' is not finished")
+            raise No(f"'{what}' is not finished")
         if r.get("conclusion") not in ("success", "skipped", "neutral"):
-            raise No(f"'{r.get('name')}' ended as {r.get('conclusion')}", final=True)
-    for s in suites:
-        if (s.get("app") or {}).get("slug") == "github-actions" and s.get("status") != "completed":
-            raise No("GitHub Actions has not finished with this commit")
+            raise No(f"'{what}' ended as {r.get('conclusion')}", final=True)
 
 
-def only_a_release(pr: dict, files: list[str], listed: dict) -> bool:
-    """The change a release bot makes: version numbers and the changelog. Everything in it was reviewed when it was merged."""
-    allowed = listed.get("release_files")
-    return bool(files) and isinstance(allowed, list) and (pr.get("user") or {}).get("type") == "Bot" and str((pr.get("head") or {}).get("ref", "")).startswith("release-please--") \
-        and (pr["head"].get("repo") or {}).get("full_name") == (pr["base"].get("repo") or {}).get("full_name") and all(any(fnmatch.fnmatchcase(f, a) for a in allowed) for f in files)
+VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 
 
-def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict]) -> dict:
+def changed(patch: str) -> tuple[list[str], list[str]]:
+    lines = patch.splitlines()
+    return [x[1:] for x in lines if x.startswith("-")], [x[1:] for x in lines if x.startswith("+")]
+
+
+def only_versions(files: list[dict]) -> bool:
+    """Every line that changed, outside the changelogs, changed in nothing but a version, from and to what the release manifest says."""
+    manifest = next((f for f in files if f["filename"].endswith("release-please-manifest.json")), None)
+    if not manifest or not manifest.get("patch"):
+        return False
+    pairs = {(a, b) for old, new in zip(*changed(manifest["patch"])) for a, b in zip(VERSION.findall(old), VERSION.findall(new))}
+    for f in files:
+        if f["filename"].split("/")[-1] == "CHANGELOG.md":
+            continue
+        if f.get("status") != "modified" or not f.get("patch"):
+            return False
+        old, new = changed(f["patch"])
+        if len(old) != len(new) or not old:
+            return False
+        for a, b in zip(old, new):
+            if VERSION.sub("v", a) != VERSION.sub("v", b) or any(x != y and (x, y) not in pairs for x, y in zip(VERSION.findall(a), VERSION.findall(b))):
+                return False
+    return True
+
+
+def only_a_release(pr: dict, files: list[dict]) -> bool:
+    """The change a release bot makes: version numbers and the changelog. Everything in it was reviewed when it was merged. Anyone
+    with write access can add to the bot's branch, so it goes by what changed and not by who opened it."""
+    return bool(files) and (pr.get("user") or {}).get("type") == "Bot" and str((pr.get("head") or {}).get("ref", "")).startswith("release-please--") \
+        and (pr["head"].get("repo") or {}).get("full_name") == (pr["base"].get("repo") or {}).get("full_name") and only_versions(files)
+
+
+def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict], owner: object) -> dict:
     """A finished review of this very commit, with nothing critical or major left open."""
     for t in threads:
         if not t.get("isResolved"):
@@ -97,8 +143,9 @@ def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dic
     bot = [r for r in runs if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha]
     if any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in bot):
         return {"by": REVIEWER, "url": next(r.get("html_url") for r in bot if r.get("conclusion") == "success")}
-    # The list is newest first. Only the last word counts, and it has to say where the review can be read.
-    mine = next((s for s in statuses if s.get("context") == OTHER_REVIEW), None)
+    # Newest first: only the last word counts. A workflow can write a status too, so it has to come from the owner's account, and
+    # it has to say where the review can be read.
+    mine = next((s for s in statuses if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner), None)
     if mine and mine.get("state") == "success" and mine.get("target_url"):
         return {"by": OTHER_REVIEW, "url": mine["target_url"], "says": mine.get("description")}
     state = next((f"{REVIEWER} says: {(r.get('output') or {}).get('title') or r.get('status')}" for r in bot), f"{REVIEWER} has not looked at it")
@@ -147,8 +194,14 @@ class GitHub:
         except (KeyError, TypeError, ValueError) as e:
             raise No(f"{LIST} could not be read", final=True) from e
 
+    def checks(self, sha: str) -> list[dict]:
+        return self.every(f"commits/{sha}/check-runs?filter=latest", "check_runs")
+
     def runs(self, sha: str) -> list[dict]:
-        return self.every(f"commits/{sha}/check-runs?filter=all", "check_runs")
+        return self.every(f"actions/runs?head_sha={sha}", "workflow_runs")
+
+    def jobs(self, run: dict) -> list[dict]:
+        return self.every(f"actions/runs/{int(run['id'])}/jobs?filter=latest", "jobs")
 
     def threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/")
@@ -167,14 +220,19 @@ class GitHub:
                 return out
 
 
-def publish(gh: GitHub, ref: str) -> dict:
+def on_main(gh: GitHub, ref: str) -> tuple[str, str]:
     sha = gh.get(f"commits/{urllib.parse.quote(ref, safe='')}").get("sha", "")
     if not FULL_SHA.fullmatch(sha):
         raise No(f"{ref} is no commit", final=True)
     main = gh.ask(f"repos/{gh.repo}")["default_branch"]
     if gh.get(f"compare/{main}...{sha}").get("status") not in ("identical", "behind"):
         raise No(f"{sha[:12]} is not on {main}", final=True)
-    return {"moment": "publish", "repository": gh.repo, "ref": ref, "commit": sha, "checks": checks_passed(named(gh.listed(), "publish"), gh.runs(sha), sha)}
+    return sha, main
+
+
+def publish(gh: GitHub, ref: str) -> dict:
+    sha, main = on_main(gh, ref)
+    return {"moment": "publish", "repository": gh.repo, "ref": ref, "commit": sha, "checks": checks_passed(named(gh.listed(), "publish"), gh.runs(sha), gh.jobs, sha, "push", main)}
 
 
 def pending(gh: GitHub) -> str | None:
@@ -189,14 +247,18 @@ def overridden(gh: GitHub, ref: str, reason: str, run: str, listed: dict) -> dic
     """The owner may publish without the evidence: with a written reason, and by approving this very run in `release-override`."""
     if len(reason.split()) < 4:
         raise No("an override needs its reason in words", final=True)
-    sha, owner = gh.get(f"commits/{urllib.parse.quote(ref, safe='')}").get("sha", ""), listed.get("owner")
-    if not FULL_SHA.fullmatch(sha) or not owner:
-        raise No(f"{ref} is no commit, or {LIST} names no owner", final=True)
+    (sha, _), owner = on_main(gh, ref), listed.get("owner")
+    if not owner:
+        raise No(f"{LIST} names no owner", final=True)
     yes = [a for a in gh.get(f"actions/runs/{int(run)}/approvals") if a.get("state") == "approved" and (a.get("user") or {}).get("login") == owner
            and any(e.get("name") == OVERRIDE for e in a.get("environments") or [])]
     if not yes:
         raise No(f"only {owner} can override this, by approving the run in the '{OVERRIDE}' environment", final=True)
-    return {"moment": "publish", "repository": gh.repo, "ref": ref, "commit": sha, "checks": [], "overridden": {"by": owner, "reason": reason, "run": int(run)}}
+    try:
+        missing = "nothing" if publish(gh, sha) else ""
+    except No as e:
+        missing = str(e)
+    return {"moment": "publish", "repository": gh.repo, "ref": ref, "commit": sha, "checks": [], "missing": missing, "overridden": {"by": owner, "reason": reason, "run": int(run)}}
 
 
 def merge(gh: GitHub, number: int) -> dict:
@@ -204,35 +266,46 @@ def merge(gh: GitHub, number: int) -> dict:
     sha = pr["head"]["sha"]
     if pr.get("state") != "open" or pr.get("draft"):
         raise No("the pull request is not open for merging", final=True)
-    listed, runs = gh.listed(), gh.runs(sha)
-    checks = checks_passed(named(listed, "merge"), runs, sha)
-    all_finished([r for r in latest(runs) if (r.get("app") or {}).get("slug") != "coderabbitai"], gh.every(f"commits/{sha}/check-suites", "check_suites"))
-    files = [f["filename"] for f in gh.every(f"pulls/{number}/files")]
-    if only_a_release(pr, files, listed):
+    listed, runs, others = gh.listed(), gh.runs(sha), gh.checks(sha)
+    checks = checks_passed(named(listed, "merge"), runs, gh.jobs, sha, "pull_request")
+    all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
+    if only_a_release(pr, gh.every(f"pulls/{number}/files")):
         review = {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
     else:
-        review = reviewed(sha, runs, gh.every(f"commits/{sha}/statuses"), gh.threads(number))
+        review = reviewed(sha, others, gh.every(f"commits/{sha}/statuses"), gh.threads(number), listed.get("owner"))
     return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review}
-
-
-def latest(runs: list[dict]) -> list[dict]:
-    """The newest run of every check, by the app that made it."""
-    newest: dict = {}
-    for r in sorted(runs, key=lambda r: (r.get("started_at") or "", r.get("id") or 0)):
-        newest[((r.get("app") or {}).get("slug"), r.get("name"))] = r
-    return list(newest.values())
 
 
 # ── No job that publishes may go round it. ──────────────────────────────────────────────────────────────────────────────────
 
 PUBLISHES = re.compile(r"gh\s+release\s+(?:create|edit|upload)|cargo\s+publish|(?:npm|pnpm|bun|yarn)\s+publish|twine\s+upload|maturin\s+(?:publish|upload)|uv\s+publish"
                        r"|docker\s+push|action-gh-release|gh-action-pypi-publish|release-please-action", re.I)
-# A command can hide in a script. What a job is allowed to do cannot: these are the keys of the places things are published to.
-KEYS = re.compile(r"CARGO_REGISTRY_TOKEN|crates-io-auth-action|NPM_TOKEN|NODE_AUTH_TOKEN|PYPI_(?:API_)?TOKEN|TWINE_PASSWORD|DOCKER_(?:PASSWORD|TOKEN)")
+# A command can hide in a script. What a job is given cannot: any secret may be the key of a place things are published to.
+SECRET = re.compile(r"secrets\s*(?:\.\s*(?!GITHUB_TOKEN\b)\w+|\[)|toJSON\(\s*secrets|crates-io-auth-action", re.I)
+WRITES = ("contents", "packages", "id-token", "deployments", "attestations")
 ASKS = re.compile(r"^GodSpeedAI/SEA-Forge/\.github/actions/verified-commit@[0-9a-f]{40}$|^\./\.github/actions/verified-commit$")
 
 
 MERGES = re.compile(r"gh\s+pr\s+merge|enable-pull-request-automerge|automerge-action|merge_pull_request|/merge\b.*-X\s*PUT|mergePullRequest", re.I)
+
+
+def demands(condition: str) -> set[str]:
+    """What has to hold whatever else does: the parts that a top-level && joins. With a top-level || nothing has to."""
+    text, parts, depth, quoted, at = re.sub(r"\s+", " ", condition).strip().removeprefix("${{").removesuffix("}}").strip(), [""], 0, False, 0
+    while at < len(text):
+        c = text[at]
+        quoted ^= c == "'"
+        if not quoted:
+            depth += (c == "(") - (c == ")")
+            if depth == 0 and text[at:at + 2] in ("&&", "||"):
+                if text[at:at + 2] == "||":
+                    return set()
+                parts.append("")
+                at += 2
+                continue
+        parts[-1] += c
+        at += 1
+    return {p.strip() for p in parts}
 
 
 def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
@@ -245,11 +318,14 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         """Where in the job it asks for the evidence, in a way that stops the job when the answer is no."""
         if job.get("continue-on-error"):
             return None
-        return next((i for i, s in enumerate(steps(job)) if ASKS.match(str(s.get("uses", ""))) and "if" not in s and not s.get("continue-on-error")), None)
+        at = next((i for i, s in enumerate(steps(job)) if ASKS.match(str(s.get("uses", ""))) and "if" not in s and not s.get("continue-on-error")), None)
+        # A step that runs whatever happened before it runs after a no as well.
+        return None if at is not None and any(re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(s.get("if", ""))) for s in steps(job)[at + 1:]) else at
 
     def only_if_pending(job: dict) -> bool:
         at = asking(job)
-        return at is not None and str((steps(job)[at].get("with") or {}).get("pending-release", "")).lower() not in ("", "false")
+        given = (steps(job)[at].get("with") or {}) if at is not None else {}
+        return str(given.get("pending-release", "")).lower() not in ("", "false") and "expect" not in given
 
     def upkeep(step: dict) -> bool:  # keeping the release's pull request up to date publishes nothing
         return "release-please-action" in str(step.get("uses", "")) and str((step.get("with") or {}).get("skip-github-release", "")).lower() == "true"
@@ -260,13 +336,13 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         if "maturin-action" in str(step.get("uses", "")) and re.search(r"publish|upload", str((step.get("with") or {}).get("command", ""))):
             return True
         text = "\n".join(line for line in str(step.get("run", "")).splitlines() if not line.lstrip().startswith("#") and "--dry-run" not in line)
-        return bool(PUBLISHES.search(f"{step.get('uses', '')}\n{text}") or KEYS.search(json.dumps([step.get("env"), step.get("with"), step.get("uses"), text])))
+        return bool(PUBLISHES.search(f"{step.get('uses', '')}\n{text}") or SECRET.search(json.dumps([step.get("env"), step.get("with"), step.get("uses"), step.get("run")])))
 
     def may_write(job: dict) -> bool:
         p = job.get("permissions", doc.get("permissions"))
-        if p == "write-all":
+        if p is None or p == "write-all":  # what is not said is whatever the repository or the caller gives
             return True
-        kinds = {k for k in ("contents", "packages", "id-token") if isinstance(p, dict) and p.get(k) == "write"}
+        kinds = {k for k in WRITES if isinstance(p, dict) and p.get(k) == "write"}
         if test_images:  # named with its reason in release-evidence.json: it may push images that only tests use, and nothing else
             kinds -= {"packages"}
         return bool(kinds) and not (kinds == {"contents"} and steps(job) and all(upkeep(s) for s in steps(job)))
@@ -275,11 +351,13 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         if any(MERGES.search(f"{s.get('uses', '')}\n{s.get('run', '')}") for s in steps(job)):
             out.append(f"{name}: job '{key}' merges by itself; merging is for `evidence.py merge`")
             continue
-        if job.get("uses"):  # a workflow of its own, where its jobs are looked at
+        called = str(job.get("uses", ""))
+        if called.startswith("./"):  # a workflow of this repository, where its jobs are looked at
             continue
         at = asking(job)
         first = next((i for i, s in enumerate(steps(job)) if publishes(s)), None)
-        if first is None and not may_write(job) and not KEYS.search(json.dumps(job.get("env") or {})):
+        given = SECRET.search(json.dumps([job.get("env"), doc.get("env"), job.get("secrets")])) or job.get("secrets") == "inherit"
+        if first is None and not may_write(job) and not given:
             continue
         if at is not None and not only_if_pending(job) and (first is None or at < first):
             continue
@@ -289,10 +367,11 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
             if asking(jobs.get(g) or {}) is None:
                 continue
             # A condition of one's own can replace "everything needed succeeded", so it has to say so of the guard itself.
-            kept = not re.search(r"always\(\)|cancelled\(\)|failure\(\)", said) or re.search(rf"needs\.{re.escape(g)}\.result\s*==\s*'success'", said)
+            must = demands(said)
+            kept = not re.search(r"always\(\)|cancelled\(\)|failure\(\)", said) or f"needs.{g}.result == 'success'" in must
             # Where there was nothing to release, the guard had nothing to judge. That is no yes.
-            told = not only_if_pending(jobs[g]) or re.search(rf"needs\.{re.escape(g)}\.outputs\.commit\s*!=\s*''", said)
-            ok = ok or bool(kept and told and "||" not in said)
+            told = not only_if_pending(jobs[g]) or f"needs.{g}.outputs.commit != ''" in must
+            ok = ok or (kept and told)
         if not ok:
             out.append(f"{name}: job '{key}' can publish, and does not wait for a job that runs verified-commit")
     return out
@@ -319,7 +398,7 @@ def workflows(folder: str) -> list[str]:
     images, out = listed.get("test_images") or {}, []
     for p in files:
         doc = yaml.safe_load(p.read_text()) or {}
-        out += unguarded(p.name, doc, len(str(images.get(p.name, "")).split()) > 3) + dropped(p.name, doc, listed.get("publish") or [])
+        out += unguarded(p.name, doc, len(str(images.get(p.name, "")).split()) > 3) + dropped(p.name, doc, (listed.get("publish") or {}).get(p.name) or [])
     return out
 
 
@@ -333,6 +412,7 @@ def main(argv: list[str]) -> int:
             which = p.add_mutually_exclusive_group(required=True)
             which.add_argument("--ref")
             which.add_argument("--pending-release", action="store_true")
+            p.add_argument("--expect", default="any", help="with --pending-release: the commit it has to be; any other, or none, is a no")
         else:
             p.add_argument("--pr", required=True, type=int)
         p.add_argument("--wait", type=float, default=0, help="minutes to wait for checks that are not finished")
@@ -353,6 +433,8 @@ def main(argv: list[str]) -> int:
         try:
             if a.what == "publish" and a.pending_release:
                 a.ref = pending(gh)
+                if a.expect != "any" and (not a.ref or a.ref != a.expect):
+                    raise No(f"the release that waits for its tag is {a.ref or 'none'}, not {a.expect or 'the one judged'}", final=True)
                 if a.ref is None:
                     print("no release waits for its tag")
                     return 0

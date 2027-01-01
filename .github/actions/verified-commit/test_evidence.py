@@ -13,15 +13,27 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import evidence as v  # noqa: E402
 
 SHA, OLD = "a" * 40, "b" * 40
-ACTIONS = {"slug": "github-actions"}
 
 
-def run(name="gate", conclusion="success", sha=SHA, status="completed", at="2027-01-01T10:00:00Z", id=1, app=ACTIONS, title=None):
-    return {"name": name, "conclusion": conclusion, "head_sha": sha, "status": status, "started_at": at, "id": id, "app": app, "html_url": f"https://x/{id}", "output": {"title": title}}
+def run(name="gate", conclusion="success", sha=SHA, status="completed", id=1, number=1, attempt=1, file="ci.yml", event=None, branch="main", jobs=None):
+    """A run of a workflow with one job of that name."""
+    job = {"name": name, "conclusion": conclusion, "status": status, "html_url": f"https://x/{id}"}
+    return {"id": id, "run_number": number, "run_attempt": attempt, "path": f".github/workflows/{file}", "event": event, "head_branch": branch, "head_sha": sha,
+            "status": status, "conclusion": conclusion, "jobs": [job] if jobs is None else jobs}
+
+
+def check(name, conclusion="success", sha=SHA, status="completed", app="somebody", title=None):
+    return {"name": name, "conclusion": conclusion, "head_sha": sha, "status": status, "started_at": "2027-01-01T10:00:00Z", "id": 1, "app": {"slug": app}, "html_url": "https://x/c", "output": {"title": title}}
 
 
 def bot(conclusion="success", sha=SHA, status="completed", title="Finished"):
-    return run("CodeRabbit", conclusion, sha, status, app={"slug": "coderabbitai"}, title=title)
+    return check("CodeRabbit", conclusion, sha, status, "coderabbitai", title)
+
+
+CHANGE = [{"filename": "src/a.py", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+RELEASE = [{"filename": ".github/release-please-manifest.json", "status": "modified", "patch": '@@ -1 +1 @@\n-{".": "1.2.3"}\n+{".": "1.3.0"}'},
+           {"filename": "CHANGELOG.md", "status": "modified", "patch": "@@ -1 +1,2 @@\n+## 1.3.0\n+* anything"},
+           {"filename": "Cargo.toml", "status": "modified", "patch": '@@ -3 +3 @@\n [package]\n-version = "1.2.3" # x\n+version = "1.3.0" # x'}]
 
 
 def thread(text, resolved=False):
@@ -33,8 +45,8 @@ class Hub(v.GitHub):
 
     def __init__(self, **say):
         super().__init__("o/r", "")
-        self.say = {"list": {"merge": ["gate"], "publish": ["gate"], "owner": "boss", "release_files": ["CHANGELOG.md"]}, "runs": [run()], "suites": [], "statuses": [], "threads": [],
-                    "compare": "identical", "files": ["src/a.py"], "approvals": [], "pr": {}, **say}
+        self.say = {"list": {"merge": {"ci.yml": ["gate"]}, "publish": {"ci.yml": ["gate"]}, "owner": "boss"}, "runs": [run()], "checks": [], "event": "push", "statuses": [], "threads": [],
+                    "compare": "identical", "files": CHANGE, "approvals": [], "pr": {}, **say}
 
     def listed(self): return self.say["list"]
     def threads(self, number): return self.say["threads"]
@@ -45,10 +57,11 @@ class Hub(v.GitHub):
         if p == "": return {"default_branch": "main"}
         if p.startswith("compare/"): return {"status": self.say["compare"]}
         if p.endswith("/approvals"): return self.say["approvals"]
-        if p.endswith("/check-runs"): return {"check_runs": self.say["runs"]}
-        if p.endswith("/check-suites"): return {"check_suites": self.say["suites"]}
+        if p == "actions/runs": return {"workflow_runs": [{**r, "event": r["event"] or self.say["event"]} for r in self.say["runs"]]}
+        if p.endswith("/jobs"): return {"jobs": next(r["jobs"] for r in self.say["runs"] if str(r["id"]) == p.split("/")[2])}
+        if p.endswith("/check-runs"): return {"check_runs": self.say["checks"]}
         if p.endswith("/statuses"): return self.say["statuses"]
-        if p.endswith("/files"): return [{"filename": f} for f in self.say["files"]]
+        if p.endswith("/files"): return self.say["files"]
         if p.startswith("pulls/"):
             repo = {"full_name": "o/r"}
             return {"state": "open", "draft": False, "user": {"type": "User"}, "head": {"sha": SHA, "ref": "x", "repo": repo}, "base": {"repo": repo}, **self.say["pr"]}
@@ -64,19 +77,32 @@ class Publish(unittest.TestCase):
         got = v.publish(Hub(), "v1")
         self.assertEqual((got["commit"], got["checks"][0]["check"], got["checks"][0]["url"]), (SHA, "gate", "https://x/1"))
 
-    def test_nothing_registered_yet(self): self.no("has no result", runs=[])
+    def test_nothing_has_run_yet(self): self.no("has not run", runs=[])
     def test_one_pending(self): self.no("not finished", runs=[run(status="in_progress", conclusion=None)])
-    def test_run_again_and_not_finished(self): self.no("not finished", runs=[run(), run(status="queued", conclusion=None, id=2, at="2027-01-01T11:00:00Z")])
+    def test_run_again_and_not_finished(self): self.no("not finished", runs=[run(), run(status="queued", conclusion=None, id=2, number=2)])
     def test_every_other_ending(self):
         for end in ("skipped", "cancelled", "neutral", "failure", "timed_out", "stale", "action_required", None): self.no("ended as", runs=[run(conclusion=end)])
-    def test_one_of_the_list_is_missing(self): self.no("'lint' has no result", list={"publish": ["gate", "lint"]})
-    def test_passed_on_another_commit(self): self.no("has no result", runs=[run(sha=OLD)])
-    def test_another_app_of_the_same_name(self): self.no("has no result", runs=[run(app={"slug": "somebody"})])
-    def test_passed_and_then_failed(self): self.no("ended as failure", runs=[run(), run(conclusion="failure", id=2, at="2027-01-01T11:00:00Z")])
+    def test_one_of_the_list_is_missing(self): self.no("'lint' has no result", list={"publish": {"ci.yml": ["gate", "lint"]}})
+    def test_passed_on_another_commit(self): self.no("has not run", runs=[run(sha=OLD)])
+    def test_passed_and_then_failed(self):
+        self.no("ended as failure", runs=[run(), run(conclusion="failure", id=2, number=2)])
+        self.no("ended as failure", runs=[run(conclusion="failure", attempt=2), run(id=9)])
+
+    def test_the_name_alone_proves_nothing(self):
+        """Another workflow, a branch, a pull request or an app can use the name of a check. None of them is the check."""
+        for other in ({"file": "mine.yml"}, {"event": "workflow_dispatch"}, {"event": "pull_request"}, {"branch": "side"}):
+            self.no("has not run", runs=[run(**other)])
+            self.no("ended as failure", runs=[run(conclusion="failure"), run(id=9, number=9, **other)])
+        self.no("has not run", runs=[], checks=[check("gate", app="github-actions"), check("gate")])
+
+    def test_two_jobs_of_one_name_both_count(self):
+        good, bad = run()["jobs"][0], run(conclusion="failure")["jobs"][0]
+        for jobs in ([good, bad], [bad, good]): self.no("ended as failure", runs=[run(jobs=jobs)])
     def test_not_on_main(self):
         for where in ("ahead", "diverged"): self.no("not on main", compare=where)
     def test_no_list(self):
-        for listed in ({}, {"publish": []}, {"publish": "gate"}, {"merge": ["gate"]}, {"publish": [""]}): self.no("names no checks", list=listed)
+        for listed in ({}, {"publish": {}}, {"publish": ["gate"]}, {"publish": {"ci.yml": []}}, {"publish": {"ci.yml": "gate"}}, {"merge": {"ci.yml": ["gate"]}}, {"publish": {"ci.yml": [""]}}, {"publish": {"../ci.yml": ["gate"]}}):
+            self.no("names no checks", list=listed)
     def test_github_cannot_be_reached(self): self.no("could not be read", runs=v.No("GitHub could not be read: TimeoutError"))
 
     def test_an_error_on_the_wire_is_no(self):
@@ -101,8 +127,12 @@ class Pending(unittest.TestCase):
 class Override(unittest.TestCase):
     yes = [{"state": "approved", "user": {"login": "boss"}, "environments": [{"name": "release-override"}]}]
 
-    def ask(self, approvals, reason="the runner is down today"): h = Hub(approvals=approvals); return v.overridden(h, "v1", reason, "7", h.listed())
+    def ask(self, approvals, reason="the runner is down today", **say): h = Hub(approvals=approvals, **say); return v.overridden(h, "v1", reason, "7", h.listed())
     def test_the_owner_with_a_reason(self): self.assertEqual(self.ask(self.yes)["overridden"]["by"], "boss")
+
+    def test_it_says_what_was_missing_and_never_leaves_main(self):
+        self.assertIn("ended as failure", self.ask(self.yes, runs=[run(conclusion="failure")])["missing"])
+        with self.assertRaisesRegex(v.No, "not on main"): self.ask(self.yes, compare="ahead")
 
     def test_nobody_else_and_nothing_less(self):
         for change in ({"state": "rejected"}, {"user": {"login": "agent"}}, {"environments": [{"name": "other"}]}):
@@ -114,40 +144,53 @@ class Override(unittest.TestCase):
 
 class Merge(unittest.TestCase):
     def no(self, why, **say):
-        with self.assertRaisesRegex(v.No, why): v.merge(Hub(**say), 1)
+        with self.assertRaisesRegex(v.No, why): v.merge(Hub(**{"event": "pull_request", **say}), 1)
 
-    def test_checked_and_reviewed(self): self.assertEqual(v.merge(Hub(runs=[run(), bot()]), 1)["review"]["by"], "CodeRabbit")
+    def yes(self, **say): return v.merge(Hub(**{"event": "pull_request", **say}), 1)["review"]
+
+    def test_checked_and_reviewed(self): self.assertEqual(self.yes(checks=[bot()])["by"], "CodeRabbit")
+    def test_a_run_for_something_else_is_not_its_check(self): self.no("has not run", event="push", checks=[bot()])
     def test_no_review(self): self.no("has not looked at it")
     def test_a_review_that_did_not_take_place(self):
-        self.no("Review rate limited", runs=[run(), bot("neutral", title="Review rate limited")])
-        self.no("no finished review", runs=[run(), bot("skipped")])
-        self.no("no finished review", runs=[run(), bot(None, status="queued")])
-    def test_a_stale_review(self): self.no("no finished review", runs=[run(), bot(sha=OLD)])
+        self.no("Review rate limited", checks=[bot("neutral", title="Review rate limited")])
+        self.no("no finished review", checks=[bot("skipped")])
+        self.no("no finished review", checks=[bot(None, status="queued")])
+        self.no("no finished review", checks=[check("CodeRabbit", app="github-actions")])
+    def test_a_stale_review(self): self.no("no finished review", checks=[bot(sha=OLD)])
     def test_open_severe_comment(self):
-        for text in ("🟠 Major", "**Critical**", "[P1] broken"): self.no("is open", runs=[run(), bot()], threads=[thread(text)])
-    def test_minor_or_resolved_comment_may_stay(self): v.merge(Hub(runs=[run(), bot()], threads=[thread("🟡 Minor"), thread("🟠 Major", True)]), 1)
+        for text in ("🟠 Major", "**Critical**", "[P1] broken"): self.no("is open", checks=[bot()], threads=[thread(text)])
+    def test_minor_or_resolved_comment_may_stay(self): self.yes(checks=[bot()], threads=[thread("🟡 Minor"), thread("🟠 Major", True)])
 
-    def test_another_reviewer_has_to_say_where(self):
-        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review"}
-        self.assertEqual(v.merge(Hub(statuses=[said]), 1)["review"]["url"], "https://x/review")
-        self.no("no finished review", statuses=[{**said, "target_url": None}])
+    def test_another_reviewer_speaks_through_the_owner_and_says_where(self):
+        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
+        self.assertEqual(self.yes(statuses=[said])["url"], "https://x/review")
+        for other in ({"target_url": None}, {"creator": {"login": "github-actions[bot]"}}, {"creator": None}): self.no("no finished review", statuses=[{**said, **other}])
         self.no("no finished review", statuses=[{**said, "state": "failure"}, said])
+        self.no("no finished review", statuses=[{**said, "creator": None}], list={"merge": {"ci.yml": ["gate"]}})
 
     def test_something_else_failed_or_still_runs(self):
-        self.no("ended as failure", runs=[run(), bot(), run("extra", "failure")])
-        self.no("not finished", runs=[run(), bot(), run("extra", None, status="queued")])
-        self.no("has not finished", runs=[run(), bot()], suites=[{"app": ACTIONS, "status": "queued"}])
+        for end in ("failure", "cancelled", "timed_out"):
+            self.no("ended as", runs=[run(), run("extra", end, id=2, file="extra.yml")], checks=[bot()])
+            self.no("ended as", checks=[bot(), check("extra", end)])
+        self.no("not finished", runs=[run(), run("extra", None, id=2, file="extra.yml", status="queued")], checks=[bot()])
+        self.no("not finished", checks=[bot(), check("extra", None, status="queued")])
+        self.yes(runs=[run(), run("extra", "failure", id=2, file="extra.yml"), run("extra", id=3, number=2, file="extra.yml")], checks=[bot()])
     def test_closed_or_draft(self):
         self.no("not open", pr={"draft": True}); self.no("not open", pr={"state": "closed"})
 
     def test_only_a_real_release_change_needs_no_review(self):
         repo = {"full_name": "o/r"}
         release = {"user": {"type": "Bot"}, "head": {"sha": SHA, "ref": "release-please--branches--main", "repo": repo}}
-        self.assertEqual(v.merge(Hub(pr=release, files=["CHANGELOG.md"]), 1)["review"]["by"], "nobody")
-        self.no("no finished review", pr=release, files=["CHANGELOG.md", "src/a.py"])
-        self.no("no finished review", pr=release, files=[])
-        self.no("no finished review", pr={**release, "user": {"type": "User"}}, files=["CHANGELOG.md"])
-        self.no("no finished review", pr={**release, "head": {**release["head"], "repo": {"full_name": "other/r"}}}, files=["CHANGELOG.md"])
+        self.assertEqual(self.yes(pr=release, files=RELEASE)["by"], "nobody")
+        for pr in ({"user": {"type": "User"}}, {"head": {**release["head"], "ref": "x"}}, {"head": {**release["head"], "repo": {"full_name": "other/r"}}}): self.no("no finished review", pr={**release, **pr}, files=RELEASE)
+        toml = RELEASE[2]
+        for files in ([], RELEASE[1:], RELEASE + CHANGE, *([*RELEASE[:2], {**toml, **change}] for change in (
+                {"status": "added"}, {"status": "renamed"}, {"patch": None},  # no patch: too large, or not text
+                {"patch": toml["patch"] + '\n+evil = { git = "https://x/evil" }'},
+                {"patch": toml["patch"].replace("+version", "+versions")},
+                {"patch": toml["patch"].replace("1.3.0", "6.6.6")},
+                {"patch": '@@ -9 +9 @@\n-serde = "1.0.1"\n+serde = "1.0.2"'}))):
+            self.no("no finished review", pr=release, files=files)
 
 
 ASK = {"uses": "GodSpeedAI/SEA-Forge/.github/actions/verified-commit@" + "c" * 40}
@@ -155,10 +198,10 @@ PUB = {"run": "gh release create v1"}
 
 
 class Workflows(unittest.TestCase):
-    def bad(self, jobs): return v.unguarded("w.yml", {"jobs": jobs})
+    def bad(self, jobs, **doc): return v.unguarded("w.yml", {"permissions": {"contents": "read"}, "jobs": jobs, **doc})
 
     def test_guarded(self):
-        self.assertEqual(self.bad({"e": {"steps": [ASK]}, "p": {"needs": "e", "steps": [PUB]}, "own": {"steps": [ASK, PUB]}, "b": {"steps": [{"run": "make\n# npm publish\nnpm publish --dry-run"}]}}), [])
+        self.assertEqual(self.bad({"e": {"steps": [ASK]}, "p": {"needs": "e", "steps": [PUB]}, "own": {"steps": [ASK, PUB]}, "b": {"permissions": {"contents": "read"}, "steps": [{"run": "make\n# npm publish\nnpm publish --dry-run"}]}}), [])
         self.assertEqual(self.bad({"e": {"steps": [ASK]}, "p": {"needs": ["e"], "if": "!cancelled() && needs.e.result == 'success'", "steps": [PUB]}}), [])
 
     def test_ways_round_it(self):
@@ -169,12 +212,31 @@ class Workflows(unittest.TestCase):
                      {"e": {"steps": [{"uses": ASK["uses"].split("@")[0] + "@main"}]}, "p": {"needs": "e", "steps": [PUB]}}):
             self.assertEqual(len(self.bad(jobs)), 1, jobs)
 
+    def test_a_step_that_runs_whatever_happened_runs_after_a_no(self):
+        for said in ("always()", "${{ !cancelled() }}", "failure()"): self.assertEqual(len(self.bad({"p": {"steps": [ASK, {**PUB, "if": said}]}})), 1, said)
+
+    def test_what_is_handed_on(self):
+        go = {"steps": [{"run": "./go.sh"}]}
+        self.assertEqual(self.bad({"p": go}), [])
+        self.assertEqual(len(self.bad({"p": go}, env={"KEY": "${{ secrets.ANYTHING }}"})), 1)
+        self.assertEqual(len(self.bad({"p": go}, permissions=None)), 1)
+        self.assertEqual(self.bad({"p": go}, env={"T": "${{ secrets.GITHUB_TOKEN }}"}), [])
+        for job in ({"uses": "other/r/.github/workflows/x.yml@v1", "secrets": "inherit"}, {"uses": "other/r/.github/workflows/x.yml@v1", "permissions": {"contents": "write"}}): self.assertEqual(len(self.bad({"p": job})), 1, job)
+        self.assertEqual(self.bad({"p": {"uses": "./.github/workflows/x.yml", "secrets": "inherit"}}), [])
+        for env in ("${{ secrets.RELEASE_PLEASE_TOKEN }}", "${{ secrets['X'] }}", "${{ toJSON(secrets) }}"): self.assertEqual(len(self.bad({"p": {"steps": [{"run": "./go.sh", "env": {"T": env}}]}})), 1, env)
+
     def test_what_a_job_may_do_counts_and_not_only_what_it_says(self):
-        for job in ({"steps": [{"run": "./scripts/go.sh", "env": {"CARGO_REGISTRY_TOKEN": "x"}}]}, {"env": {"NPM_TOKEN": "x"}, "steps": [{"run": "./go.sh"}]},
+        for job in ({"steps": [{"run": "./scripts/go.sh", "env": {"CARGO_REGISTRY_TOKEN": "${{ secrets.X }}"}}]}, {"env": {"NPM_TOKEN": "${{ secrets.X }}"}, "steps": [{"run": "./go.sh"}]},
                     {"permissions": {"contents": "write"}, "steps": [{"run": "./go.sh"}]}, {"permissions": {"id-token": "write"}, "steps": []}, {"permissions": "write-all", "steps": []}):
             self.assertEqual(len(self.bad({"p": job})), 1, job)
             self.assertEqual(self.bad({"e": {"steps": [ASK]}, "p": {**job, "needs": "e"}}), [], job)
         self.assertEqual(len(v.unguarded("w.yml", {"permissions": {"contents": "write"}, "jobs": {"p": {"steps": [{"run": "./go.sh"}]}}})), 1)
+
+    def test_a_condition_has_to_demand_it(self):
+        yes, e = "needs.e.result == 'success'", {"steps": [ASK]}
+        for said, bad in ((f"${{{{ !cancelled() &&\n  {yes} && (inputs.a || inputs.b) }}}}", 0), (f"!cancelled() && ({yes} || inputs.b)", 1), (f"always() && {yes} || inputs.b", 1),
+                          (f"always() && inputs.x != '{yes.replace(chr(39), chr(39) * 2)}'", 1), (f"always() && !({yes})", 1)):
+            self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": said, "steps": [PUB]}})), bad, said)
 
     def test_no_workflow_merges_by_itself(self):
         for step in ({"run": "gh pr merge 1 --squash"}, {"uses": "peter-evans/enable-pull-request-automerge@v3"}):
@@ -197,6 +259,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(self.bad({"e": {"steps": [*e["steps"], PUB]}})), 1)
         self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": "needs.e.outputs.commit != '' || inputs.force", "steps": [PUB]}})), 1)
         self.assertEqual(self.bad({"e": e, "p": {"needs": "e", "if": "needs.e.outputs.commit != ''", "steps": [PUB]}}), [])
+        self.assertEqual(self.bad({"p": {"steps": [{**ASK, "with": {"pending-release": "true", "expect": "${{ needs.e.outputs.commit }}"}}, PUB]}}), [])
 
     def test_what_counts_as_publishing(self):
         for step in ({"run": "cargo publish -p x"}, {"run": "npm publish"}, {"uses": "pypa/gh-action-pypi-publish@v1"}, {"uses": "googleapis/release-please-action@v4"},
@@ -206,6 +269,11 @@ class Workflows(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
+    def test_only_the_release_that_was_judged(self):
+        for waits, expect, end in ((SHA, SHA, 0), (SHA, "any", 0), (None, "any", 0), (OLD, SHA, 1), (None, SHA, 1), (None, "", 1), (SHA, "", 1)):
+            with unittest.mock.patch.object(v, "GitHub", lambda *_: Hub()), unittest.mock.patch.object(v, "pending", lambda _: waits), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(v.main(["publish", "--repo", "o/r", "--pending-release", "--expect", expect]), end, (waits, expect))
+
     def test_the_actions_run_a_file_that_is_there(self):
         here = pathlib.Path(__file__).parent
         for action in (here, here.parent / "release-guard"):

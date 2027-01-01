@@ -9,6 +9,10 @@ inputs:
     description: "true: judge the merged release pull request that release-please has not tagged yet, in place of `ref`."
     required: false
     default: "false"
+  expect:
+    description: With pending-release, the commit it has to be. Anything else is a no. Ask this way right before tagging, because a job that is run again keeps the old answers of the others.
+    required: false
+    default: any
   wait-minutes:
     description: How long to wait for checks that have not finished. After that the answer is no.
     required: false
@@ -17,6 +21,10 @@ inputs:
     description: The owner's reason for publishing without the evidence. The run also has to be approved in the release-override environment.
     required: false
     default: ""
+  artifact:
+    description: The name the evidence is kept under. Needs to differ where one run asks more than once.
+    required: false
+    default: release-evidence
 outputs:
   commit:
     description: The commit the evidence is about. Empty when pending-release found nothing to release.
@@ -30,6 +38,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         REF: ${{ inputs.ref }}
         PENDING: ${{ inputs.pending-release }}
+        EXPECT: ${{ inputs.expect }}
         WAIT: ${{ inputs.wait-minutes }}
         REASON: ${{ inputs.override-reason }}
       run: |
@@ -37,13 +46,13 @@ runs:
         out="$RUNNER_TEMP/release-evidence.json"
         rm -f "$out"
         which=(--ref "$REF")
-        [ "$PENDING" != true ] || which=(--pending-release)
+        [ "$PENDING" != true ] || which=(--pending-release --expect "$EXPECT")
         python3 -I "$GITHUB_ACTION_PATH/evidence.py" publish --repo "$GITHUB_REPOSITORY" "${which[@]}" --wait "$WAIT" --override-reason "$REASON" --out "$out"
         [ -f "$out" ] || { echo "commit=" >> "$GITHUB_OUTPUT"; exit 0; }
         echo "commit=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$out")" >> "$GITHUB_OUTPUT"
     - if: steps.verify.outputs.commit != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: release-evidence
+        name: ${{ inputs.artifact }}
         path: ${{ runner.temp }}/release-evidence.json
         overwrite: true
