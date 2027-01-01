@@ -1473,3 +1473,10 @@ runs `agent_probe::probe` writes, with the *most recent* probe deciding.
 - Scope: deliberately not done in #213; the ticket's seam is the reference carrier and the
   qualification fact, and inventing a signature scheme (rather than wiring the designated one under
   WP-33) would misstate the guarantee.
+
+## Resolved: Mandate-opened cases omit static `terms.claims` on `InstitutionCase.claims` (Cognate-Workbench `v0.6.2`)
+
+- Observed: 2026-12-30 (during `TWIN-2` live proof against `Cognate-Workbench v0.6.2`, `3a106dea`).
+- Evidence: `src/institutions/mandates.ts:554,1134` writes `claims: m.terms.claims` into `work.open[caseId]` but does not pass `claims: m.terms.claims` into `this.institutions.open(...)`.
+- Impact: Static resource claims declared on a mandate drop out of `derived.resourceUse.resources` once a mandate-opened case leaves the open index (completes or stops). Attributable execution resource use (`derived.resourceUse.tokens`, e.g., `3723` tokens in `TWIN-2`) is unaffected and accurate.
+- Resolved: Workbench commit b8e14c8 (0.6.3) passes `m.terms.claims` to `this.institutions.open(...)`. Read in the source on 2027-01-01; TWIN-2 was not run again.

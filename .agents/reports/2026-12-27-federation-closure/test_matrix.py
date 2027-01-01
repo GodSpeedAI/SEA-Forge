@@ -18,6 +18,9 @@ def copy_closure_dir(dst: Path) -> Path:
     return closure
 
 
+FINAL_REVS = {"sea-forge": "aaaaaaa1", "domainforge": "bbbbbbb2", "cognate-workbench": "ccccccc3", "horizon": "ddddddd4"}
+
+
 def make_all_verified_clean(dst: Path) -> None:
     reqs = json.loads((dst / "requirements.json").read_text())
     assurance = json.loads((dst / "assurance.json").read_text())
@@ -39,10 +42,10 @@ def make_all_verified_clean(dst: Path) -> None:
             "evidence_by": "ci-runner",
             "verified_by": "independent-checker",
             "accepted_by": "owner",
-            "revision": "abc123",
+            "revision": " ".join(FINAL_REVS.values()),
         }
     (dst / "settlement.json").write_text(json.dumps(settlement, indent=1) + "\n")
-    (dst / "defects.json").write_text(json.dumps({"schema_version": 1, "open_material_defects": []}) + "\n")
+    (dst / "defects.json").write_text(json.dumps({"schema_version": 1, "open_material_defects": [], "final_revisions": FINAL_REVS}) + "\n")
 
 
 class MatrixGateTests(unittest.TestCase):
@@ -137,6 +140,89 @@ class MatrixGateTests(unittest.TestCase):
             res = self.run_matrix(d, "report")
             self.assertIn("3. frozen criteria intact: no", res.stdout)
             self.assertIn("PROBLEM the criteria are not frozen", res.stdout)
+
+    def edit_row(self, d: Path, **changes: object) -> None:
+        s = json.loads((d / "settlement.json").read_text())
+        s["DISC-1"].update(changes)
+        (d / "settlement.json").write_text(json.dumps(s, indent=1) + "\n")
+
+    def test_placeholder_implementation_fails_check_ver2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            self.edit_row(d, implementation="-")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("DISC-1: missing or placeholder M2 section 3 field (implementation)", res.stdout)
+
+    def test_missing_role_fails_check_ver4(self) -> None:
+        for role in ("implemented_by", "evidence_by", "verified_by", "accepted_by"):
+            with self.subTest(role), tempfile.TemporaryDirectory() as td:
+                d = copy_closure_dir(Path(td))
+                make_all_verified_clean(d)
+                self.edit_row(d, **{role: None})
+                res = self.run_matrix(d, "check")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(f"DISC-1: VERIFIED needs {role}", res.stdout)
+
+    def test_stale_revision_fails_check_ver5(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            self.edit_row(d, revision="abc123")
+            res = self.run_matrix(d, "check")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("DISC-1: VERIFIED needs revision (final commit SHAs)", res.stdout)
+
+    def test_undeclared_or_partial_final_revisions_fail_check_ver5(self) -> None:
+        for revs in (None, {}, {"sea-forge": "aaaaaaa1"}, {**FINAL_REVS, "horizon": ""}):
+            with self.subTest(revs=revs), tempfile.TemporaryDirectory() as td:
+                d = copy_closure_dir(Path(td))
+                make_all_verified_clean(d)
+                (d / "defects.json").write_text(json.dumps({"open_material_defects": [], "final_revisions": revs}))
+                res = self.run_matrix(d, "check")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("must declare final_revisions", res.stdout)
+                self.assertIn("5. final revision recorded: 0/123", res.stdout)
+
+    def test_report_gives_blocker_attempts_and_next_step_ver5(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = copy_closure_dir(Path(td))
+            make_all_verified_clean(d)
+            self.edit_row(d, status="FAILED", missing="x" * 200 + " END")
+            res = self.run_matrix(d, "report")
+            self.assertIn("blocker: FAILED", res.stdout)
+            self.assertRegex(res.stdout, r"attempts: [1-9]\d* evidence record\(s\): test-ref")
+            self.assertIn("next step: " + "x" * 200 + " END", res.stdout)
+
+    def test_lessons_inventory_requires_real_enforcement_dur2(self) -> None:
+        base = {"id": "L1", "repo": "sea-forge", "source": ".agents/LESSONS.md", "heading": "## Lesson", "summary": "x",
+                "check_type": "test", "test_file": "ok_test.py", "symbol_or_assertion": "test_real", "command": "pytest ok_test.py"}
+        cases = [
+            ({}, None),
+            ({"check_type": "manual-policy"}, "is not an enforced check"),
+            ({"test_file": ".agents/LESSONS.md", "symbol_or_assertion": "## Lesson"}, "cannot be its own check"),
+            ({"symbol_or_assertion": "test_commented"}, "not found in uncommented code"),
+            ({"command": "true"}, "command does not run the named test"),
+            ({"check_type": "workflow"}, "must be a file under .github/workflows/"),
+            ({"check_type": "hook", "symbol_or_assertion": ""}, "no assertion/symbol"),
+        ]
+        for change, expected in cases:
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / ".agents").mkdir()
+                (root / ".agents/LESSONS.md").write_text("## Lesson\n")
+                (root / "ok_test.py").write_text("# def test_commented\ndef test_real():\n    pass\n")
+                inv = root / "inv.json"
+                inv.write_text(json.dumps({"lessons": [{**base, **change}]}))
+                res = subprocess.run(["python3", str(HERE / "verify_lessons_inventory.py"), "--inventory", str(inv),
+                                      "--allow-partial", "--sea-forge", str(root), "--domainforge", str(root / "no-df"),
+                                      "--cognate-workbench", str(root / "no-wb"), "--horizon", str(root / "no-hz")],
+                                     capture_output=True, text=True)
+                if expected is None:
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                else:
+                    self.assertIn(expected, res.stdout)
 
     def test_verify_lessons_inventory_rejects_unmapped_and_missing_file_dur2(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -8,12 +8,13 @@
 
 Status and evidence live in settlement.json, so settling a requirement never touches its criterion.
 """
-import hashlib, json, sys
+import hashlib, json, re, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPOS = HERE.parents[2]
 STATUSES = {"VERIFIED", "IMPLEMENTED BUT UNVERIFIED", "PARTIALLY IMPLEMENTED", "MISSING", "FAILED", "EXTERNALLY BLOCKED"}
+REPO_KEYS = {"sea-forge", "domainforge", "cognate-workbench", "horizon"}
 FIELDS = ("id", "source", "subsystem", "behavior", "criterion", "evidence_required", "method", "depends_on")
 
 # id | source (M1 = original mission section, M2 = closure mission section) | subsystem | observable behavior | acceptance criterion | evidence | method | depends on
@@ -223,6 +224,16 @@ def defect_problems():
     probs = [f"open material defect {d.get('id', '<unnamed>')}: {d.get('summary', '')}" for d in open_defects]
     return probs, open_defects
 
+def declared_final_revisions():
+    """The four final commits named in defects.json, or None. A partial or placeholder declaration is none."""
+    data = load("defects.json", {})
+    revs = data.get("final_revisions") if isinstance(data, dict) else None
+    if not isinstance(revs, dict) or set(revs) != REPO_KEYS:
+        return None
+    if not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{7,40}", v) for v in revs.values()):
+        return None
+    return revs
+
 def assurance_problems(i, s, need):
     """Each needed kind has evidence of its own. One kind never stands in for another."""
     out, have = [], {}
@@ -265,6 +276,9 @@ def main():
     attributed_ok = 0
     revision_aligned = 0
     blockers = []
+    final_revs = declared_final_revisions()
+    if final_revs is None:
+        problems.append(f"defects.json must declare final_revisions as one commit SHA for each of {', '.join(sorted(REPO_KEYS))}")
     for r in rows():
         s = settled.get(r["id"], {"status": "MISSING"})
         if s["status"] not in STATUSES:
@@ -273,20 +287,28 @@ def main():
         problems += wrong
         for k in lacks:
             lacking.setdefault(k, []).append(r["id"])
-        # VER-2: 11 M2 section 3 fields (8 frozen fields + implementation, status, evidence).
-        eleven_present = all(k in r for k in FIELDS) and all(k in s for k in ("implementation", "status", "evidence"))
+        # VER-2: 11 M2 section 3 fields (8 frozen fields + meaningful implementation, status, evidence).
+        impl = str(s.get("implementation") or "").strip()
+        impl_ok = bool(impl) and impl.lower() not in {"-", "tbd", "todo", "n/a", "none"}
+        eleven_present = all(k in r for k in FIELDS) and impl_ok and all(k in s for k in ("implementation", "status", "evidence"))
         if not eleven_present:
-            problems.append(f"{r['id']}: missing one of the 11 M2 section 3 fields")
+            problems.append(f"{r['id']}: missing or placeholder M2 section 3 field" + (" (implementation)" if not impl_ok else ""))
         roles_ok = all(s.get(k) for k in ("implemented_by", "evidence_by", "verified_by", "accepted_by")) and bool(approver)
         independent_ok = bool(s.get("verified_by")) and s.get("verified_by") != s.get("implemented_by")
         if roles_ok and independent_ok:
             attributed_ok += 1
-        if s.get("revision"):
+        rev_text = str(s.get("revision") or "")
+        rev_ok = bool(final_revs) and all(sha in rev_text for sha in final_revs.values())
+        if rev_ok:
             revision_aligned += 1
         if s["status"] == "VERIFIED":
             if lacks:
                 problems.append(f"{r['id']}: VERIFIED without {', '.join(lacks)}")
             missing = [k for k in ("implementation", "evidence", "implemented_by", "evidence_by", "verified_by", "accepted_by", "revision") if not s.get(k)]
+            if not impl_ok and "implementation" not in missing:
+                missing.append("implementation (non-placeholder)")
+            if not rev_ok:
+                missing.append("revision (final commit SHAs)")
             if not approver:
                 missing.append("criterion_approved_by (FROZEN.json)")
             if missing:
@@ -298,7 +320,8 @@ def main():
                 "id": r["id"],
                 "status": s["status"],
                 "missing_assurance": lacks,
-                "evidence_count": len(s.get("evidence", [])),
+                "attempts": [str(e.get("ref")) for e in s.get("evidence", []) if isinstance(e, dict) and e.get("ref")],
+                "missing": str(s.get("missing") or "").strip(),
             })
         counts.setdefault(s["status"], []).append(r["id"])
     total = len(rows())
@@ -317,7 +340,13 @@ def main():
     print(f"  6. open material defects: {'unknown' if open_defects is None else len(open_defects)}")
     print(f"  7. incomplete blockers listed: {len(blockers)} requirement(s), {0 if open_defects is None else len(open_defects)} open defect(s)")
     if cmd == "report" and blockers:
-        print(f"incomplete report: {len(blockers)} requirements remain (see settlement.json, defects.json, and verify/verdicts.json for per-clause blockers, attempts, and remaining steps)")
+        print(f"incomplete report: {len(blockers)} requirements remain:")
+        for b in blockers:
+            blocker = b["status"] + (f", lacks {', '.join(b['missing_assurance'])}" if b["missing_assurance"] else "")
+            print(f"  - {b['id']}")
+            print(f"      blocker: {blocker}")
+            print(f"      attempts: {len(b['attempts'])} evidence record(s)" + (": " + "; ".join(b["attempts"]) if b["attempts"] else ""))
+            print(f"      next step: {b['missing'] or 'NOT RECORDED'}")
     for p in problems:
         print("PROBLEM", p)
     if cmd == "check" and (problems or len(counts.get("VERIFIED", [])) != total):
