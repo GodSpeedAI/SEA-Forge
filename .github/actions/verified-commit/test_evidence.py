@@ -322,6 +322,15 @@ class Command(unittest.TestCase):
             with unittest.mock.patch.object(v, "GitHub", lambda *_: Hub()), unittest.mock.patch.object(v, "pending", lambda _: waits), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(v.main(["publish", "--repo", "o/r", "--pending-release", "--expect", expect]), end, (waits, expect))
 
+    def test_a_tag_that_moved_to_another_commit_is_a_no(self):
+        for expect, end in ((SHA, 0), ("any", 0), (OLD, 1), ("", 1)):
+            self.assertEqual(self.ends(Hub(), "--ref", "v1", "--expect", expect)[0], end, expect)
+
+    def test_the_action_hands_over_everything_it_is_given(self):
+        text = (pathlib.Path(__file__).parent / "action.yml").read_text()
+        call = next(line for line in text.splitlines() if "evidence.py\" publish" in line)
+        for name in ("EXPECT", "WAIT", "REASON"): self.assertIn(f'"${name}"', call)
+
     def test_the_actions_run_a_file_that_is_there(self):
         here = pathlib.Path(__file__).parent
         for action in (here, here.parent / "release-guard"):

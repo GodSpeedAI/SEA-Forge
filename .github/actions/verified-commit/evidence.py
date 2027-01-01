@@ -463,7 +463,7 @@ def main(argv: list[str]) -> int:
             which.add_argument("--ref")
             which.add_argument("--pending-release", action="store_true")
             p.add_argument("--own", default="", help="with --pending-release: the commit this run is for. The release of another one is only waited for")
-            p.add_argument("--expect", default="any", help="with --pending-release: the commit it has to be; any other, or none, is a no")
+            p.add_argument("--expect", default="any", help="the commit it has to be; any other, or none, is a no")
         else:
             p.add_argument("--pr", required=True, type=int)
         p.add_argument("--wait", type=float, default=0, help="minutes to wait for checks that are not finished")
@@ -497,6 +497,8 @@ def main(argv: list[str]) -> int:
                 evidence = overridden(gh, a.ref, a.override_reason.strip(), os.environ.get("GITHUB_RUN_ID", "0"), gh.listed())
             else:
                 evidence = publish(gh, a.ref)
+            if a.what == "publish" and a.expect != "any" and evidence["commit"] != a.expect:
+                raise No(f"{a.ref} is {evidence['commit']}, not {a.expect or 'the one named'}", final=True)
             break
         except No as e:
             # A lost runner fails a check too, and it is run again. A release waits for that as long as it waits for anything.
