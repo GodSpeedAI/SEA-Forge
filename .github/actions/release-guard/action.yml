@@ -6,4 +6,4 @@ runs:
     - shell: bash
       run: |
         set -euo pipefail
-        /usr/bin/python3 "$GITHUB_ACTION_PATH/../verified-commit/verify.py" workflows .github/workflows
+        /usr/bin/python3 "$GITHUB_ACTION_PATH/../verified-commit/evidence.py" workflows .github/workflows

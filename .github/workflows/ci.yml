@@ -19,10 +19,11 @@ on:
 permissions:
   contents: read
 
-# Cancel obsolete runs on the same PR. Push-to-main runs are never cancelled
-# (a separate group) so a post-merge verification never gets dropped.
+# Cancel obsolete runs on the same PR. Every push to main has a group of its own:
+# of the runs that wait in one group GitHub keeps only the last, and a release
+# commit whose run was dropped could never be proved.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

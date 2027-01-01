@@ -5,9 +5,9 @@ One rule for every repository, for the jobs that publish and for the scripts tha
 never an answer: a check that is missing, unfinished, skipped, cancelled, or that ran on another commit counts as no, and so does
 an answer that could not be read.
 
-  verify.py publish   --repo O/R --ref REF | --pending-release [--wait MINUTES] [--out FILE]
-  verify.py merge     --repo O/R --pr N    [--wait MINUTES] [--out FILE]
-  verify.py workflows DIR        every job that publishes must need one that runs `publish`
+  evidence.py publish   --repo O/R --ref REF | --pending-release [--wait MINUTES] [--out FILE]
+  evidence.py merge     --repo O/R --pr N    [--wait MINUTES] [--out FILE]
+  evidence.py workflows DIR        every job that publishes must need one that runs `publish`
 
 The checks a repository asks for are named in .github/release-evidence.json on its default branch, never in the change that is
 being judged. Exit: 0 yes, 1 no, 2 the question itself is wrong.
@@ -273,7 +273,7 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
 
     for key, job in jobs.items():
         if any(MERGES.search(f"{s.get('uses', '')}\n{s.get('run', '')}") for s in steps(job)):
-            out.append(f"{name}: job '{key}' merges by itself; merging is for `verify.py merge`")
+            out.append(f"{name}: job '{key}' merges by itself; merging is for `evidence.py merge`")
             continue
         if job.get("uses"):  # a workflow of its own, where its jobs are looked at
             continue
@@ -298,15 +298,29 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
     return out
 
 
+def dropped(name: str, doc: dict, checks: list[str]) -> list[str]:
+    """Of the runs that wait in one group GitHub keeps only the last. A release commit whose run was dropped can never be proved."""
+    on = doc.get("on", doc.get(True)) or {}
+    jobs = doc.get("jobs") or {}
+    if not ("push" in on and any((j.get("name") or k) in checks for k, j in jobs.items())):
+        return []
+    groups = [c.get("group", "") if isinstance(c, dict) else str(c) for c in [doc.get("concurrency"), *(j.get("concurrency") for j in jobs.values())] if c]
+    return [f"{name}: runs for main share the group '{g}', so one that waits can be dropped; put github.sha in it" for g in groups if "github.sha" not in g and "github.run_id" not in g]
+
+
 def workflows(folder: str) -> list[str]:
     import yaml  # only this command needs it, and every GitHub runner has it
 
     files = sorted(p for p in pathlib.Path(folder).iterdir() if p.suffix in (".yml", ".yaml"))
     if not files:
         raise No(f"there are no workflows in {folder}", final=True)
-    listed = pathlib.Path(folder).parent / "release-evidence.json"
-    images = (json.loads(listed.read_text()).get("test_images") or {}) if listed.exists() else {}
-    return [line for p in files for line in unguarded(p.name, yaml.safe_load(p.read_text()) or {}, len(str(images.get(p.name, "")).split()) > 3)]
+    at = pathlib.Path(folder).parent / "release-evidence.json"
+    listed = json.loads(at.read_text()) if at.exists() else {}
+    images, out = listed.get("test_images") or {}, []
+    for p in files:
+        doc = yaml.safe_load(p.read_text()) or {}
+        out += unguarded(p.name, doc, len(str(images.get(p.name, "")).split()) > 3) + dropped(p.name, doc, listed.get("publish") or [])
+    return out
 
 
 def main(argv: list[str]) -> int:

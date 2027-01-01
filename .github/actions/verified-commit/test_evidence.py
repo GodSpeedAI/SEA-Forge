@@ -3,13 +3,14 @@ import io
 import contextlib
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
-from unittest import mock
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-import verify as v  # noqa: E402
+import evidence as v  # noqa: E402
 
 SHA, OLD = "a" * 40, "b" * 40
 ACTIONS = {"slug": "github-actions"}
@@ -80,8 +81,8 @@ class Publish(unittest.TestCase):
 
     def test_an_error_on_the_wire_is_no(self):
         for broken in (TimeoutError(), OSError("down")):
-            with mock.patch("urllib.request.urlopen", side_effect=broken), self.assertRaises(v.No): v.publish(v.GitHub("o/r", ""), "v1")
-        with mock.patch("urllib.request.urlopen", return_value=contextlib.nullcontext(io.BytesIO(b"<html>"))), self.assertRaises(v.No): v.publish(v.GitHub("o/r", ""), "v1")
+            with unittest.mock.patch("urllib.request.urlopen", side_effect=broken), self.assertRaises(v.No): v.publish(v.GitHub("o/r", ""), "v1")
+        with unittest.mock.patch("urllib.request.urlopen", return_value=contextlib.nullcontext(io.BytesIO(b"<html>"))), self.assertRaises(v.No): v.publish(v.GitHub("o/r", ""), "v1")
 
 
 class Pending(unittest.TestCase):
@@ -184,6 +185,12 @@ class Workflows(unittest.TestCase):
         self.assertEqual(v.unguarded("w.yml", {"jobs": {"p": job}}, True), [])
         self.assertEqual(len(v.unguarded("w.yml", {"jobs": {"p": {**job, "permissions": {"packages": "write", "contents": "write"}}}}, True)), 1)
 
+    def test_a_run_for_main_is_never_dropped(self):
+        def bad(group, on="push", name="gate"): return v.dropped("w.yml", {"on": {on: {}}, "concurrency": {"group": group}, "jobs": {"g": {"name": name}}}, ["gate"])
+        self.assertEqual(len(bad("ci-${{ github.ref }}")), 1)
+        self.assertEqual(bad("ci-${{ github.event_name == 'push' && github.sha || github.ref }}") + bad("ci-${{ github.ref }}", on="pull_request") + bad("x", name="other"), [])
+        self.assertEqual(len(v.dropped("w.yml", {True: ["push"], "concurrency": "ci", "jobs": {"gate": {}}}, ["gate"])), 1)
+
     def test_nothing_to_release_is_no_yes(self):
         e = {"steps": [{**ASK, "with": {"pending-release": "${{ inputs.tag == '' }}"}}]}
         self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "steps": [PUB]}})), 1)
@@ -199,12 +206,17 @@ class Workflows(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
+    def test_the_actions_run_a_file_that_is_there(self):
+        here = pathlib.Path(__file__).parent
+        for action in (here, here.parent / "release-guard"):
+            for name in re.findall(r"\$GITHUB_ACTION_PATH/(\S+?\.py)", (action / "action.yml").read_text()): self.assertTrue((action / name).resolve().is_file(), name)
+
     def test_exit_codes_and_record(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(v, "GitHub", lambda *_: Hub()), contextlib.redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(v, "GitHub", lambda *_: Hub()), contextlib.redirect_stdout(io.StringIO()):
             out = pathlib.Path(d, "e.json")
             self.assertEqual(v.main(["publish", "--repo", "o/r", "--ref", "v1", "--out", str(out)]), 0)
             self.assertEqual(json.loads(out.read_text())["commit"], SHA)
-        with mock.patch.object(v, "GitHub", lambda *_: Hub(runs=[])), contextlib.redirect_stdout(io.StringIO()) as said:
+        with unittest.mock.patch.object(v, "GitHub", lambda *_: Hub(runs=[])), contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(v.main(["publish", "--repo", "o/r", "--ref", "v1"]), 1)
             self.assertIn("NO:", said.getvalue())
 
