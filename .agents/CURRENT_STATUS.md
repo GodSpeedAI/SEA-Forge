@@ -1,12 +1,12 @@
 # Current Status
 
 **Status revision:** 670
-**Recorded At:** 2027-01-01T22:26:50Z
+**Recorded At:** 2027-01-01T22:35:39Z
 **Stage:** SEA-Forge can decide whether a phone may be enrolled (Horizon #184)
-**Summary:** A new operation kind, device_enrollment: no rule about capabilities or actions matches it, an allow rule names subjects and resources and can carry nothing else (an independent review found that conditions were dropped silently), and a request must carry the digest of the exact device. The release checker now refuses when an open review thread cannot be read to its end.
+**Summary:** A new operation kind, device_enrollment: no rule about capabilities or actions matches it, an allow rule names subjects and resources and can carry nothing else (an independent review found that conditions were dropped silently), and a request must carry the digest of the exact device. The release checker now refuses when an open review thread cannot be read to its end. One link in old evidence pointed at a path on one machine, which kept GitHub from unpacking this repository as an action; it is relative now and a test refuses such links.
 **Verified:**
 - cargo test -p sea-forge-authority: every test binary passed (cep_authority: 42)
-- test_evidence.py: 51 passed
+- test_evidence.py: 52 passed
 - Horizon's client against this server: 5 live tests passed, among them a real yes replayed for another phone (refused)
 **Limits:**
 - the new release flow has not published anything yet; its first real run is the next release

@@ -4,6 +4,7 @@ import contextlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -365,6 +366,17 @@ class WholeThreads(unittest.TestCase):
         with self.assertRaises(v.No): self.read(True)
         self.assertEqual(len(self.read(True, resolved=True)), 1)
         self.assertEqual(len(self.read(False)), 1)
+
+
+class UsableElsewhere(unittest.TestCase):
+    def test_every_link_in_the_repository_leads_to_something_in_it(self):
+        """Other repositories run these actions, and GitHub unpacks this whole repository for them. One link that leads nowhere there stops every job that uses them."""
+        root = pathlib.Path(__file__).resolve().parents[3]
+        links = [root / e.split("\t", 1)[1] for e in subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, text=True, check=True).stdout.split("\0") if e.startswith("120000 ")]
+        for link in links:
+            target = link.readlink()
+            self.assertFalse(target.is_absolute(), f"{link} is an absolute link")
+            self.assertTrue((link.parent / target).resolve(strict=True).is_relative_to(root), f"{link} leads out of the repository")
 
 
 if __name__ == "__main__":
