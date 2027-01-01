@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.4](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.3...v0.14.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **server:** release server locks on drop; pin installer to current releases ([#358](https://github.com/GodSpeedAI/SEA-Forge/issues/358)) ([ddab58e](https://github.com/GodSpeedAI/SEA-Forge/commit/ddab58ecc88e112e4ed3bde007c84138c1aa0fb6))
+
 ## [0.14.3](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.2...v0.14.3) (2026-12-31)
 
 
