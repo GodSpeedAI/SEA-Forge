@@ -1,0 +1,9 @@
+name: release guard
+description: Fails when a job that can publish does not wait for verified-commit. Run it in CI after checkout.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        /usr/bin/python3 "$GITHUB_ACTION_PATH/../verified-commit/verify.py" workflows .github/workflows
