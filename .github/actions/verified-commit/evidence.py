@@ -106,7 +106,7 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 def replaced(patch: str) -> list[tuple[str, str]] | None:
     """The lines that were replaced where they stood, old and new. None when the patch does anything else: adds, deletes or moves."""
     pairs, old, new = [], [], []
-    for line in [*patch.splitlines(), "@@"]:
+    for line in [*patch.split("\n"), "@@"]:
         if line.startswith("-") and not new:
             old.append(line[1:])
         elif line.startswith("+"):
@@ -349,7 +349,8 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
     jobs, out = doc.get("jobs") or {}, []
 
     def steps(job: dict) -> list[dict]:
-        return [s for s in job.get("steps") or [] if isinstance(s, dict)]
+        # GitHub reads the names of inputs in any case.
+        return [{**s, "with": {str(k).lower(): x for k, x in (s.get("with") or {}).items()}} for s in job.get("steps") or [] if isinstance(s, dict)]
 
     def asking(job: dict) -> int | None:
         """Where in the job it asks for the evidence, in a way that stops the job when the answer is no."""
@@ -359,7 +360,7 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         # `./` is the checker as it stands in the files that were checked out. They have to be those of this run, and untouched: the
         # checker of the commit that is judged would judge itself.
         if at is not None and str(steps(job)[at]["uses"]).startswith("./"):
-            if any(not CHECKOUT.match(str(s.get("uses", ""))) or {"ref", "repository", "path"} & set(s.get("with") or {}) for s in steps(job)[:at]):
+            if any(not CHECKOUT.match(str(s.get("uses", ""))) or set(s["with"]) - {"persist-credentials", "fetch-depth", "fetch-tags"} for s in steps(job)[:at]):
                 return None
         # A step with a status function of its own may run after a no as well.
         return None if at is not None and any(STATUS.search(str(s.get("if", ""))) for s in steps(job)[at + 1:]) else at

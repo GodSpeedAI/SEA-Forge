@@ -209,7 +209,7 @@ class Merge(unittest.TestCase):
                 {"status": "added"}, {"status": "renamed"}, {"patch": None},  # no patch: too large, or not text
                 {"patch": toml["patch"] + '\n+evil = { git = "https://x/evil" }'},
                 {"patch": toml["patch"].replace("+version", "+versions")},
-                {"patch": toml["patch"].replace("1.3.0", "6.6.6")},
+                {"patch": toml["patch"].replace("1.3.0", "6.6.6")}, *({"patch": toml["patch"] + end + "fn evil() {}"} for end in "\f\r\v\x1c\x85\u2028"),
                 {"patch": "@@ -1,3 +1,3 @@\n-authorize()?;\n effect();\n+authorize()?;\n log();"},  # moved
                 {"patch": "@@ -1 +1 @@\n-authorize()?;\n+authorize()?;"}, {"patch": toml["patch"] + "\n@@ -9,2 +9,1 @@\n-authorize()?;\n effect();"},
                 {"patch": "@@ -1,2 +1,2 @@\n-a 1.2.3\n-b 1.2.3\n+b 1.3.0\n+a 1.3.0"},
@@ -247,7 +247,7 @@ class Workflows(unittest.TestCase):
 
     def test_the_commit_that_is_judged_does_not_bring_its_own_judge(self):
         own, out = {"uses": "./.github/actions/verified-commit"}, {"uses": "actions/checkout@v4"}
-        for before, bad in (([out], 0), ([{**out, "with": {"persist-credentials": False}}], 0), ([{**out, "with": {"ref": "${{ inputs.tag }}"}}], 1), ([{**out, "with": {"repository": "a/b"}}], 1), ([out, {"run": "./x.sh"}], 1)):
+        for before, bad in (([out], 0), ([{**out, "with": {"persist-credentials": False}}], 0), ([{**out, "with": {"ref": "${{ inputs.tag }}"}}], 1), ([{**out, "with": {"repository": "a/b"}}], 1), ([{**out, "with": {"Ref": "${{ inputs.tag }}"}}], 1), ([{**out, "with": {"something": "new"}}], 1), ([out, {"run": "./x.sh"}], 1)):
             self.assertEqual(len(self.bad({"p": {"steps": [*before, own, PUB]}})), bad, before)
             self.assertEqual(len(self.bad({"e": {"steps": [*before, own]}, "p": {"needs": "e", "steps": [PUB]}})), bad, before)
         self.assertEqual(self.bad({"p": {"steps": [{**out, "with": {"ref": "${{ inputs.tag }}"}}, ASK, PUB]}}), [])
@@ -301,6 +301,7 @@ class Workflows(unittest.TestCase):
         e = {"steps": [{**ASK, "with": {"pending-release": "${{ inputs.tag == '' }}"}}]}
         self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "steps": [PUB]}})), 1)
         self.assertEqual(len(self.bad({"e": {"steps": [*e["steps"], PUB]}})), 1)
+        self.assertEqual(len(self.bad({"e": {"steps": [{**ASK, "with": {"Pending-Release": "true"}}, PUB]}})), 1)
         self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": "needs.e.outputs.commit != '' || inputs.force", "steps": [PUB]}})), 1)
         for said in ("needs.e.outputs.commit != '' && ${{ inputs.x }}", "${{ needs.e.outputs.commit != '' && inputs.x }} && ${{ inputs.y }}"): self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": said, "steps": [PUB]}})), 1, said)
         self.assertEqual(self.bad({"e": e, "p": {"needs": "e", "if": "needs.e.outputs.commit != ''", "steps": [PUB]}}), [])
