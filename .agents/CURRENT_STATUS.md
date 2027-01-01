@@ -5,7 +5,7 @@
 **Stage:** Nothing is published or merged by automation without evidence for that commit (#361)
 **Summary:** One checker (.github/actions/verified-commit) says yes with the evidence or no with the reason; release-please.yml tags and publishes only after it; a guard in CI refuses any job that can publish without it, or a workflow that merges by itself. The names of the checks are read from main.
 **Verified:**
-- test_evidence.py: 49 passed
+- test_evidence.py: 50 passed
 - the guard refused release-please.yml before the change and accepts it after
 - asked of real history: refuses Workbench #180, #182 and SEA-Forge #360 (no finished review or failed checks), accepts v0.14.4
 **Limits:**

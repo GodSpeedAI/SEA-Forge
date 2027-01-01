@@ -157,6 +157,7 @@ class Merge(unittest.TestCase):
         self.no("has the same commit", checks=[bot()], others=[twin])
         self.yes(checks=[bot()], others=[{**twin, "head": {"sha": OLD}}, {**twin, "number": 1}])
         self.no("has not run", checks=[bot()], events=[{"event": "base_ref_changed", "created_at": "2027-01-01T11:00:00Z"}])
+        self.no("has not run", checks=[bot()], events=[{"event": "automatic_base_change_succeeded", "created_at": "2027-01-01T11:00:00Z"}])
         self.yes(checks=[bot()], events=[{"event": "base_ref_changed", "created_at": "2027-01-01T09:00:00Z"}])
         self.no("has not run", checks=[bot()], runs=[run(branch="side")])
         repo = {"full_name": "o/r"}
@@ -209,8 +210,13 @@ class Merge(unittest.TestCase):
                 {"patch": toml["patch"] + '\n+evil = { git = "https://x/evil" }'},
                 {"patch": toml["patch"].replace("+version", "+versions")},
                 {"patch": toml["patch"].replace("1.3.0", "6.6.6")},
+                {"patch": "@@ -1,3 +1,3 @@\n-authorize()?;\n effect();\n+authorize()?;\n log();"},  # moved
+                {"patch": "@@ -1 +1 @@\n-authorize()?;\n+authorize()?;"}, {"patch": toml["patch"] + "\n@@ -9,2 +9,1 @@\n-authorize()?;\n effect();"},
+                {"patch": "@@ -1,2 +1,2 @@\n-a 1.2.3\n-b 1.2.3\n+b 1.3.0\n+a 1.3.0"},
+                {"status": "renamed", "filename": "docs/CHANGELOG.md", "previous_filename": "tests/security.rs"},
                 {"patch": '@@ -9 +9 @@\n-serde = "1.0.1"\n+serde = "1.0.2"'}))):
             self.no("no finished review", pr=release, files=files, **say)
+        self.no("changes what checks it", pr=release, files=[*RELEASE, {**toml, "filename": ".github/workflows/ci.yml"}], **say)
 
 
 ASK = {"uses": "GodSpeedAI/SEA-Forge/.github/actions/verified-commit@" + "c" * 40}
@@ -239,6 +245,13 @@ class Workflows(unittest.TestCase):
         go, out = {"run": "./release.sh"}, {"uses": "actions/checkout@v4"}
         for steps, bad in (([go, ASK], 1), ([out, go, ASK], 1), ([ASK, go], 0), ([out, ASK, go], 0)): self.assertEqual(len(self.bad({"p": {"permissions": {"contents": "write"}, "steps": steps}})), bad, steps)
 
+    def test_the_commit_that_is_judged_does_not_bring_its_own_judge(self):
+        own, out = {"uses": "./.github/actions/verified-commit"}, {"uses": "actions/checkout@v4"}
+        for before, bad in (([out], 0), ([{**out, "with": {"persist-credentials": False}}], 0), ([{**out, "with": {"ref": "${{ inputs.tag }}"}}], 1), ([{**out, "with": {"repository": "a/b"}}], 1), ([out, {"run": "./x.sh"}], 1)):
+            self.assertEqual(len(self.bad({"p": {"steps": [*before, own, PUB]}})), bad, before)
+            self.assertEqual(len(self.bad({"e": {"steps": [*before, own]}, "p": {"needs": "e", "steps": [PUB]}})), bad, before)
+        self.assertEqual(self.bad({"p": {"steps": [{**out, "with": {"ref": "${{ inputs.tag }}"}}, ASK, PUB]}}), [])
+
     def test_what_is_handed_on(self):
         self.assertEqual(len(self.bad({"p": {"container": {"env": {"T": "${{ secrets.X }}"}}, "steps": [{"run": "./go.sh"}]}})), 1)
         go = {"steps": [{"run": "./go.sh"}]}
@@ -248,7 +261,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(self.bad({"p": go}, env={"T": "${{ secrets.GITHUB_TOKEN }}"}), [])
         for job in ({"uses": "other/r/.github/workflows/x.yml@v1", "secrets": "inherit"}, {"uses": "other/r/.github/workflows/x.yml@v1", "permissions": {"contents": "write"}}): self.assertEqual(len(self.bad({"p": job})), 1, job)
         self.assertEqual(self.bad({"p": {"uses": "./.github/workflows/x.yml", "secrets": "inherit"}}), [])
-        for env in ("${{ secrets.RELEASE_PLEASE_TOKEN }}", "${{ secrets['X'] }}", "${{ toJSON(secrets) }}"): self.assertEqual(len(self.bad({"p": {"steps": [{"run": "./go.sh", "env": {"T": env}}]}})), 1, env)
+        for env in ("${{ secrets.RELEASE_PLEASE_TOKEN }}", "${{ secrets['X'] }}", "${{ toJSON(secrets) }}", "${{ join(secrets.*) }}"): self.assertEqual(len(self.bad({"p": {"steps": [{"run": "./go.sh", "env": {"T": env}}]}})), 1, env)
 
     def test_what_a_job_may_do_counts_and_not_only_what_it_says(self):
         for job in ({"steps": [{"run": "./scripts/go.sh", "env": {"CARGO_REGISTRY_TOKEN": "${{ secrets.X }}"}}]}, {"env": {"NPM_TOKEN": "${{ secrets.X }}"}, "steps": [{"run": "./go.sh"}]},

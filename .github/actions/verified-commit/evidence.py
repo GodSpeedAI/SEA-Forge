@@ -98,30 +98,44 @@ def all_finished(runs: list[dict], others: list[dict]) -> None:
             raise No(f"'{what}' ended as {r.get('conclusion')}", final=True)
 
 
+# What decides what is checked.
+CHECKING = re.compile(r"\.github/(?:workflows|actions)/|\.github/release-evidence\.json$")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 
 
-def changed(patch: str) -> tuple[list[str], list[str]]:
-    lines = patch.splitlines()
-    return [x[1:] for x in lines if x.startswith("-")], [x[1:] for x in lines if x.startswith("+")]
+def replaced(patch: str) -> list[tuple[str, str]] | None:
+    """The lines that were replaced where they stood, old and new. None when the patch does anything else: adds, deletes or moves."""
+    pairs, old, new = [], [], []
+    for line in [*patch.splitlines(), "@@"]:
+        if line.startswith("-") and not new:
+            old.append(line[1:])
+        elif line.startswith("+"):
+            new.append(line[1:])
+        elif not line.startswith("\\"):  # "\ No newline at end of file" says nothing about a line
+            if len(old) != len(new):
+                return None
+            pairs += zip(old, new)
+            old, new = [line[1:]] if line.startswith("-") else [], []
+    return pairs
 
 
 def only_versions(files: list[dict]) -> bool:
-    """Every line that changed, outside the changelogs, changed in nothing but a version, from and to what the release manifest says."""
+    """Every line that changed, outside the changelogs, was replaced by itself with another version, from and to what the release
+    manifest says. Nothing that decides what is checked is among them."""
     manifest = next((f for f in files if f["filename"].endswith("release-please-manifest.json")), None)
-    if not manifest or not manifest.get("patch"):
+    told = replaced((manifest or {}).get("patch") or "")
+    if not told:
         return False
-    pairs = {(a, b) for old, new in zip(*changed(manifest["patch"])) for a, b in zip(VERSION.findall(old), VERSION.findall(new))}
+    steps = {(a, b) for old, new in told for a, b in zip(VERSION.findall(old), VERSION.findall(new)) if a != b}
     for f in files:
-        if f["filename"].split("/")[-1] == "CHANGELOG.md":
+        if f.get("status") == "modified" and f["filename"].split("/")[-1] == "CHANGELOG.md":
             continue
-        if f.get("status") != "modified" or not f.get("patch"):
+        pairs = replaced(f.get("patch") or "")
+        if f.get("status") != "modified" or not pairs or CHECKING.match(f["filename"]):
             return False
-        old, new = changed(f["patch"])
-        if len(old) != len(new) or not old:
-            return False
-        for a, b in zip(old, new):
-            if VERSION.sub("v", a) != VERSION.sub("v", b) or any(x != y and (x, y) not in pairs for x, y in zip(VERSION.findall(a), VERSION.findall(b))):
+        for old, new in pairs:
+            was, now = VERSION.findall(old), VERSION.findall(new)
+            if old == new or VERSION.sub("v", old) != VERSION.sub("v", new) or any(a != b and (a, b) not in steps for a, b in zip(was, now)):
                 return False
     return True
 
@@ -263,9 +277,6 @@ def overridden(gh: GitHub, ref: str, reason: str, run: str, listed: dict) -> dic
     return {"moment": "publish", "repository": gh.repo, "ref": ref, "commit": sha, "checks": [], "missing": missing, "overridden": {"by": owner, "reason": reason, "run": int(run)}}
 
 
-CHECKING = re.compile(r"\.github/(?:workflows|actions)/|\.github/release-evidence\.json$")
-
-
 def merge(gh: GitHub, number: int) -> dict:
     pr = gh.get(f"pulls/{number}")
     sha = pr["head"]["sha"]
@@ -280,7 +291,7 @@ def merge(gh: GitHub, number: int) -> dict:
         if other["number"] != number and other["head"]["sha"] == sha and other["base"]["ref"] != main:
             raise No(f"#{other['number']} has the same commit and goes to {other['base']['ref']}; its runs cannot be told from this one's", final=True)
     listed, runs, others = gh.listed(), gh.runs(sha), gh.checks(sha)
-    moved = max((e.get("created_at") or "" for e in gh.every(f"issues/{number}/events") if e.get("event") == "base_ref_changed"), default="")
+    moved = max((e.get("created_at") or "" for e in gh.every(f"issues/{number}/events") if "base" in str(e.get("event"))), default="")
     mine = [r for r in runs if (r.get("created_at") or "") > moved]
     checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
@@ -297,7 +308,7 @@ def merge(gh: GitHub, number: int) -> dict:
 PUBLISHES = re.compile(r"gh\s+release\s+(?:create|edit|upload)|cargo\s+publish|(?:npm|pnpm|bun|yarn)\s+publish|twine\s+upload|maturin\s+(?:publish|upload)|uv\s+publish"
                        r"|docker\s+push|action-gh-release|gh-action-pypi-publish|release-please-action", re.I)
 # A command can hide in a script. What a job is given cannot: any secret may be the key of a place things are published to.
-SECRET = re.compile(r"secrets\s*(?:\.\s*(?!GITHUB_TOKEN\b)\w+|\[)|toJSON\(\s*secrets|crates-io-auth-action", re.I)
+SECRET = re.compile(r"secrets\s*(?:\.\s*(?!GITHUB_TOKEN\b)[\w*]+|\[)|toJSON\(\s*secrets|crates-io-auth-action", re.I)
 WRITES = ("contents", "packages", "id-token", "deployments", "attestations")
 ASKS = re.compile(r"^GodSpeedAI/SEA-Forge/\.github/actions/verified-commit@[0-9a-f]{40}$|^\./\.github/actions/verified-commit$")
 
@@ -345,6 +356,11 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         if job.get("continue-on-error"):
             return None
         at = next((i for i, s in enumerate(steps(job)) if ASKS.match(str(s.get("uses", ""))) and "if" not in s and not s.get("continue-on-error")), None)
+        # `./` is the checker as it stands in the files that were checked out. They have to be those of this run, and untouched: the
+        # checker of the commit that is judged would judge itself.
+        if at is not None and str(steps(job)[at]["uses"]).startswith("./"):
+            if any(not CHECKOUT.match(str(s.get("uses", ""))) or {"ref", "repository", "path"} & set(s.get("with") or {}) for s in steps(job)[:at]):
+                return None
         # A step with a status function of its own may run after a no as well.
         return None if at is not None and any(STATUS.search(str(s.get("if", ""))) for s in steps(job)[at + 1:]) else at
 
