@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.4...v0.15.0) (2027-01-01)
+
+
+### Features
+
+* **authority:** decide whether a device may be enrolled ([#364](https://github.com/GodSpeedAI/SEA-Forge/issues/364)) ([27d0d5d](https://github.com/GodSpeedAI/SEA-Forge/commit/27d0d5d2e2415d53f083ef0d9466a7980d9ad938))
+* **ci:** nothing is published or merged without evidence for that commit ([#362](https://github.com/GodSpeedAI/SEA-Forge/issues/362)) ([14de3cc](https://github.com/GodSpeedAI/SEA-Forge/commit/14de3cc8a2d1f3cf835227e64ad91bef5460ec2d))
+
 ## [0.14.4](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.3...v0.14.4) (2027-01-01)
 
 
