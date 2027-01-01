@@ -1714,9 +1714,26 @@ fn check_socket_path_length(socket_path: &Path) -> Result<(), ForgeError> {
     )))
 }
 
+/// A held advisory lock, released explicitly on drop.
+///
+/// Closing the file is not enough: the lock belongs to the open file, and a
+/// child started by any thread holds a copy of it until it execs, so the lock
+/// would outlive its owner for that long (#302). A killed process never runs
+/// this; the kernel releases the lock when the last copy closes.
+#[derive(Debug)]
+struct OwnedLock(std::fs::File);
+
+impl Drop for OwnedLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "release server lock");
+        }
+    }
+}
+
 /// Take an exclusive lifetime lock for the cell root. A socket override must
 /// not let two servers mutate the same ledgers through different socket paths.
-fn lock_cell_root(root: &Path) -> Result<std::fs::File, ForgeError> {
+fn lock_cell_root(root: &Path) -> Result<OwnedLock, ForgeError> {
     std::fs::create_dir_all(root).map_err(|e| ForgeError::io("create server cell root", e))?;
     let lock_path = root.join(".server.lock");
     let lock_file = std::fs::OpenOptions::new()
@@ -1727,7 +1744,7 @@ fn lock_cell_root(root: &Path) -> Result<std::fs::File, ForgeError> {
         .open(&lock_path)
         .map_err(|e| ForgeError::io("open server cell lock", e))?;
     match lock_file.try_lock() {
-        Ok(()) => Ok(lock_file),
+        Ok(()) => Ok(OwnedLock(lock_file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(ForgeError::io(
             format!(
                 "another sea-forge server already owns cell {}",
@@ -1774,7 +1791,7 @@ fn validate_socket_destination(socket_path: &Path) -> Result<(), ForgeError> {
 ///
 /// The returned handle must stay in scope for as long as the server runs;
 /// dropping it releases the lock.
-fn lock_socket_path(socket_path: &Path) -> Result<std::fs::File, ForgeError> {
+fn lock_socket_path(socket_path: &Path) -> Result<OwnedLock, ForgeError> {
     let lock_path = suffixed(socket_path, ".lock")?;
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)
@@ -1788,7 +1805,7 @@ fn lock_socket_path(socket_path: &Path) -> Result<std::fs::File, ForgeError> {
         .open(&lock_path)
         .map_err(|e| ForgeError::io("open server socket lock", e))?;
     match lock_file.try_lock() {
-        Ok(()) => Ok(lock_file),
+        Ok(()) => Ok(OwnedLock(lock_file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(ForgeError::io(
             format!(
                 "another sea-forge server is already listening on {}",

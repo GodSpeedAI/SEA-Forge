@@ -18,3 +18,10 @@ It cannot prove durable capability by itself. Full-spec promotion must consume
 independent, reliability-weighted declarations and require evidence of variation,
 recovery, and reduced orchestration burden; otherwise identical successes can
 manufacture confidence without demonstrating transfer or resilience.
+
+## 2027-01-01: Unlock flocks explicitly in multithreaded processes
+
+Closing a locked file does not release its `flock` while any copy of the open
+file exists, and a child spawned by another thread holds one until it execs. A
+relock right after drop then fails with "already owned". Call `File::unlock` on
+drop. Evidence: #302; test `dropping_the_owner_releases_its_locks_despite_an_inherited_copy`.

@@ -300,3 +300,21 @@ fn a_second_server_cannot_own_the_same_cell_root() {
         "released with its owner"
     );
 }
+
+/// A child process started by any thread holds a copy of the lock's open file until it execs. The owner
+/// letting go must release the lock even while such a copy is still open (#302). `try_clone` is that copy,
+/// held open on purpose so the outcome does not depend on timing.
+#[test]
+fn dropping_the_owner_releases_its_locks_despite_an_inherited_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("server.sock");
+    let cell = lock_cell_root(root.path()).unwrap();
+    let cell_copy = cell.0.try_clone().unwrap();
+    drop(cell);
+    lock_cell_root(root.path()).expect("the cell root is free once its owner is gone");
+    let listener = lock_socket_path(&socket).unwrap();
+    let listener_copy = listener.0.try_clone().unwrap();
+    drop(listener);
+    lock_socket_path(&socket).expect("the socket path is free once its owner is gone");
+    drop((cell_copy, listener_copy));
+}

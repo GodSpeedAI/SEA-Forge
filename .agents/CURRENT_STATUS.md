@@ -1,25 +1,23 @@
 # Current Status
 
-**Status revision:** 665
-**Recorded At:** 2026-12-31T20:05:00Z
-**Stage:** Use minimum DomainForge 0.25.x semver and gate slow cross-platform PR lanes
-**Summary:** Switched sea-forge-domainforge from exact =0.25.1 to >=0.25.1,<0.26.0 with is_supported_domainforge_version() and unit tests, gated ci.yml macos lane on non-platform PRs via scope.platform_changed (keeping main and platform PRs full), and scoped portability.yml pull_request trigger to platform/sandbox/packaging paths (keeping push to main full).
+**Status revision:** 666
+**Recorded At:** 2027-01-01T04:06:11Z
+**Stage:** Server locks released on drop (#302); installer pins at current releases (#149)
+**Summary:** A child started by any thread holds a copy of the server lock file until it execs, so closing the lock on drop did not release it at once; both server locks are now unlocked explicitly on drop. Installer manifest pins sea-forge v0.14.3 and domainforge v0.25.1.
 **Verified:**
-- scripts/check-agent-context.sh (passed)
-- just no-async-kernel (passed)
-- cargo test -p sea-forge-domainforge (passed)
-- cargo clippy -p sea-forge-domainforge --all-targets -- -D warnings (passed)
-- cargo fmt --check -p sea-forge-domainforge (passed)
+- standalone flock reproduction beside spawning threads: 5095/20000 relocks failed with close only, 0/20000 with explicit unlock (Linux x86_64)
+- sh scripts/install/test-install.sh (43 passed, 0 failed) and shellcheck -S warning (clean)
+- real install.sh --all on Linux x86_64 in a scratch HOME (all six assets verified; sea-forge 0.14.3, domainforge 0.25.1)
+- aarch64 sea-forge and domainforge archives match SHA256SUMS and contain the listed binaries
 **Limits:**
+- Rust tests not run before push: build worker disk guard (2.1 GiB free); PR CI is the Rust verification
+- #149 phone passkey test over tailscale serve is NOT_RUN and needs the owner
 - Federation closure remains incomplete (never call complete until matrix.py check passes at 123/123 with 0 open material defects)
 - 3 open material defects remain in .agents/reports/2026-12-27-federation-closure/defects.json: DEF-RELEASE-PINS, DEF-LIVE-PROOFS, DEF-INDEPENDENT-RECHECKS
-- 2 host-network CLOSED_PORT=1 tests in sea-forge-server timed out locally because this host drops port 1; CI verifies them on Linux runners
-**Next:** Merge this PR once CI is green, wait for main push CI, publish v0.14.3, then open Cognate-Workbench combined optimization + v0.14.3 lockstep PR.
+**Next:** Merge this PR after CI is green; free disk on the build worker.
 **Evidence:**
-- `crates/sea-forge-domainforge/Cargo.toml`
-- `crates/sea-forge-domainforge/src/lib.rs`
-- `crates/sea-forge-domainforge/tests/conformance_m0_domainforge.rs`
-- `.github/workflows/ci.yml`
-- `.github/workflows/portability.yml`
-**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/318
-**Ledger:** `.agents/OBSERVED_DEBT.md`
+- `crates/sea-forge-server/src/lib.rs`
+- `crates/sea-forge-server/src/admission_crash_tests.rs`
+- `scripts/install/manifest.tsv`
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/302
+**Ledger:** `.agents/LESSONS.md`
