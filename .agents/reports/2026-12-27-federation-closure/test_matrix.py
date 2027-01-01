@@ -195,6 +195,77 @@ class MatrixGateTests(unittest.TestCase):
             self.assertRegex(res.stdout, r"attempts: [1-9]\d* evidence record\(s\): test-ref")
             self.assertIn("next step: " + "x" * 200 + " END", res.stdout)
 
+    def test_malformed_defects_json_still_reports(self) -> None:
+        for text in ("{", "[]"):
+            with self.subTest(text), tempfile.TemporaryDirectory() as td:
+                d = copy_closure_dir(Path(td))
+                (d / "defects.json").write_text(text)
+                res = self.run_matrix(d, "report")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("6. open material defects: unknown", res.stdout)
+                self.assertRegex(res.stdout, "PROBLEM defects.json (could not be parsed|must be an object)")
+
+    def test_commits_match_whole_tokens_from_their_start_ver5(self) -> None:
+        long = {k: v + "e" * 32 for k, v in FINAL_REVS.items()}
+        cases = [
+            (" ".join(long.values()), True),
+            (" ".join(f"({v})" for v in FINAL_REVS.values()), True),
+            (" ".join("12" + v + "ab" * 15 for v in FINAL_REVS.values()), False),
+            (" ".join("12" + v for v in FINAL_REVS.values()), False),
+            (" ".join(v + "zz" for v in FINAL_REVS.values()), False),
+        ]
+        for revision, ok in cases:
+            with self.subTest(revision=revision), tempfile.TemporaryDirectory() as td:
+                d = copy_closure_dir(Path(td))
+                make_all_verified_clean(d)
+                self.edit_row(d, revision=revision)
+                res = self.run_matrix(d, "check")
+                self.assertEqual(res.returncode == 0, ok, res.stdout[-2000:])
+
+    def lessons_problems(self, root: Path, name: str, body: str, **change: str) -> str:
+        entry = {"id": "L1", "repo": "sea-forge", "source": ".agents/LESSONS.md", "heading": "## Lesson", "summary": "x",
+                 "check_type": "test", "test_file": name, "symbol_or_assertion": "test_real",
+                 "command": f"pytest {name}", **change}
+        (root / ".agents").mkdir(exist_ok=True)
+        (root / ".agents/LESSONS.md").write_text("## Lesson\n")
+        (root / name).write_text(body)
+        (root / "inv.json").write_text(json.dumps({"lessons": [entry]}))
+        return subprocess.run(["python3", str(HERE / "verify_lessons_inventory.py"), "--inventory", str(root / "inv.json"),
+                               "--allow-partial", "--sea-forge", str(root), "--domainforge", str(root / "no-df"),
+                               "--cognate-workbench", str(root / "no-wb"), "--horizon", str(root / "no-hz")],
+                              capture_output=True, text=True).stdout
+
+    def test_lessons_command_must_invoke_a_runner_dur2(self) -> None:
+        cases = [
+            ("pytest ok_test.py", True),
+            ("test -f ok_test.py && pytest ok_test.py", True),
+            ("RUST_LOG=1 cargo test --lib test_real", True),
+            ("test -f ok_test.py", False),
+            ("echo ok_test.py", False),
+            ("echo pytest ok_test.py", False),
+            ("true # ok_test.py", False),
+            ("true # && pytest ok_test.py", False),
+            ("grep -q test_real ok_test.py", False),
+        ]
+        for command, ok in cases:
+            with self.subTest(command), tempfile.TemporaryDirectory() as td:
+                out = self.lessons_problems(Path(td), "ok_test.py", "def test_real():\n    pass\n", command=command)
+                self.assertEqual("command does not run" not in out, ok, out)
+
+    def test_lessons_assertion_inside_block_comment_is_not_enforcement_dur2(self) -> None:
+        cases = [
+            ("a.rs", "/*\n#[test]\nfn test_real() {}\n*/\n", False),
+            ("a.rs", "/* /* x */\nfn test_real() {}\n*/\n", False),
+            ("a.rs", '#[test] fn test_real() {}\n', True),
+            ("a.test.ts", "/*\ntest('test_real', f);\n*/\n", False),
+            ("a.test.ts", "const g = 'src/**/*.ts';\ntest('test_real', f);\n", True),
+            ("a.py", '''"""\ndef test_real(): pass\n"""\n''', False),
+        ]
+        for name, body, ok in cases:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as td:
+                out = self.lessons_problems(Path(td), name, body)
+                self.assertEqual("not found in uncommented code" not in out, ok, out)
+
     def test_lessons_inventory_requires_real_enforcement_dur2(self) -> None:
         base = {"id": "L1", "repo": "sea-forge", "source": ".agents/LESSONS.md", "heading": "## Lesson", "summary": "x",
                 "check_type": "test", "test_file": "ok_test.py", "symbol_or_assertion": "test_real", "command": "pytest ok_test.py"}

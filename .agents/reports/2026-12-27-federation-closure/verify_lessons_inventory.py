@@ -2,11 +2,81 @@
 """Verify DUR-2 recurring-lessons inventory covers every recorded lesson and points to real checks."""
 import argparse
 import json
+import re
+import shlex
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_SEA_ROOT = HERE.parents[2]
+
+
+TEST_RUNNERS = (("cargo", "test"), ("cargo", "nextest", "run"), ("bun", "test"), ("go", "test"),
+                ("pytest",), ("python", "-m", "pytest"), ("python3", "-m", "pytest"),
+                ("python", "-m", "unittest"), ("python3", "-m", "unittest"))
+C_LIKE = {".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go"}
+
+
+def runs_check(cmd: str, check_type: str, test_file: str, needle: str) -> bool:
+    """One rule: a segment of the command invokes a known runner on the check's file or filter.
+
+    A test is run by a test runner. A workflow or hook runs in CI or git, so its command may
+    instead grep that the assertion is still in the file.
+    """
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if set(token) <= set("&|;()"):
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    runners = TEST_RUNNERS if check_type == "test" else TEST_RUNNERS + (("grep",),)
+    stem = Path(test_file).name.split(".")[0]
+    for words in segments:
+        while words and re.match(r"[A-Za-z_]\w*=", words[0]):
+            words = words[1:]
+        runner = next((r for r in runners if tuple(words[: len(r)]) == r), None)
+        if runner is None:
+            continue
+        args = words[len(runner):]
+        paths = [a.split("::")[0].removeprefix("./") for a in args]
+        if test_file in paths or (needle and needle in args):
+            return True
+        if runner[0] == "cargo" and ("--test", stem) in zip(args, args[1:]):
+            return True
+    return False
+
+
+def code_only(text: str, suffix: str) -> str:
+    """The file without its comments, for the languages checks are written in."""
+    if suffix not in C_LIKE:
+        if suffix == ".py":
+            text = re.sub(r'''(?s)("""|\'\'\').*?\1''', "\n", text)
+        return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    # Strings are matched too, so that a comment marker inside one is not taken for a comment.
+    char = r"'(?:\\.|[^'\\\n])'" if suffix == ".rs" else r"'(?:\\.|[^'\\\n])*'"
+    lexeme = re.compile(r'r(#*)"(?s:.*?)"\1|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|' + char + r"|//[^\n]*|/\*")
+    kept, pos = [], 0
+    while match := lexeme.search(text, pos):
+        kept.append(text[pos:match.start()])
+        pos = match.end()
+        if match.group() == "/*":
+            depth = 1
+            while depth and (mark := re.compile(r"/\*|\*/").search(text, pos)):
+                # Only Rust nests block comments.
+                depth += -1 if mark.group() == "*/" else int(suffix == ".rs")
+                pos = mark.end()
+            if depth:
+                pos = len(text)
+            kept.append("\n")
+        elif not match.group().startswith("//"):
+            kept.append(match.group())
+    return "".join(kept) + text[pos:]
 
 
 def check_inventory(inventory_path: Path, repo_roots: dict[str, Path], allow_partial: bool = False) -> list[str]:
@@ -35,8 +105,6 @@ def check_inventory(inventory_path: Path, repo_roots: dict[str, Path], allow_par
 
         check_type = entry.get("check_type", "")
         cmd = str(entry.get("command", "")).strip()
-        if check_type in ("test", "workflow", "hook") and cmd.startswith("test -f "):
-            problems.append(f"{lid}: check_type '{check_type}' must not use a bare file-existence command: {cmd}")
         if check_type == "test" and not entry.get("symbol_or_assertion"):
             problems.append(f"{lid}: check_type 'test' requires a non-empty symbol_or_assertion")
 
@@ -81,9 +149,9 @@ def check_inventory(inventory_path: Path, repo_roots: dict[str, Path], allow_par
             problems.append(f"{lid}: the lesson text cannot be its own check")
         if not needle:
             problems.append(f"{lid}: no assertion/symbol names what is enforced")
-        elif not any(needle in line and not line.lstrip().startswith(("#", "//", "*", "/*")) for line in tf.read_text(errors="replace").splitlines()):
+        elif needle not in code_only(tf.read_text(errors="replace"), tf.suffix):
             problems.append(f"{lid}: assertion/symbol {needle!r} not found in uncommented code of {repo}:{entry['test_file']}")
-        if check_type == "test" and tf.name.split(".")[0] not in cmd and needle not in cmd:
+        if check_type in ("test", "workflow", "hook") and not runs_check(cmd, check_type, entry["test_file"], needle):
             problems.append(f"{lid}: command does not run the named test: {cmd}")
         if check_type == "workflow" and not entry["test_file"].startswith(".github/workflows/"):
             problems.append(f"{lid}: a workflow check must be a file under .github/workflows/")

@@ -218,6 +218,8 @@ def defect_problems():
         data = json.loads(path.read_text())
     except Exception as exc:
         return [f"defects.json could not be parsed: {exc}"], None
+    if not isinstance(data, dict):
+        return ["defects.json must be an object"], None
     open_defects = data.get("open_material_defects")
     if not isinstance(open_defects, list):
         return ["defects.json must contain open_material_defects list"], None
@@ -226,13 +228,21 @@ def defect_problems():
 
 def declared_final_revisions():
     """The four final commits named in defects.json, or None. A partial or placeholder declaration is none."""
-    data = load("defects.json", {})
+    try:
+        data = load("defects.json", {})
+    except ValueError:
+        return None  # defect_problems reports the parse error
     revs = data.get("final_revisions") if isinstance(data, dict) else None
     if not isinstance(revs, dict) or set(revs) != REPO_KEYS:
         return None
     if not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{7,40}", v) for v in revs.values()):
         return None
     return revs
+
+def names_commit(text, sha):
+    """A whole hexadecimal token is the commit; either side may abbreviate it, from its start only."""
+    tokens = re.findall(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])", text)
+    return any(t.startswith(sha) or sha.startswith(t) for t in tokens)
 
 def assurance_problems(i, s, need):
     """Each needed kind has evidence of its own. One kind never stands in for another."""
@@ -298,7 +308,7 @@ def main():
         if roles_ok and independent_ok:
             attributed_ok += 1
         rev_text = str(s.get("revision") or "")
-        rev_ok = bool(final_revs) and all(sha in rev_text for sha in final_revs.values())
+        rev_ok = bool(final_revs) and all(names_commit(rev_text, sha) for sha in final_revs.values())
         if rev_ok:
             revision_aligned += 1
         if s["status"] == "VERIFIED":
