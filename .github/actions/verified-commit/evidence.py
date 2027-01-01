@@ -35,11 +35,11 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class No(Exception):
-    """There is no evidence. `final`: waiting does not change that."""
+    """There is no evidence. `final`: waiting does not change that. `again`: only running the check again does."""
 
-    def __init__(self, why: str, final: bool = False):
+    def __init__(self, why: str, final: bool = False, again: bool = False):
         super().__init__(why)
-        self.final = final
+        self.final, self.again = final, again
 
 
 # ── The rule. Nothing here talks to anything, so that every refusal can be tested. ──────────────────────────────────────────
@@ -78,7 +78,7 @@ def checks_passed(asked: list[tuple[str, str]], runs: list[dict], jobs_of, sha: 
             if j.get("status") != "completed":
                 raise No(f"'{name}' is not finished")
             if j.get("conclusion") != "success":
-                raise No(f"'{name}' ended as {j.get('conclusion')}", final=True)
+                raise No(f"'{name}' ended as {j.get('conclusion')}", final=True, again=True)
         seen.append({"check": name, "workflow": file, "conclusion": "success", "run": run.get("id"), "url": jobs[0].get("html_url"), "completed_at": jobs[0].get("completed_at")})
     return seen
 
@@ -133,14 +133,14 @@ def only_a_release(pr: dict, files: list[dict]) -> bool:
         and (pr["head"].get("repo") or {}).get("full_name") == (pr["base"].get("repo") or {}).get("full_name") and only_versions(files)
 
 
-def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict], owner: object) -> dict:
+def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict], owner: object, own_checks: bool = False) -> dict:
     """A finished review of this very commit, with nothing critical or major left open."""
     for t in threads:
         if not t.get("isResolved"):
             text = " ".join(str(c.get("body", "")) for c in t["comments"]["nodes"])
             if SEVERE.search(text):
                 raise No(f"a critical or major review comment is open on {t.get('path')}", final=True)
-    bot = [r for r in runs if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha]
+    bot = [] if own_checks else [r for r in runs if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha]
     if any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in bot):
         return {"by": REVIEWER, "url": next(r.get("html_url") for r in bot if r.get("conclusion") == "success")}
     # Newest first: only the last word counts. A workflow can write a status too, so it has to come from the owner's account, and
@@ -148,6 +148,8 @@ def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dic
     mine = next((s for s in statuses if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner), None)
     if mine and mine.get("state") == "success" and mine.get("target_url"):
         return {"by": OTHER_REVIEW, "url": mine["target_url"], "says": mine.get("description")}
+    if own_checks:
+        raise No(f"it changes what checks it, so it needs the status '{OTHER_REVIEW}' from the owner's account")
     state = next((f"{REVIEWER} says: {(r.get('output') or {}).get('title') or r.get('status')}" for r in bot), f"{REVIEWER} has not looked at it")
     raise No(f"no finished review of {sha[:12]} ({state})")
 
@@ -261,18 +263,32 @@ def overridden(gh: GitHub, ref: str, reason: str, run: str, listed: dict) -> dic
     return {"moment": "publish", "repository": gh.repo, "ref": ref, "commit": sha, "checks": [], "missing": missing, "overridden": {"by": owner, "reason": reason, "run": int(run)}}
 
 
+CHECKING = re.compile(r"\.github/(?:workflows|actions)/|\.github/release-evidence\.json$")
+
+
 def merge(gh: GitHub, number: int) -> dict:
     pr = gh.get(f"pulls/{number}")
     sha = pr["head"]["sha"]
     if pr.get("state") != "open" or pr.get("draft"):
         raise No("the pull request is not open for merging", final=True)
+    main, branch = gh.ask(f"repos/{gh.repo}")["default_branch"], pr["head"]["ref"]
+    if pr["base"]["ref"] != main or (pr["head"].get("repo") or {}).get("full_name") != gh.repo:
+        raise No(f"only a branch of this repository that goes to {main} is merged this way", final=True)
+    # A run belongs to a commit and a branch, not to a pull request. Another one from the same branch, or this one while it went
+    # to another branch, was tested with other files than those that would be merged.
+    for other in gh.every(f"pulls?state=all&head={urllib.parse.quote(gh.repo.split('/')[0] + ':' + branch)}"):
+        if other["number"] != number and other["head"]["sha"] == sha and other["base"]["ref"] != main:
+            raise No(f"#{other['number']} has the same commit and goes to {other['base']['ref']}; its runs cannot be told from this one's", final=True)
     listed, runs, others = gh.listed(), gh.runs(sha), gh.checks(sha)
-    checks = checks_passed(named(listed, "merge"), runs, gh.jobs, sha, "pull_request")
+    moved = max((e.get("created_at") or "" for e in gh.every(f"issues/{number}/events") if e.get("event") == "base_ref_changed"), default="")
+    mine = [r for r in runs if (r.get("created_at") or "") > moved]
+    checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
-    if only_a_release(pr, gh.every(f"pulls/{number}/files")):
+    files = gh.every(f"pulls/{number}/files")
+    if only_a_release(pr, files):
         review = {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
     else:
-        review = reviewed(sha, others, gh.every(f"commits/{sha}/statuses"), gh.threads(number), listed.get("owner"))
+        review = reviewed(sha, others, gh.every(f"commits/{sha}/statuses"), gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
     return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review}
 
 
@@ -289,9 +305,19 @@ ASKS = re.compile(r"^GodSpeedAI/SEA-Forge/\.github/actions/verified-commit@[0-9a
 MERGES = re.compile(r"gh\s+pr\s+merge|enable-pull-request-automerge|automerge-action|merge_pull_request|/merge\b.*-X\s*PUT|mergePullRequest", re.I)
 
 
+# Any of these in a condition takes away "only if everything before succeeded". GitHub reads them in any case and with spaces.
+STATUS = re.compile(r"\b(?:always|cancelled|failure|success)\s*\(", re.I)
+CHECKOUT = re.compile(r"^actions/checkout@")
+
+
 def demands(condition: str) -> set[str]:
-    """What has to hold whatever else does: the parts that a top-level && joins. With a top-level || nothing has to."""
-    text, parts, depth, quoted, at = re.sub(r"\s+", " ", condition).strip().removeprefix("${{").removesuffix("}}").strip(), [""], 0, False, 0
+    """What has to hold whatever else does: the parts that a top-level && joins. With a top-level || nothing has to, and neither
+    has it where anything stands around ${{ }}: that is text, and GitHub takes text for true."""
+    whole = re.fullmatch(r"\$\{\{(.*)\}\}", condition, re.S)
+    text = re.sub(r"\s+", " ", whole.group(1) if whole else condition).strip()
+    if "${{" in text or "}}" in text:
+        return set()
+    parts, depth, quoted, at = [""], 0, False, 0
     while at < len(text):
         c = text[at]
         quoted ^= c == "'"
@@ -319,13 +345,13 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         if job.get("continue-on-error"):
             return None
         at = next((i for i, s in enumerate(steps(job)) if ASKS.match(str(s.get("uses", ""))) and "if" not in s and not s.get("continue-on-error")), None)
-        # A step that runs whatever happened before it runs after a no as well.
-        return None if at is not None and any(re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(s.get("if", ""))) for s in steps(job)[at + 1:]) else at
+        # A step with a status function of its own may run after a no as well.
+        return None if at is not None and any(STATUS.search(str(s.get("if", ""))) for s in steps(job)[at + 1:]) else at
 
     def only_if_pending(job: dict) -> bool:
         at = asking(job)
         given = (steps(job)[at].get("with") or {}) if at is not None else {}
-        return str(given.get("pending-release", "")).lower() not in ("", "false") and "expect" not in given
+        return str(given.get("pending-release", "")).lower() not in ("", "false") and str(given.get("expect", "any")).strip().lower() == "any"
 
     def upkeep(step: dict) -> bool:  # keeping the release's pull request up to date publishes nothing
         return "release-please-action" in str(step.get("uses", "")) and str((step.get("with") or {}).get("skip-github-release", "")).lower() == "true"
@@ -354,12 +380,13 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
         called = str(job.get("uses", ""))
         if called.startswith("./"):  # a workflow of this repository, where its jobs are looked at
             continue
-        at = asking(job)
-        first = next((i for i, s in enumerate(steps(job)) if publishes(s)), None)
-        given = SECRET.search(json.dumps([job.get("env"), doc.get("env"), job.get("secrets")])) or job.get("secrets") == "inherit"
-        if first is None and not may_write(job) and not given:
+        # Anything it is given counts, wherever in the job that stands. What a command is for, nobody can read off it.
+        rest = {**job, "steps": [s for s in steps(job) if not upkeep(s)]}
+        given = SECRET.search(json.dumps([rest, doc.get("env")], default=str)) or job.get("secrets") == "inherit"
+        if not any(publishes(s) for s in steps(job)) and not may_write(job) and not given:
             continue
-        if at is not None and not only_if_pending(job) and (first is None or at < first):
+        at = asking(job)
+        if at is not None and not only_if_pending(job) and all(CHECKOUT.match(str(s.get("uses", ""))) for s in steps(job)[:at]):
             continue
         needs = job.get("needs") or []
         said, ok = str(job.get("if", "")), False
@@ -368,7 +395,7 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
                 continue
             # A condition of one's own can replace "everything needed succeeded", so it has to say so of the guard itself.
             must = demands(said)
-            kept = not re.search(r"always\(\)|cancelled\(\)|failure\(\)", said) or f"needs.{g}.result == 'success'" in must
+            kept = not STATUS.search(said) or f"needs.{g}.result == 'success'" in must
             # Where there was nothing to release, the guard had nothing to judge. That is no yes.
             told = not only_if_pending(jobs[g]) or f"needs.{g}.outputs.commit != ''" in must
             ok = ok or (kept and told)
@@ -380,10 +407,14 @@ def unguarded(name: str, doc: dict, test_images: bool = False) -> list[str]:
 def dropped(name: str, doc: dict, checks: list[str]) -> list[str]:
     """Of the runs that wait in one group GitHub keeps only the last. A release commit whose run was dropped can never be proved."""
     on = doc.get("on", doc.get(True)) or {}
-    jobs = doc.get("jobs") or {}
-    if not ("push" in on and any((j.get("name") or k) in checks for k, j in jobs.items())):
+    push = on.get("push") if isinstance(on, dict) else None
+    if "push" not in on or (push and push.get("tags") and not push.get("branches")):  # a tag is pushed once
         return []
-    groups = [c.get("group", "") if isinstance(c, dict) else str(c) for c in [doc.get("concurrency"), *(j.get("concurrency") for j in jobs.values())] if c]
+    jobs = doc.get("jobs") or {}
+    named = [j for k, j in jobs.items() if (j.get("name") or k) in checks or any(ASKS.match(str(s.get("uses", ""))) for s in j.get("steps") or [] if isinstance(s, dict))]
+    if not named:
+        return []
+    groups = [c.get("group", "") if isinstance(c, dict) else str(c) for c in [doc.get("concurrency"), *(j.get("concurrency") for j in named)] if c]
     return [f"{name}: runs for main share the group '{g}', so one that waits can be dropped; put github.sha in it" for g in groups if "github.sha" not in g and "github.run_id" not in g]
 
 
@@ -412,6 +443,7 @@ def main(argv: list[str]) -> int:
             which = p.add_mutually_exclusive_group(required=True)
             which.add_argument("--ref")
             which.add_argument("--pending-release", action="store_true")
+            p.add_argument("--own", default="", help="with --pending-release: the commit this run is for. The release of another one is only waited for")
             p.add_argument("--expect", default="any", help="with --pending-release: the commit it has to be; any other, or none, is a no")
         else:
             p.add_argument("--pr", required=True, type=int)
@@ -438,6 +470,8 @@ def main(argv: list[str]) -> int:
                 if a.ref is None:
                     print("no release waits for its tag")
                     return 0
+                if a.own and a.ref != a.own:
+                    raise No(f"the release of {a.ref} waits for its tag, and only the release run of that commit may give it: run that one again, or start one from a branch at that commit")
             if a.what == "merge":
                 evidence = merge(gh, a.pr)
             elif a.override_reason.strip():
@@ -446,7 +480,8 @@ def main(argv: list[str]) -> int:
                 evidence = publish(gh, a.ref)
             break
         except No as e:
-            if e.final or time.monotonic() >= end:
+            # A lost runner fails a check too, and it is run again. A release waits for that as long as it waits for anything.
+            if (e.final and not (e.again and a.what == "publish")) or time.monotonic() >= end:
                 print(f"NO: {e}")
                 return 1
             if str(e) != told:

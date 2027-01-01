@@ -115,6 +115,8 @@ Global workstation tools are capabilities, not project policy. Repository toolch
 
 ## 7. Git, Handoff, and Completion
 
+**Merging and publishing need evidence.** Automation merges a pull request or publishes a commit only after `.github/actions/verified-commit` said yes about that exact commit. The checks that count are in `.github/release-evidence.json`. Put the `evidence` job before any new job that can publish; `release-guard` in CI refuses one without it. To merge: `python3 -I .github/actions/verified-commit/evidence.py merge --repo <owner>/<repo> --pr <n>`, and merge only on exit 0. "No check failed" is not evidence. Only the owner overrides.
+
 Use conventional commits: `type(scope): imperative summary`. Before committing, inspect the diff and run blast-radius-appropriate verification. Do not drive-by format/cleanup/rename/refactor, or overwrite/discard unrelated working-tree changes.
 
 Follow `.agents/AGENTS.md` for handoff state requirements (`CURRENT_STATUS.yaml`, `CURRENT_STATUS.md`) and memory ledgers (`OBSERVED_DEBT.md`, `LESSONS.md`, `OPEN_QUESTIONS.md`).

@@ -47,13 +47,18 @@ permissions:
 # release with partial assets. A new push to main updates the standing
 # release PR instead, which does not interrupt an in-flight release.
 concurrency:
-  group: release-${{ github.ref }}
+  # A run of its own for every commit: of those that wait in one group GitHub keeps only the last, and a release would be skipped.
+  group: release-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: false
 
 jobs:
   # Keeps the release pull request up to date. It tags and publishes nothing.
   release-please:
     name: release-please
+    # One at a time: two at once would work on the same pull request.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -255,4 +260,4 @@ jobs:
         run: |
           echo "::error::Binaries not attached for tag ${RELEASE_TAG}."
           echo "If the upload step failed while replacing existing assets, the release may lack some packages or carry a SHA256SUMS that does not match them."
-          echo "Recovery: rerun this workflow from the Actions UI (workflow_dispatch) with tag=${RELEASE_TAG}; a successful rerun re-uploads every asset."
+          echo "Recovery: use \"Re-run failed jobs\" on this run; it uploads every asset again, with provenance. Starting the workflow with tag=${RELEASE_TAG} is for when this run is gone: its packages then have no provenance."

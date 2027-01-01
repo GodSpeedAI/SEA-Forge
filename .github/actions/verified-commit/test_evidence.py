@@ -18,7 +18,7 @@ SHA, OLD = "a" * 40, "b" * 40
 def run(name="gate", conclusion="success", sha=SHA, status="completed", id=1, number=1, attempt=1, file="ci.yml", event=None, branch="main", jobs=None):
     """A run of a workflow with one job of that name."""
     job = {"name": name, "conclusion": conclusion, "status": status, "html_url": f"https://x/{id}"}
-    return {"id": id, "run_number": number, "run_attempt": attempt, "path": f".github/workflows/{file}", "event": event, "head_branch": branch, "head_sha": sha,
+    return {"id": id, "run_number": number, "run_attempt": attempt, "created_at": "2027-01-01T10:00:00Z", "path": f".github/workflows/{file}", "event": event, "head_branch": branch, "head_sha": sha,
             "status": status, "conclusion": conclusion, "jobs": [job] if jobs is None else jobs}
 
 
@@ -46,7 +46,7 @@ class Hub(v.GitHub):
     def __init__(self, **say):
         super().__init__("o/r", "")
         self.say = {"list": {"merge": {"ci.yml": ["gate"]}, "publish": {"ci.yml": ["gate"]}, "owner": "boss"}, "runs": [run()], "checks": [], "event": "push", "statuses": [], "threads": [],
-                    "compare": "identical", "files": CHANGE, "approvals": [], "pr": {}, **say}
+                    "compare": "identical", "files": CHANGE, "others": [], "events": [], "approvals": [], "pr": {}, **say}
 
     def listed(self): return self.say["list"]
     def threads(self, number): return self.say["threads"]
@@ -62,9 +62,11 @@ class Hub(v.GitHub):
         if p.endswith("/check-runs"): return {"check_runs": self.say["checks"]}
         if p.endswith("/statuses"): return self.say["statuses"]
         if p.endswith("/files"): return self.say["files"]
+        if p == "pulls": return self.say["others"]
+        if p.endswith("/events"): return self.say["events"]
         if p.startswith("pulls/"):
             repo = {"full_name": "o/r"}
-            return {"state": "open", "draft": False, "user": {"type": "User"}, "head": {"sha": SHA, "ref": "x", "repo": repo}, "base": {"repo": repo}, **self.say["pr"]}
+            return {"state": "open", "draft": False, "user": {"type": "User"}, "head": {"sha": SHA, "ref": "main", "repo": repo}, "base": {"ref": "main", "repo": repo}, **self.say["pr"]}
         if p.startswith("commits/"): return {"sha": SHA}
         raise AssertionError(path)
 
@@ -150,6 +152,23 @@ class Merge(unittest.TestCase):
 
     def test_checked_and_reviewed(self): self.assertEqual(self.yes(checks=[bot()])["by"], "CodeRabbit")
     def test_a_run_for_something_else_is_not_its_check(self): self.no("has not run", event="push", checks=[bot()])
+    def test_another_pull_request_cannot_lend_its_runs(self):
+        twin = {"number": 2, "head": {"sha": SHA}, "base": {"ref": "side"}}
+        self.no("has the same commit", checks=[bot()], others=[twin])
+        self.yes(checks=[bot()], others=[{**twin, "head": {"sha": OLD}}, {**twin, "number": 1}])
+        self.no("has not run", checks=[bot()], events=[{"event": "base_ref_changed", "created_at": "2027-01-01T11:00:00Z"}])
+        self.yes(checks=[bot()], events=[{"event": "base_ref_changed", "created_at": "2027-01-01T09:00:00Z"}])
+        self.no("has not run", checks=[bot()], runs=[run(branch="side")])
+        repo = {"full_name": "o/r"}
+        self.no("only a branch", pr={"base": {"ref": "side", "repo": repo}}); self.no("only a branch", pr={"head": {"sha": SHA, "ref": "main", "repo": {"full_name": "other/r"}}})
+
+    def test_what_changes_the_checks_needs_more_than_the_bot(self):
+        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
+        for name in (".github/workflows/ci.yml", ".github/actions/a/b.py", ".github/release-evidence.json"):
+            for file in ({"filename": name}, {"filename": "gone", "previous_filename": name}):
+                self.no("changes what checks it", checks=[bot()], files=[file])
+                self.assertEqual(self.yes(checks=[bot()], files=[file], statuses=[said])["by"], "independent-review")
+
     def test_no_review(self): self.no("has not looked at it")
     def test_a_review_that_did_not_take_place(self):
         self.no("Review rate limited", checks=[bot("neutral", title="Review rate limited")])
@@ -181,8 +200,9 @@ class Merge(unittest.TestCase):
     def test_only_a_real_release_change_needs_no_review(self):
         repo = {"full_name": "o/r"}
         release = {"user": {"type": "Bot"}, "head": {"sha": SHA, "ref": "release-please--branches--main", "repo": repo}}
-        self.assertEqual(self.yes(pr=release, files=RELEASE)["by"], "nobody")
-        for pr in ({"user": {"type": "User"}}, {"head": {**release["head"], "ref": "x"}}, {"head": {**release["head"], "repo": {"full_name": "other/r"}}}): self.no("no finished review", pr={**release, **pr}, files=RELEASE)
+        say = {"runs": [run(branch="release-please--branches--main")]}
+        self.assertEqual(self.yes(pr=release, files=RELEASE, **say)["by"], "nobody")
+        for pr in ({"user": {"type": "User"}}, {"head": {**release["head"], "ref": "x"}}): self.no("no finished review", pr={**release, **pr}, files=RELEASE, runs=[run(branch=(pr.get("head") or release["head"])["ref"])])
         toml = RELEASE[2]
         for files in ([], RELEASE[1:], RELEASE + CHANGE, *([*RELEASE[:2], {**toml, **change}] for change in (
                 {"status": "added"}, {"status": "renamed"}, {"patch": None},  # no patch: too large, or not text
@@ -190,7 +210,7 @@ class Merge(unittest.TestCase):
                 {"patch": toml["patch"].replace("+version", "+versions")},
                 {"patch": toml["patch"].replace("1.3.0", "6.6.6")},
                 {"patch": '@@ -9 +9 @@\n-serde = "1.0.1"\n+serde = "1.0.2"'}))):
-            self.no("no finished review", pr=release, files=files)
+            self.no("no finished review", pr=release, files=files, **say)
 
 
 ASK = {"uses": "GodSpeedAI/SEA-Forge/.github/actions/verified-commit@" + "c" * 40}
@@ -213,9 +233,14 @@ class Workflows(unittest.TestCase):
             self.assertEqual(len(self.bad(jobs)), 1, jobs)
 
     def test_a_step_that_runs_whatever_happened_runs_after_a_no(self):
-        for said in ("always()", "${{ !cancelled() }}", "failure()"): self.assertEqual(len(self.bad({"p": {"steps": [ASK, {**PUB, "if": said}]}})), 1, said)
+        for said in ("always()", "${{ !cancelled() }}", "failure()", "!success()", "success() || inputs.x", "Always()", "always ( )"): self.assertEqual(len(self.bad({"p": {"steps": [ASK, {**PUB, "if": said}]}})), 1, said)
+
+    def test_it_is_asked_before_anything_else(self):
+        go, out = {"run": "./release.sh"}, {"uses": "actions/checkout@v4"}
+        for steps, bad in (([go, ASK], 1), ([out, go, ASK], 1), ([ASK, go], 0), ([out, ASK, go], 0)): self.assertEqual(len(self.bad({"p": {"permissions": {"contents": "write"}, "steps": steps}})), bad, steps)
 
     def test_what_is_handed_on(self):
+        self.assertEqual(len(self.bad({"p": {"container": {"env": {"T": "${{ secrets.X }}"}}, "steps": [{"run": "./go.sh"}]}})), 1)
         go = {"steps": [{"run": "./go.sh"}]}
         self.assertEqual(self.bad({"p": go}), [])
         self.assertEqual(len(self.bad({"p": go}, env={"KEY": "${{ secrets.ANYTHING }}"})), 1)
@@ -234,6 +259,8 @@ class Workflows(unittest.TestCase):
 
     def test_a_condition_has_to_demand_it(self):
         yes, e = "needs.e.result == 'success'", {"steps": [ASK]}
+        for said in ("Always()", "always( )", "!success()", "success() || inputs.x", f"always() && ${{{{ {yes} }}}}", f"${{{{ always() && {yes} }}}}\n", f" ${{{{ always() && {yes} }}}}"):
+            self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": said, "steps": [PUB]}})), 1, said)
         for said, bad in ((f"${{{{ !cancelled() &&\n  {yes} && (inputs.a || inputs.b) }}}}", 0), (f"!cancelled() && ({yes} || inputs.b)", 1), (f"always() && {yes} || inputs.b", 1),
                           (f"always() && inputs.x != '{yes.replace(chr(39), chr(39) * 2)}'", 1), (f"always() && !({yes})", 1)):
             self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": said, "steps": [PUB]}})), bad, said)
@@ -253,13 +280,19 @@ class Workflows(unittest.TestCase):
         self.assertEqual(bad("ci-${{ github.event_name == 'push' && github.sha || github.ref }}") + bad("ci-${{ github.ref }}", on="pull_request") + bad("x", name="other"), [])
         self.assertEqual(len(v.dropped("w.yml", {True: ["push"], "concurrency": "ci", "jobs": {"gate": {}}}, ["gate"])), 1)
 
+    def test_a_release_run_is_never_dropped(self):
+        for group, on, bad in (("release", {"push": {"branches": ["main"]}}, 1), ("release-${{ github.sha }}", {"push": {}}, 0), ("release", {"push": {"tags": ["v*"]}}, 0), ("release", {"workflow_dispatch": {}}, 0)):
+            self.assertEqual(len(v.dropped("w.yml", {"on": on, "concurrency": group, "jobs": {"e": {"steps": [ASK]}, "up": {"concurrency": "one", "steps": []}}}, [])), bad, (group, on))
+
     def test_nothing_to_release_is_no_yes(self):
         e = {"steps": [{**ASK, "with": {"pending-release": "${{ inputs.tag == '' }}"}}]}
         self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "steps": [PUB]}})), 1)
         self.assertEqual(len(self.bad({"e": {"steps": [*e["steps"], PUB]}})), 1)
         self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": "needs.e.outputs.commit != '' || inputs.force", "steps": [PUB]}})), 1)
+        for said in ("needs.e.outputs.commit != '' && ${{ inputs.x }}", "${{ needs.e.outputs.commit != '' && inputs.x }} && ${{ inputs.y }}"): self.assertEqual(len(self.bad({"e": e, "p": {"needs": "e", "if": said, "steps": [PUB]}})), 1, said)
         self.assertEqual(self.bad({"e": e, "p": {"needs": "e", "if": "needs.e.outputs.commit != ''", "steps": [PUB]}}), [])
         self.assertEqual(self.bad({"p": {"steps": [{**ASK, "with": {"pending-release": "true", "expect": "${{ needs.e.outputs.commit }}"}}, PUB]}}), [])
+        self.assertEqual(len(self.bad({"p": {"steps": [{**ASK, "with": {"pending-release": "true", "expect": "any"}}, PUB]}})), 1)
 
     def test_what_counts_as_publishing(self):
         for step in ({"run": "cargo publish -p x"}, {"run": "npm publish"}, {"uses": "pypa/gh-action-pypi-publish@v1"}, {"uses": "googleapis/release-please-action@v4"},
@@ -278,6 +311,24 @@ class Command(unittest.TestCase):
         here = pathlib.Path(__file__).parent
         for action in (here, here.parent / "release-guard"):
             for name in re.findall(r"\$GITHUB_ACTION_PATH/(\S+?\.py)", (action / "action.yml").read_text()): self.assertTrue((action / name).resolve().is_file(), name)
+
+    def ends(self, hub, *say, waits=SHA, now=(0, 0, 0, 999), meanwhile=None):
+        clock = iter(now)
+        with unittest.mock.patch.object(v, "GitHub", lambda *_: hub), unittest.mock.patch.object(v, "pending", lambda _: waits() if callable(waits) else waits), unittest.mock.patch.object(v.time, "sleep", meanwhile or (lambda _: None)), \
+                unittest.mock.patch.object(v.time, "monotonic", lambda: next(clock, 999)), contextlib.redirect_stdout(io.StringIO()) as out:
+            return v.main(["publish", "--repo", "o/r", "--wait", "1", *say]), out.getvalue()
+
+    def test_a_check_that_is_run_again_is_waited_for(self):
+        h = Hub(runs=[run(conclusion="failure")])
+        self.assertEqual(self.ends(h, "--ref", "v1", meanwhile=lambda _: h.say.update(runs=[run(attempt=2)]))[0], 0)
+        self.assertEqual(self.ends(Hub(runs=[run(conclusion="failure")]), "--ref", "v1")[0], 1)
+        self.assertEqual(self.ends(Hub(compare="ahead"), "--ref", "v1", now=(0, 1))[0], 1)
+
+    def test_the_release_of_another_commit_is_only_watched(self):
+        waits = iter([OLD, None])
+        end, said = self.ends(Hub(), "--pending-release", "--own", SHA, waits=lambda: next(waits)); self.assertEqual(end, 0); self.assertNotIn("YES", said)
+        end, said = self.ends(Hub(), "--pending-release", "--own", SHA, waits=OLD); self.assertEqual(end, 1); self.assertIn("run that one again", said)
+        self.assertIn("YES", self.ends(Hub(), "--pending-release", "--own", SHA)[1])
 
     def test_exit_codes_and_record(self):
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(v, "GitHub", lambda *_: Hub()), contextlib.redirect_stdout(io.StringIO()):
