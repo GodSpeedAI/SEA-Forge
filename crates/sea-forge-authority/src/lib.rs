@@ -1496,6 +1496,13 @@ impl AuthorityPolicyBundle {
             // Who may bring in a device, and where, is always said: a rule without it would hold for everybody. And a yes
             // has no conditions, because the desk that asks is told only yes or no. So these are all the fields there are,
             // and one that is added to PolicyRule later is refused here until somebody decides what it means for a device.
+            if rule.operation_kind == "device_enrollment"
+                && (rule.verdict == Verdict::Escalate || rule.requires_approval == Some(true))
+            {
+                return Err(schema(
+                    "a device_enrollment rule allows or denies: an approval is not about one device".into(),
+                ));
+            }
             if rule.operation_kind == "device_enrollment" && rule.verdict == Verdict::Allow {
                 const FIELDS: [&str; 6] = [
                     "name",

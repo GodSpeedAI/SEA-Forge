@@ -191,6 +191,8 @@ A desk asks with this operation kind before it enrols a device, such as a phone,
   expiry), because the desk is told only yes or no and could not carry a condition out.
 * **Request.** The CEP request carries `claims.operation_digest`, `sha256:` plus 64 lowercase hex digits over exactly
   what would be enrolled. A request without a well-formed digest is refused, so a decision is always about one device.
+* **No approvals.** A rule allows or denies. A request that carries an approval is refused, because an approval is kept
+  for an operation and a resource and would fit any other device. The person confirms the device at the desk's side.
 * **Older servers.** A SEA-Forge that does not know the kind refuses the whole policy file that names it. Update
   the server before the policy.
 

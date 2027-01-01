@@ -447,6 +447,46 @@ fn a_device_decision_is_about_one_exact_device() {
 }
 
 #[test]
+fn no_approval_can_enrol_a_device() {
+    // An approval names an operation and a resource. Given for one device, it would fit every other.
+    let f = fixture(&rule(
+        "phones",
+        "device_enrollment",
+        "    subjects: [\"a\"]\n    resources: [\"horizon:desk\"]\n",
+    ));
+    let mut req = enrollment(
+        &f.world,
+        "op-enr-3",
+        Some(&format!("sha256:{}", "b".repeat(64))),
+    );
+    req["extensions"]["godspeed.authority_request"]["approval_id"] = json!("approval-1");
+    let said = f.service().decide(&req, &caller()).unwrap_err().to_string();
+    assert!(
+        said.contains("cannot be used for a device_enrollment"),
+        "{said}"
+    );
+
+    for verdict in ["allow", "escalate"] {
+        let approval = if verdict == "allow" {
+            "    requires_approval: true\n"
+        } else {
+            ""
+        };
+        let yaml = format!(
+            "version: \"0.1\"\nrules:\n{}",
+            rule("r", "device_enrollment", approval)
+                .replace("verdict: allow", &format!("verdict: {verdict}"))
+        );
+        let bundle: AuthorityPolicyBundle = sea_forge_core::yaml::from_str(&yaml).unwrap();
+        let refused = PolicyAuthorityEngine::new(bundle)
+            .err()
+            .expect(verdict)
+            .to_string();
+        assert!(refused.contains("allows or denies"), "{refused}");
+    }
+}
+
+#[test]
 fn a_device_rule_says_who_and_where_and_leaves_no_approval_behind() {
     for (extra, loads) in [
         ("", false),

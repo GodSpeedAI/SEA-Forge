@@ -792,6 +792,12 @@ pub fn parse_request(
     let claims = parse_claims(envelope, ns)?;
     if operation_kind == OperationKind::DeviceEnrollment {
         require_device_digest(claims.as_ref())?;
+        // An approval is kept for an operation and a resource, not for one device: spent here it would fit any other one.
+        if envelope.pointer(&format!("{ns}/approval_id")).is_some() {
+            return Err(CepAuthorityError::Approval(
+                "an approval cannot be used for a device_enrollment".into(),
+            ));
+        }
     }
     // A prior identity is a place to move work out of, never to act in: only a world_transition may name it.
     if operation_kind != OperationKind::WorldTransition && worlds.is_prior(&world.to_string()) {
