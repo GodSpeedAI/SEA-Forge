@@ -19,10 +19,11 @@ on:
 permissions:
   contents: read
 
-# Cancel obsolete runs on the same PR. Push-to-main runs are never cancelled
-# (a separate group) so a post-merge verification never gets dropped.
+# Cancel obsolete runs on the same PR. Every push to main has a group of its own:
+# of the runs that wait in one group GitHub keeps only the last, and a release
+# commit whose run was dropped could never be proved.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -77,6 +78,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Nothing is published or merged without evidence
+        run: python3 -B -m unittest discover -s .github/actions/verified-commit
+
+      - uses: ./.github/actions/release-guard
 
       - name: Install Devbox
         uses: jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e # v0.16.0
