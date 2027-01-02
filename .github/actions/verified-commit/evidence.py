@@ -153,14 +153,6 @@ ROUNDS = 3
 GUARD = re.compile(r"(?:^|/)(?:tests?|__tests__|e2e|conformance)/|(?:^|[/_.-])(?:tests?|spec|guard|check|lint)[_.-]|[_.-](?:tests?|spec|guard|check)\.\w+$|^\.github/(?:workflows|actions)/", re.I)
 
 
-def rounds(threads: list[dict], said: dict[str, list[dict]], owner: object) -> int:
-    """On how many commits of this pull request a review found something critical or major: the bot's comments, closed or not, and
-    what the owner's account said, also where it said something else later."""
-    found = {(n.get("originalCommit") or {}).get("oid") or "?" for t in threads for n in t["comments"]["nodes"] if SEVERE.search(str(n.get("body", "")))}
-    found |= {sha for sha, all_ in said.items() for s in all_ if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner and s.get("state") == "failure"}
-    return len(found)
-
-
 def root_cause(body: str, files: list[dict], count: int) -> dict | None:
     """Repair, review and the next fault of the same kind, three times over, means that what makes them possible is still there. From
     then on a pull request says which class of fault it was, what allowed it, and which check in this very change fails when it
@@ -182,38 +174,41 @@ def root_cause(body: str, files: list[dict], count: int) -> dict | None:
 
 @dataclasses.dataclass(frozen=True)
 class Word:
-    """One thing that was said about a change: when, by whom, yes or no, and where it can be read."""
+    """One thing that was said about a change: when it was last said so, by whom, yes or no, where it can be read, and about which commit."""
     at: str
     by: str
     yes: bool
     where: str
     says: str | None = None
+    commit: str = "?"
 
 
-def heard(sha: str, number: int, repo: str, moved: str, checks: list[dict], statuses: list[dict], threads: list[dict], owner: object) -> list[Word]:
-    """The only place where what GitHub returns becomes something that counts. Each source says here what it was about: a word about
-    another commit, another pull request or another target branch is not a word about this one, and what has no time or no place to
-    read it is no yes. A source that cannot be read to its end is a refusal. Nothing below looks at the raw answers again."""
+def heard(sha: str, number: int, repo: str, moved: str, checks: list[dict], statuses: dict[str, list[dict]], texts: list[dict], owner: object) -> list[Word]:
+    """The only place where what GitHub returns becomes something that counts, for the decision and for the count of rounds alike.
+    A yes is a word about this commit, this pull request and this target branch, or it is none. A no is a no for the whole pull
+    request, whichever of its commits it was said about: a new commit does not answer it. What could not be read to its end is a
+    refusal. Nothing below looks at the raw answers again."""
     words, here = [], re.compile(rf"https://[^?#]*/{re.escape(repo)}/pull/{number}(?:[?#].*)?", re.I)
-    for s in statuses:  # of this commit; a workflow can write a status too, so it has to come from the owner's account
-        if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner:
-            yes = s.get("state") == "success"
-            if not yes or (here.fullmatch(s.get("target_url") or "") and (s.get("created_at") or "") > moved):
-                words.append(Word(s.get("created_at") or "9", OTHER_REVIEW, yes, s.get("target_url") or "", s.get("description") or f"state {s.get('state')}"))
+    for commit, all_ in statuses.items():
+        for s in all_:  # a workflow can write a status too, so it has to come from the owner's account
+            if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner:
+                yes, at = s.get("state") == "success", s.get("created_at") or ""
+                if not yes or (commit == sha and at > moved and here.fullmatch(s.get("target_url") or "")):
+                    words.append(Word(at or "9", OTHER_REVIEW, yes, s.get("target_url") or "", s.get("description") or f"state {s.get('state')}", commit))
     for r in checks:
         if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha and here.fullmatch(r.get("details_url") or "") \
                 and (r.get("started_at") or "") > moved and r.get("status") == "completed" and r.get("conclusion") == "success":
-            words.append(Word(r["started_at"], REVIEWER, True, r.get("html_url") or ""))
-    for t in threads:
-        if t["comments"]["pageInfo"]["hasNextPage"]:
+            words.append(Word(r["started_at"], REVIEWER, True, r.get("html_url") or "", commit=sha))
+    for t in texts:
+        if t.get("more"):
             raise No("a review thread has more comments than can be read at once", final=True)
-        for n in t["comments"]["nodes"]:
-            # Words that somebody else changed are no longer the reviewer's.
-            changed = n.get("editor") and (n["editor"] or {}).get("login") != (n.get("author") or {}).get("login")
-            if changed or SEVERE.search(str(n.get("body", ""))):
-                if not t.get("isResolved"):
-                    raise No(f"a critical or major review comment is open on {t.get('path')}", final=True)
-                words.append(Word(n.get("createdAt") or "9", "comment", False, str(t.get("path"))))
+        # Words that somebody else changed are no longer the reviewer's. Changes asked for stay asked for, also when that was dismissed.
+        changed = t.get("editor") and (t["editor"] or {}).get("login") != (t.get("author") or {}).get("login")
+        if changed or t.get("state") in ("CHANGES_REQUESTED", "DISMISSED") or SEVERE.search(str(t.get("body") or "")):
+            if t.get("open"):
+                raise No(f"a critical or major review comment is open on {t.get('where')}", final=True)
+            at = max(t.get("lastEditedAt") or "", t.get("createdAt") or t.get("submittedAt") or "9")
+            words.append(Word(at, "comment", False, str(t.get("where")), commit=(t.get("originalCommit") or t.get("commit") or {}).get("oid") or "?"))
     return words
 
 
@@ -291,21 +286,26 @@ class GitHub:
     def jobs(self, run: dict) -> list[dict]:
         return self.every(f"actions/runs/{int(run['id'])}/jobs?filter=latest", "jobs")
 
-    def threads(self, number: int) -> list[dict]:
+    def texts(self, number: int) -> list[dict]:
+        """Everything a reviewer wrote: the comments on lines, and the bodies of the reviews themselves."""
         owner, name = self.repo.split("/")
-        q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body createdAt author{login} editor{login} originalCommit{oid}}}}}}}}"""
-        out, cursor = [], None
-        while True:
-            got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
-            try:
-                t = got["data"]["repository"]["pullRequest"]["reviewThreads"]
-                out += t["nodes"]
-                more, cursor = t["pageInfo"]["hasNextPage"], t["pageInfo"]["endCursor"]
-            except (KeyError, TypeError) as e:
-                raise No("the review comments could not be read") from e
-            if not more:
-                return out
+        text = "body lastEditedAt author{login} editor{login}"
+        parts = {"reviewThreads": f"isResolved path comments(first:100){{pageInfo{{hasNextPage}} nodes{{{text} createdAt originalCommit{{oid}}}}}}", "reviews": f"{text} state submittedAt commit{{oid}}"}
+        out: list[dict] = []
+        for part, fields in parts.items():
+            q = f"query($o:String!,$r:String!,$n:Int!,$c:String){{repository(owner:$o,name:$r){{pullRequest(number:$n){{{part}(first:100,after:$c){{pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}}}}}}}"
+            more, cursor = True, None
+            while more:
+                got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
+                try:
+                    page = got["data"]["repository"]["pullRequest"][part]
+                    for n in page["nodes"]:
+                        out += [{**n, "where": "the text of a review"}] if part == "reviews" else \
+                            [{**c, "where": n["path"], "open": not n["isResolved"], "more": n["comments"]["pageInfo"]["hasNextPage"]} for c in n["comments"]["nodes"]]
+                    more, cursor = page["pageInfo"]["hasNextPage"], page["pageInfo"]["endCursor"]
+                except (KeyError, TypeError) as e:
+                    raise No("the review comments could not be read") from e
+        return out
 
 
 def on_main(gh: GitHub, ref: str) -> tuple[str, str]:
@@ -367,10 +367,11 @@ def merge(gh: GitHub, number: int) -> dict:
     mine = [r for r in runs if (r.get("created_at") or "") > moved]
     checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
-    files, statuses, threads, owner = gh.every(f"pulls/{number}/files"), gh.every(f"commits/{sha}/statuses"), gh.threads(number), listed.get("owner")
-    words = heard(sha, number, gh.repo, moved, others, statuses, threads, owner)
-    said = {c["sha"]: gh.every(f"commits/{c['sha']}/statuses") for c in gh.every(f"pulls/{number}/commits") if c["sha"] != sha}
-    cause = root_cause(pr.get("body") or "", files, rounds(threads, {**said, sha: statuses}, owner))
+    files, commits = gh.every(f"pulls/{number}/files"), {c["sha"] for c in gh.every(f"pulls/{number}/commits")} | {sha}
+    statuses = {c: gh.every(f"commits/{c}/statuses") for c in sorted(commits)}
+    words = heard(sha, number, gh.repo, moved, others, statuses, gh.texts(number), listed.get("owner"))
+    # How many commits something critical or major was found on, answered by now or not.
+    cause = root_cause(pr.get("body") or "", files, len({w.commit for w in words if not w.yes}))
     bot = next((r for r in others if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai"), {})
     review = decide(words, any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")), only_a_release(pr, files),
                     f"{REVIEWER} says: {(bot.get('output') or {}).get('title') or bot['status']}" if bot else "")

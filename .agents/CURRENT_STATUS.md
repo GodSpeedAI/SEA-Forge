@@ -5,7 +5,7 @@
 **Stage:** Three rounds, then the cause
 **Summary:** The owner's rule that three failed reviews end the repairing of single findings is enforced by the merge check now. It counts the commits of a pull request on which a review found something critical or major, and from the third it asks for the class of fault, what allowed it, what makes it impossible, and a test or check in the same change that fails when it comes back. The same happened to the merge check itself: one place now turns what GitHub returns into dated words about this pull request and commit, and one rule decides over them.
 **Verified:**
-- test_evidence.py: 60 passed, among them 4000 made-up histories judged twice
+- test_evidence.py: 61 passed, among them 8000 made-up histories judged twice
 **Limits:**
 - A force push takes commits out of the count that the owner account's statuses give; comments of the bot stay counted
 - Whether a named cause is the true one is for the reviewer

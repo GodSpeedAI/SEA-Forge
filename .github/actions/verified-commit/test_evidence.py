@@ -37,8 +37,8 @@ RELEASE = [{"filename": ".github/release-please-manifest.json", "status": "modif
            {"filename": "Cargo.toml", "status": "modified", "patch": '@@ -3 +3 @@\n [package]\n-version = "1.2.3" # x\n+version = "1.3.0" # x'}]
 
 
-def thread(text, resolved=False):
-    return {"isResolved": resolved, "path": "a.py", "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [{"body": text, "createdAt": "2027-01-01T11:00:00Z", "author": {"login": "coderabbitai"}}]}}
+def thread(text, resolved=False, **more):
+    return {"where": "a.py", "open": not resolved, "more": False, "body": text, "createdAt": "2027-01-01T11:00:00Z", "author": {"login": "coderabbitai"}, **more}
 
 
 class Hub(v.GitHub):
@@ -50,7 +50,7 @@ class Hub(v.GitHub):
                     "compare": "identical", "files": CHANGE, "others": [], "events": [], "approvals": [], "pr": {}, **say}
 
     def listed(self): return self.say["list"]
-    def threads(self, number): return self.say["threads"]
+    def texts(self, number): return self.say["threads"]
 
     def ask(self, path, body=None):
         if isinstance(self.say["runs"], Exception): raise self.say["runs"]
@@ -197,13 +197,14 @@ class Merge(unittest.TestCase):
 
     def test_after_three_rounds_the_cause_has_to_be_named_and_guarded(self):
         no = {"context": "independent-review", "state": "failure", "created_at": "2027-01-01T11:30:00Z", "creator": {"login": "boss"}}; yes = {**no, "state": "success", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c"}
-        on = lambda c: {**thread("🔴 Critical", True), "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [{"body": "🔴 Critical", "createdAt": "2027-01-01T11:00:00Z", "originalCommit": {"oid": c}}]}}
+        on = lambda c, **more: thread("🔴 Critical", True, originalCommit={"oid": c}, **more)
         told = "Text\n\n## Root cause\n- **Class:** a yes meant for one thing counts for another\n- **Allowed by:** it was looked up by commit only\n- **Made impossible by:** one place that binds it\n- **Guard:** `tests/test_bound.py`\n\n## More\n"
         guard = [*CHANGE, {"filename": "tests/test_bound.py", "status": "added", "patch": "@@ -0,0 +1 @@\n+a"}]
         two = {"threads": [on("c1"), on("c1"), on("c2")], "statuses": [yes]}
         self.yes(**two)
         # A finding of the bot on a third commit, or a no of the owner's account, also one that was followed by a yes.
-        for three in ({**two, "threads": [*two["threads"], on("c3")]}, {**two, "said": {"c3": [yes, no]}}, {**two, "statuses": [yes, no]}, {"statuses": [yes], "said": {"c1": [no], "c2": [no], "c3": [no]}}):
+        for three in ({**two, "threads": [*two["threads"], on("c3")]}, {**two, "threads": [*two["threads"], on("c3", body="nit", editor={"login": "agent"})]},
+                      {**two, "threads": [*two["threads"], {"state": "CHANGES_REQUESTED", "submittedAt": "2027-01-01T11:00:00Z", "commit": {"oid": "c3"}}]}, {**two, "said": {"c3": [yes, no]}}, {**two, "statuses": [yes, no]}, {"statuses": [yes], "said": {"c1": [no], "c2": [no], "c3": [no]}}):
             self.no("Stop repairing one finding at a time", **three)
             self.no("Stop repairing", pr={"body": told}, **three)  # the check it names is not in the change
             self.no("missing: Guard", pr={"body": told.replace("Guard", "Later")}, files=guard, **three)
@@ -409,43 +410,46 @@ class WhatCounts(unittest.TestCase):
     T = [f"2027-01-01T1{n}:00:00Z" for n in range(10)]
 
     def history(self, rng):
-        facts = []  # (time, kind, good)
-        raw = {"checks": [], "statuses": [], "threads": []}
-        moved = rng.choice(["", "", self.T[3]])
+        facts, raw, moved = [], {"checks": [], "statuses": {SHA: [], OLD: []}, "texts": []}, rng.choice(["", "", self.T[3]])
         for _ in range(rng.randrange(1, 6)):
-            n = rng.randrange(10); at = self.T[n]
-            kind = rng.choice(["owner yes", "owner yes", "owner no", "someone", "bot", "bot", "severe", "severe", "minor", "edited"])
+            at, sha = self.T[rng.randrange(10)], rng.choice([SHA, SHA, OLD])
+            kind = rng.choice(["owner yes", "owner yes", "owner no", "someone", "bot", "bot", "found", "found", "minor"])
             where = rng.choice(["https://x/o/r/pull/1#c", "https://x/o/r/pull/1", "https://x/o/r/pull/2", "https://x/other/r/pull/1", "", None])
-            here = where in ("https://x/o/r/pull/1#c", "https://x/o/r/pull/1") and at > moved
+            here = where in ("https://x/o/r/pull/1#c", "https://x/o/r/pull/1") and at > moved and sha == SHA
             if kind in ("owner yes", "owner no", "someone"):
-                raw["statuses"].append({"context": "independent-review", "state": "failure" if kind == "owner no" else "success", "created_at": at, "target_url": where,
-                                        "creator": {"login": "agent" if kind == "someone" else "boss"}})
-                if kind == "owner no" or (kind == "owner yes" and here): facts.append((at, kind))
+                raw["statuses"][sha].append({"context": "independent-review", "state": "failure" if kind == "owner no" else "success", "created_at": at, "target_url": where,
+                                             "creator": {"login": "agent" if kind == "someone" else "boss"}})
+                if kind == "owner no" or (kind == "owner yes" and here): facts.append((at, kind, sha))
             elif kind == "bot":
-                sha, end = rng.choice([SHA, SHA, OLD]), rng.choice(["success", "success", "neutral", "failure"])
+                end = rng.choice(["success", "success", "neutral", "failure"])
                 raw["checks"].append({**bot(end, sha=sha), "started_at": at, "details_url": where})
-                if here and sha == SHA and end == "success": facts.append((at, "bot"))
+                if here and end == "success": facts.append((at, "bot", sha))
             else:
-                t = thread({"severe": "🟠 Major"}.get(kind, "nit"), True); node = t["comments"]["nodes"][0]; node["createdAt"] = at
-                if kind == "edited": node["editor"] = {"login": "agent"}
-                raw["threads"].append(t)
-                if kind != "minor": facts.append((at, "found"))
-        rng.shuffle(raw["statuses"])
+                # A finding is said on a line or in the text of a review, as a request for changes, or was there before somebody edited it.
+                t = {"where": "x", "author": {"login": "coderabbitai"}, rng.choice(["createdAt", "submittedAt"]): at, rng.choice(["originalCommit", "commit"]): {"oid": sha}, "body": "nit"}
+                if kind == "found":
+                    t.update(rng.choice([{"body": "🟠 Major"}, {"state": "CHANGES_REQUESTED", "body": None}, {"state": "DISMISSED"}, {"editor": {"login": "agent"}}]))
+                    if rng.random() < .3: at = max(at, self.T[rng.randrange(10)]); t["lastEditedAt"] = at
+                    facts.append((at, kind, sha))
+                raw["texts"].append(t)
+        for c in raw["statuses"].values(): rng.shuffle(c)
         return raw, facts, moved
 
     def may(self, facts):
-        owner = sorted((at, kind == "owner no") for at, kind in facts if kind.startswith("owner"))
+        owner = sorted((at, kind == "owner no") for at, kind, _ in facts if kind.startswith("owner"))
         if owner and owner[-1][1]: return False
-        against = [at for at, kind in facts if kind in ("owner no", "found")]
+        against = [at for at, kind, _ in facts if kind in ("owner no", "found")]
         if against: return bool(owner) and owner[-1][0] > max(against)
-        return any(kind in ("owner yes", "bot") for _, kind in facts)
+        return any(kind in ("owner yes", "bot") for _, kind, _ in facts)
 
     def test_no_history_is_believed_about_something_else(self):
         import random
         rng, seen = random.Random(366), {True: 0, False: 0}
-        for _ in range(4000):
+        for _ in range(8000):
             raw, facts, moved = self.history(rng)
-            try: v.decide(v.heard(SHA, 1, "o/r", moved, raw["checks"], raw["statuses"], raw["threads"], "boss")); got = True
+            words = v.heard(SHA, 1, "o/r", moved, raw["checks"], raw["statuses"], raw["texts"], "boss")
+            self.assertEqual({w.commit for w in words if not w.yes}, {c for _, kind, c in facts if kind in ("owner no", "found")})
+            try: v.decide(words); got = True
             except v.No: got = False
             self.assertEqual(got, self.may(facts), (raw, moved)); seen[got] += 1
         self.assertGreater(min(seen.values()), 400)
@@ -456,13 +460,23 @@ class WhatCounts(unittest.TestCase):
         tree = ast.parse(pathlib.Path(v.__file__).read_text())
         for f in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
             words = {n.value for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-            if f.name not in ("heard", "rounds", "threads"):
-                self.assertFalse(words & {"isResolved", "creator", "target_url", "details_url", "createdAt"}, f.name)
+            if f.name not in ("heard", "texts"):  # the one that reads, and the one that fetches
+                self.assertFalse(words & {"isResolved", "open", "creator", "target_url", "details_url", "createdAt", "submittedAt", "lastEditedAt", "editor"} - ({"open"} if f.name == "merge" else set()), f.name)
 
     def test_a_thread_that_was_not_read_to_its_end_is_a_no(self):
         for closed in (True, False):
-            t = thread("nit", closed); t["comments"]["pageInfo"]["hasNextPage"] = True
-            with self.assertRaisesRegex(v.No, "more comments"): v.heard(SHA, 1, "o/r", "", [bot()], [], [t], "boss")
+            with self.assertRaisesRegex(v.No, "more comments"): v.heard(SHA, 1, "o/r", "", [bot()], {}, [thread("nit", closed, more=True)], "boss")
+
+    def test_both_kinds_of_text_are_fetched_to_the_last_page(self):
+        pages = {"reviewThreads": [[{"isResolved": True, "path": "a.py", "comments": {"pageInfo": {"hasNextPage": True}, "nodes": [{"body": "one"}]}}], []], "reviews": [[{"body": "two"}], [{"body": "three"}]]}
+        gh = v.GitHub("o/r", "t")
+        def ask(path, body):
+            part = next(p for p in pages if p + "(" in body["query"]); n = int(body["variables"]["c"] or 0)
+            return {"data": {"repository": {"pullRequest": {part: {"pageInfo": {"hasNextPage": n == 0, "endCursor": "1"}, "nodes": pages[part][n]}}}}}
+        gh.ask = ask
+        self.assertEqual([(t["body"], t.get("more"), t.get("open")) for t in gh.texts(1)], [("one", True, False), ("two", None, None), ("three", None, None)])
+        gh.ask = lambda path, body: {"errors": ["no"]}
+        with self.assertRaisesRegex(v.No, "could not be read"): gh.texts(1)
 
 
 class UsableElsewhere(unittest.TestCase):
