@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import json
 import os
 import pathlib
@@ -147,25 +148,94 @@ def only_a_release(pr: dict, files: list[dict]) -> bool:
         and (pr["head"].get("repo") or {}).get("full_name") == (pr["base"].get("repo") or {}).get("full_name") and only_versions(files)
 
 
-def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict], owner: object, own_checks: bool = False) -> dict:
-    """A finished review of this very commit, with nothing critical or major left open."""
-    for t in threads:
-        if not t.get("isResolved"):
-            text = " ".join(str(c.get("body", "")) for c in t["comments"]["nodes"])
-            if SEVERE.search(text):
-                raise No(f"a critical or major review comment is open on {t.get('path')}", final=True)
-    bot = [] if own_checks else [r for r in runs if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha]
-    if any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in bot):
-        return {"by": REVIEWER, "url": next(r.get("html_url") for r in bot if r.get("conclusion") == "success")}
-    # Newest first: only the last word counts. A workflow can write a status too, so it has to come from the owner's account, and
-    # it has to say where the review can be read.
-    mine = next((s for s in statuses if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner), None)
-    if mine and mine.get("state") == "success" and mine.get("target_url"):
-        return {"by": OTHER_REVIEW, "url": mine["target_url"], "says": mine.get("description")}
+ROUNDS = 3
+# Something that runs and can fail: a test, or a check that the workflows call.
+GUARD = re.compile(r"(?:^|/)(?:tests?|__tests__|e2e|conformance)/|(?:^|[/_.-])(?:tests?|spec|guard|check|lint)[_.-]|[_.-](?:tests?|spec|guard|check)\.\w+$|^\.github/(?:workflows|actions)/", re.I)
+
+
+def root_cause(body: str, files: list[dict], count: int) -> dict | None:
+    """Repair, review and the next fault of the same kind, three times over, means that what makes them possible is still there. From
+    then on a pull request says which class of fault it was, what allowed it, and which check in this very change fails when it
+    comes back. Whether the words are true is for the reviewer. That they are there, and the check with them, is settled here."""
+    if count < ROUNDS:
+        return None
+    part = re.search(r"^#+ *Root cause *\n(.*?)(?=^#|\Z)", body.replace("\r", ""), re.M | re.S | re.I)
+    told = {k.lower(): v.strip() for k, v in re.findall(r"^\W*(Class|Allowed by|Made impossible by|Guard)\W*:\W*?[ \t]*(.+)$", part.group(1), re.M | re.I)} if part else {}
+    missing = [k for k in ("Class", "Allowed by", "Made impossible by", "Guard") if len(told.get(k.lower(), "")) < 8]
+    why = f"reviews found something critical or major on {count} commits of it. Stop repairing one finding at a time: "
+    if missing:
+        raise No(why + f"its text needs a part '## Root cause' with a line for each of Class, Allowed by, Made impossible by, Guard (missing: {', '.join(missing)})", final=True)
+    changed = {f["filename"] for f in files if f.get("status") in ("added", "modified", "renamed")}
+    guards = [g for g in re.findall(r"[\w./-]+", told["guard"]) if g in changed and GUARD.search(g)]
+    if not guards:
+        raise No(why + "'Guard' has to name a test or check that this pull request adds or changes", final=True)
+    return {"rounds": count, "class": told["class"], "guards": guards}
+
+
+@dataclasses.dataclass(frozen=True)
+class Word:
+    """One thing that was said about a change: when it was last said so, by whom, yes or no, where it can be read, and about which commit."""
+    at: str
+    by: str
+    yes: bool
+    where: str
+    says: str | None = None
+    commit: str = "?"
+
+
+def heard(sha: str, number: int, repo: str, moved: str, checks: list[dict], statuses: dict[str, list[dict]], texts: list[dict], owner: object, rewritten: str = "") -> list[Word]:
+    """The only place where what GitHub returns becomes something that counts, for the decision and for the count of rounds alike.
+    A yes is a word about this commit, this pull request and this target branch, or it is none. A no is a no for the whole pull
+    request, whichever of its commits it was said about: a new commit does not answer it. Where history was rewritten, a no may have
+    gone with it, so that is a no as well. What could not be read to its end is a refusal. Nothing below looks at the raw answers again."""
+    words, here = [], re.compile(rf"https://[^?#]*/{re.escape(repo)}/pull/{number}(?:[?#].*)?", re.I)
+    if rewritten:
+        words.append(Word(rewritten, "history", False, "earlier commits were replaced, and what was said about them went with them"))
+    for commit, all_ in statuses.items():
+        for s in all_:  # a workflow can write a status too, so it has to come from the owner's account
+            if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner:
+                yes, at = s.get("state") == "success", s.get("created_at") or ""
+                if not yes or (commit == sha and at > moved and here.fullmatch(s.get("target_url") or "")):
+                    words.append(Word(at or "9", OTHER_REVIEW, yes, s.get("target_url") or "", s.get("description") or f"state {s.get('state')}", commit))
+    for r in checks:
+        if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha and here.fullmatch(r.get("details_url") or "") \
+                and (r.get("started_at") or "") > moved and r.get("status") == "completed" and r.get("conclusion") == "success":
+            words.append(Word(r["started_at"], REVIEWER, True, r.get("html_url") or "", commit=sha))
+    for t in texts:
+        if t.get("more"):
+            raise No("a review thread has more comments than can be read at once", final=True)
+        # Words that somebody else changed are no longer the reviewer's. Changes asked for stay asked for, also when that was dismissed.
+        changed = t.get("editor") and (t["editor"] or {}).get("login") != (t.get("author") or {}).get("login")
+        if changed or t.get("state") in ("CHANGES_REQUESTED", "DISMISSED") or SEVERE.search(str(t.get("body") or "")):
+            if t.get("open"):
+                raise No(f"a critical or major review comment is open on {t.get('where')}", final=True)
+            at = max(t.get("lastEditedAt") or "", t.get("createdAt") or t.get("submittedAt") or "9")
+            words.append(Word(at, "comment", False, str(t.get("where")), commit=(t.get("originalCommit") or t.get("commit") or {}).get("oid") or "?"))
+    return words
+
+
+def decide(words: list[Word], own_checks: bool = False, release: bool = False, bot_says: str = "") -> dict:
+    """The one rule. The owner's account speaks for a second reviewer, and its last word on the commit has to be a yes if it spoke.
+    A no of anybody is answered only by such a yes that came later. Where nobody said no, the
+    bot's yes is enough, and a release that only counts versions up needs none."""
+    mine = [w for w in words if w.by == OTHER_REVIEW]
+    last = max(mine, key=lambda w: (w.at, not w.yes), default=None)  # said at the same time, the no counts
+    if last and not last.yes:
+        raise No(f"'{OTHER_REVIEW}' says no: {last.says}", final=True)
+    # A release is made anew for every change, and holds nothing but what was reviewed with that change.
+    noes = [w for w in words if not w.yes and not (release and w.by == "history")]
+    if last and all(last.at > w.at for w in noes):
+        return {"by": last.by, "url": last.where, "says": last.says}
+    if noes:
+        raise No(f"something critical or major was found ({max(noes, key=lambda w: w.at).where or 'by a review'}), so it needs the status '{OTHER_REVIEW}' from the owner's account, given after that")
+    if release:
+        return {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
     if own_checks:
         raise No(f"it changes what checks it, so it needs the status '{OTHER_REVIEW}' from the owner's account")
-    state = next((f"{REVIEWER} says: {(r.get('output') or {}).get('title') or r.get('status')}" for r in bot), f"{REVIEWER} has not looked at it")
-    raise No(f"no finished review of {sha[:12]} ({state})")
+    bot = next((w for w in words if w.by == REVIEWER), None)
+    if bot:
+        return {"by": bot.by, "url": bot.where}
+    raise No(f"no finished review of this commit for this pull request ({bot_says or REVIEWER + ' has not looked at it'})")
 
 
 # ── What GitHub says. ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -219,23 +289,26 @@ class GitHub:
     def jobs(self, run: dict) -> list[dict]:
         return self.every(f"actions/runs/{int(run['id'])}/jobs?filter=latest", "jobs")
 
-    def threads(self, number: int) -> list[dict]:
+    def texts(self, number: int) -> list[dict]:
+        """Everything a reviewer wrote: the comments on lines, and the bodies of the reviews themselves."""
         owner, name = self.repo.split("/")
-        q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
-        out, cursor = [], None
-        while True:
-            got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
-            try:
-                t = got["data"]["repository"]["pullRequest"]["reviewThreads"]
-                out += t["nodes"]
-                more, cursor = t["pageInfo"]["hasNextPage"], t["pageInfo"]["endCursor"]
-            except (KeyError, TypeError) as e:
-                raise No("the review comments could not be read") from e
-            if any(n["comments"]["pageInfo"]["hasNextPage"] for n in t["nodes"] if not n["isResolved"]):
-                raise No("an open thread has more comments than can be read at once: resolve it")
-            if not more:
-                return out
+        text = "body lastEditedAt author{login} editor{login}"
+        parts = {"reviewThreads": f"isResolved path comments(first:100){{pageInfo{{hasNextPage}} nodes{{{text} createdAt originalCommit{{oid}}}}}}", "reviews": f"{text} state submittedAt commit{{oid}}"}
+        out: list[dict] = []
+        for part, fields in parts.items():
+            q = f"query($o:String!,$r:String!,$n:Int!,$c:String){{repository(owner:$o,name:$r){{pullRequest(number:$n){{{part}(first:100,after:$c){{pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}}}}}}}"
+            more, cursor = True, None
+            while more:
+                got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
+                try:
+                    page = got["data"]["repository"]["pullRequest"][part]
+                    for n in page["nodes"]:
+                        out += [{**n, "where": "the text of a review"}] if part == "reviews" else \
+                            [{**c, "where": n["path"], "open": not n["isResolved"], "more": n["comments"]["pageInfo"]["hasNextPage"]} for c in n["comments"]["nodes"]]
+                    more, cursor = page["pageInfo"]["hasNextPage"], page["pageInfo"]["endCursor"]
+                except (KeyError, TypeError) as e:
+                    raise No("the review comments could not be read") from e
+        return out
 
 
 def on_main(gh: GitHub, ref: str) -> tuple[str, str]:
@@ -293,16 +366,22 @@ def merge(gh: GitHub, number: int) -> dict:
         if other["number"] != number and other["head"]["sha"] == sha and other["base"]["ref"] != main:
             raise No(f"#{other['number']} has the same commit and goes to {other['base']['ref']}; its runs cannot be told from this one's", final=True)
     listed, runs, others = gh.listed(), gh.runs(sha), gh.checks(sha)
-    moved = max((e.get("created_at") or "" for e in gh.every(f"issues/{number}/events") if "base" in str(e.get("event"))), default="")
+    events = gh.every(f"issues/{number}/events")
+    moved, rewritten = (max((e.get("created_at") or "9" for e in events if part in str(e.get("event"))), default="") for part in ("base", "force_pushed"))
     mine = [r for r in runs if (r.get("created_at") or "") > moved]
     checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
-    files = gh.every(f"pulls/{number}/files")
-    if only_a_release(pr, files):
-        review = {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
-    else:
-        review = reviewed(sha, others, gh.every(f"commits/{sha}/statuses"), gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
-    return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review}
+    files, commits = gh.every(f"pulls/{number}/files"), {c["sha"] for c in gh.every(f"pulls/{number}/commits")} | {sha}
+    if len(commits) < (pr.get("commits") or 0):
+        raise No("it has more commits than can be read, so what was said about some of them is not known", final=True)
+    statuses = {c: gh.every(f"commits/{c}/statuses") for c in sorted(commits)}
+    words = heard(sha, number, gh.repo, moved, others, statuses, gh.texts(number), listed.get("owner"), rewritten)
+    # How many commits something critical or major was found on, answered by now or not.
+    cause = root_cause(pr.get("body") or "", files, len({w.commit for w in words if not w.yes and w.by != "history"}))
+    bot = next((r for r in others if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai"), {})
+    review = decide(words, any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")), only_a_release(pr, files),
+                    f"{REVIEWER} says: {(bot.get('output') or {}).get('title') or bot['status']}" if bot else "")
+    return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review, **({"root_cause": cause} if cause else {})}
 
 
 # ── No job that publishes may go round it. ──────────────────────────────────────────────────────────────────────────────────
