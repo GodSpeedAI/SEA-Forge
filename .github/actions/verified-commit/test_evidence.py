@@ -24,7 +24,7 @@ def run(name="gate", conclusion="success", sha=SHA, status="completed", id=1, nu
 
 
 def check(name, conclusion="success", sha=SHA, status="completed", app="somebody", title=None):
-    return {"name": name, "conclusion": conclusion, "head_sha": sha, "status": status, "started_at": "2027-01-01T10:00:00Z", "id": 1, "app": {"slug": app}, "html_url": "https://x/c", "output": {"title": title}}
+    return {"name": name, "conclusion": conclusion, "head_sha": sha, "status": status, "started_at": "2027-01-01T10:00:00Z", "id": 1, "app": {"slug": app}, "html_url": "https://x/c", "details_url": "https://x/o/r/pull/1?scope=1", "output": {"title": title}}
 
 
 def bot(conclusion="success", sha=SHA, status="completed", title="Finished"):
@@ -185,6 +185,14 @@ class Merge(unittest.TestCase):
         said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
         self.no("was closed, so it needs", checks=[bot()], threads=[thread("🟠 Major", True)])
         self.assertEqual(self.yes(checks=[bot()], threads=[thread("🟠 Major", True)], statuses=[said])["by"], "independent-review")
+
+    def test_what_the_bot_said_about_another_pull_request_does_not_count(self):
+        for link in ("https://x/o/r/pull/2", "https://x/o/r/pull/11", "https://x/o/other/pull/1", "https://x/o/r/pull/2?of=/o/r/pull/1", "", None):
+            self.no("no finished review|has not looked at it", checks=[{**bot(), "details_url": link}])
+        for link in ("https://x/o/r/pull/1", "https://x/stack/O/R/pull/1#a"): self.yes(checks=[{**bot(), "details_url": link}])
+        later = {"events": [{"event": "base_ref_changed", "created_at": "2027-01-01T11:00:00Z"}], "runs": [{**run(), "created_at": "2027-01-01T12:00:00Z"}]}
+        self.no("no finished review|has not looked at it", checks=[bot()], **later)
+        self.yes(checks=[{**bot(), "started_at": "2027-01-01T12:00:00Z"}], **later)
 
     def test_the_owners_no_stands_whatever_the_bot_says(self):
         said = {"context": "independent-review", "state": "failure", "description": "critical", "target_url": "https://x/review", "creator": {"login": "boss"}}

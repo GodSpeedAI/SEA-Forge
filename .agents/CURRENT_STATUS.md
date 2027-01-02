@@ -3,9 +3,9 @@
 **Status revision:** 671
 **Recorded At:** 2027-01-02T11:45:29Z
 **Stage:** The merge check heeds a no
-**Summary:** A clean second review of what was merged found two ways past the merge check. A finished CodeRabbit run outweighed a rejection from the owner's account, and a critical or major comment that the author closed on their own change counted as repaired. Now the owner account's last word stops every kind of change, and a change that had such a comment needs another review, however the comment was closed.
+**Summary:** A clean second review of what was merged found two ways past the merge check. A finished CodeRabbit run outweighed a rejection from the owner's account, and a critical or major comment that the author closed on their own change counted as repaired. Now the owner account's last word stops every kind of change, and a change that had such a comment needs another review, however the comment was closed. The bot's success counts only for the pull request it links to.
 **Verified:**
-- test_evidence.py: 56 passed
+- test_evidence.py: 57 passed
 - evidence.py workflows .github/workflows: every job that publishes waits for the evidence
 **Limits:**
 - an agent that holds the owner's token can technically approve the override environment; only the rule forbids it

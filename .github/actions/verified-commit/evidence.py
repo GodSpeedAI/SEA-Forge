@@ -305,6 +305,10 @@ def merge(gh: GitHub, number: int) -> dict:
             raise No(f"#{other['number']} has the same commit and goes to {other['base']['ref']}; its runs cannot be told from this one's", final=True)
     listed, runs, others = gh.listed(), gh.runs(sha), gh.checks(sha)
     moved = max((e.get("created_at") or "" for e in gh.every(f"issues/{number}/events") if "base" in str(e.get("event"))), default="")
+    # The bot's check belongs to a commit too, and says in its link which pull request it read. What it said about another one, or
+    # before this one went to another branch, is not said about this.
+    here = re.compile(rf"https://[^?#]*/{re.escape(gh.repo)}/pull/{number}(?:[?#].*)?", re.I)
+    reviews = [r for r in others if (r.get("app") or {}).get("slug") != "coderabbitai" or (here.fullmatch(r.get("details_url") or "") and (r.get("started_at") or "") > moved)]
     mine = [r for r in runs if (r.get("created_at") or "") > moved]
     checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
@@ -313,7 +317,7 @@ def merge(gh: GitHub, number: int) -> dict:
     if only_a_release(pr, files):
         review = {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
     else:
-        review = reviewed(sha, others, statuses, gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
+        review = reviewed(sha, reviews, statuses, gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
     return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review}
 
 
