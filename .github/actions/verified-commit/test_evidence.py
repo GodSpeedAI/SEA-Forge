@@ -37,8 +37,8 @@ RELEASE = [{"filename": ".github/release-please-manifest.json", "status": "modif
            {"filename": "Cargo.toml", "status": "modified", "patch": '@@ -3 +3 @@\n [package]\n-version = "1.2.3" # x\n+version = "1.3.0" # x'}]
 
 
-def thread(text, resolved=None):
-    return {"isResolved": bool(resolved), "resolvedBy": {"login": resolved} if resolved else None, "path": "a.py", "comments": {"nodes": [{"body": text}]}}
+def thread(text, resolved=False):
+    return {"isResolved": resolved, "path": "a.py", "comments": {"nodes": [{"body": text}]}}
 
 
 class Hub(v.GitHub):
@@ -180,14 +180,11 @@ class Merge(unittest.TestCase):
     def test_a_stale_review(self): self.no("no finished review", checks=[bot(sha=OLD)])
     def test_open_severe_comment(self):
         for text in ("🟠 Major", "**Critical**", "[P1] broken"): self.no("is open", checks=[bot()], threads=[thread(text)])
-    def test_minor_or_resolved_comment_may_stay(self): self.yes(checks=[bot()], threads=[thread("🟡 Minor"), thread("🟠 Major", "coderabbitai")])
-    def test_a_severe_comment_closed_by_someone_else_needs_another_review(self):
+    def test_a_minor_comment_may_stay(self): self.yes(checks=[bot()], threads=[thread("🟡 Minor"), thread("🟡 Minor", True)])
+    def test_a_closed_severe_comment_needs_another_review(self):
         said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
-        for gone in ("author", "boss", "coderabbitai-fan"):
-            self.no("closed by someone other than its reviewer", checks=[bot()], threads=[thread("🟠 Major", gone)])
-            self.assertEqual(self.yes(checks=[bot()], threads=[thread("🟠 Major", gone)], statuses=[said])["by"], "independent-review")
-        self.no("closed by someone other", checks=[bot()], threads=[{**thread("🟠 Major", "x"), "resolvedBy": None}])
-        self.yes(checks=[bot()], threads=[thread("🟡 Minor", "author")])
+        self.no("was closed, so it needs", checks=[bot()], threads=[thread("🟠 Major", True)])
+        self.assertEqual(self.yes(checks=[bot()], threads=[thread("🟠 Major", True)], statuses=[said])["by"], "independent-review")
 
     def test_the_owners_no_stands_whatever_the_bot_says(self):
         said = {"context": "independent-review", "state": "failure", "description": "critical", "target_url": "https://x/review", "creator": {"login": "boss"}}

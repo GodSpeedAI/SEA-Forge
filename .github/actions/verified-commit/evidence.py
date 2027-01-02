@@ -163,9 +163,8 @@ def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dic
         if SEVERE.search(" ".join(str(c.get("body", "")) for c in t["comments"]["nodes"])):
             if not t.get("isResolved"):
                 raise No(f"a critical or major review comment is open on {t.get('path')}", final=True)
-            # The reviewer closes its own comment when it sees the repair. Closed by anyone else, nobody but that person says it is repaired.
-            if (t.get("resolvedBy") or {}).get("login") not in ("coderabbitai", "coderabbitai[bot]"):
-                closed = t.get("path")
+            # Its author can close it, or tell the bot to, with nothing repaired. So a second reviewer says whether it is.
+            closed = t.get("path")
     bot = [] if own_checks else [r for r in runs if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha]
     if not closed and any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in bot):
         return {"by": REVIEWER, "url": next(r.get("html_url") for r in bot if r.get("conclusion") == "success")}
@@ -173,7 +172,7 @@ def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dic
     if mine and mine.get("state") == "success" and mine.get("target_url"):
         return {"by": OTHER_REVIEW, "url": mine["target_url"], "says": mine.get("description")}
     if closed:
-        raise No(f"a critical or major comment on {closed} was closed by someone other than its reviewer, so it needs the status '{OTHER_REVIEW}' from the owner's account")
+        raise No(f"a critical or major comment on {closed} was closed, so it needs the status '{OTHER_REVIEW}' from the owner's account")
     if own_checks:
         raise No(f"it changes what checks it, so it needs the status '{OTHER_REVIEW}' from the owner's account")
     state = next((f"{REVIEWER} says: {(r.get('output') or {}).get('title') or r.get('status')}" for r in bot), f"{REVIEWER} has not looked at it")
@@ -234,7 +233,7 @@ class GitHub:
     def threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/")
         q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved resolvedBy{login} path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
+          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
         out, cursor = [], None
         while True:
             got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
