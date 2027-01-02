@@ -38,7 +38,7 @@ RELEASE = [{"filename": ".github/release-please-manifest.json", "status": "modif
 
 
 def thread(text, resolved=False):
-    return {"isResolved": resolved, "path": "a.py", "comments": {"nodes": [{"body": text}]}}
+    return {"isResolved": resolved, "path": "a.py", "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [{"body": text, "createdAt": "2027-01-01T11:00:00Z", "author": {"login": "coderabbitai"}}]}}
 
 
 class Hub(v.GitHub):
@@ -166,7 +166,7 @@ class Merge(unittest.TestCase):
         self.no("only a branch", pr={"base": {"ref": "side", "repo": repo}}); self.no("only a branch", pr={"head": {"sha": SHA, "ref": "main", "repo": {"full_name": "other/r"}}})
 
     def test_what_changes_the_checks_needs_more_than_the_bot(self):
-        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
+        said = {"context": "independent-review", "state": "success", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c", "creator": {"login": "boss"}}
         for name in (".github/workflows/ci.yml", ".github/actions/a/b.py", ".github/release-evidence.json"):
             for file in ({"filename": name}, {"filename": "gone", "previous_filename": name}):
                 self.no("changes what checks it", checks=[bot()], files=[file])
@@ -183,8 +183,8 @@ class Merge(unittest.TestCase):
         for text in ("🟠 Major", "**Critical**", "[P1] broken"): self.no("is open", checks=[bot()], threads=[thread(text)])
     def test_a_minor_comment_may_stay(self): self.yes(checks=[bot()], threads=[thread("🟡 Minor"), thread("🟡 Minor", True)])
     def test_a_closed_severe_comment_needs_another_review(self):
-        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
-        self.no("was closed, so it needs", checks=[bot()], threads=[thread("🟠 Major", True)])
+        said = {"context": "independent-review", "state": "success", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c", "creator": {"login": "boss"}}
+        self.no("critical or major was found", checks=[bot()], threads=[thread("🟠 Major", True)])
         self.assertEqual(self.yes(checks=[bot()], threads=[thread("🟠 Major", True)], statuses=[said])["by"], "independent-review")
 
     def test_what_the_bot_said_about_another_pull_request_does_not_count(self):
@@ -196,8 +196,8 @@ class Merge(unittest.TestCase):
         self.yes(checks=[{**bot(), "started_at": "2027-01-01T12:00:00Z"}], **later)
 
     def test_after_three_rounds_the_cause_has_to_be_named_and_guarded(self):
-        no = {"context": "independent-review", "state": "failure", "creator": {"login": "boss"}}; yes = {**no, "state": "success", "target_url": "https://x/review"}
-        on = lambda c: {**thread("🔴 Critical", True), "comments": {"nodes": [{"body": "🔴 Critical", "originalCommit": {"oid": c}}]}}
+        no = {"context": "independent-review", "state": "failure", "created_at": "2027-01-01T11:30:00Z", "creator": {"login": "boss"}}; yes = {**no, "state": "success", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c"}
+        on = lambda c: {**thread("🔴 Critical", True), "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [{"body": "🔴 Critical", "createdAt": "2027-01-01T11:00:00Z", "originalCommit": {"oid": c}}]}}
         told = "Text\n\n## Root cause\n- **Class:** a yes meant for one thing counts for another\n- **Allowed by:** it was looked up by commit only\n- **Made impossible by:** one place that binds it\n- **Guard:** `tests/test_bound.py`\n\n## More\n"
         guard = [*CHANGE, {"filename": "tests/test_bound.py", "status": "added", "patch": "@@ -0,0 +1 @@\n+a"}]
         two = {"threads": [on("c1"), on("c1"), on("c2")], "statuses": [yes]}
@@ -213,19 +213,19 @@ class Merge(unittest.TestCase):
         self.yes(**{**two, "said": {"c3": [{**no, "creator": {"login": "agent"}}]}})
 
     def test_the_owners_no_stands_whatever_the_bot_says(self):
-        said = {"context": "independent-review", "state": "failure", "description": "critical", "target_url": "https://x/review", "creator": {"login": "boss"}}
+        said = {"context": "independent-review", "state": "failure", "description": "critical", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c", "creator": {"login": "boss"}}
         release = {"files": RELEASE, "runs": [run(branch="release-please--branches--main")], "pr": {"user": {"type": "Bot"}, "head": {"sha": SHA, "ref": "release-please--branches--main", "repo": {"full_name": "o/r"}}}}
         self.assertEqual(self.yes(**release)["by"], "nobody")
         for state in ("failure", "error", "pending"):
-            for more in ({"checks": [bot()]}, release): self.no(f"says {state}", statuses=[{**said, "state": state}, {**said, "state": "success"}], **more)
-        self.yes(checks=[bot()], statuses=[{**said, "state": "success"}, said])
+            for more in ({"checks": [bot()]}, release): self.no("says no", statuses=[{**said, "state": state, "created_at": "2027-01-01T13:00:00Z"}, {**said, "state": "success"}], **more)
+        self.yes(checks=[bot()], statuses=[{**said, "state": "success", "created_at": "2027-01-01T13:00:00Z"}, said])
         self.yes(checks=[bot()], statuses=[{**said, "creator": {"login": "agent"}}])
 
     def test_another_reviewer_speaks_through_the_owner_and_says_where(self):
-        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
-        self.assertEqual(self.yes(statuses=[said])["url"], "https://x/review")
+        said = {"context": "independent-review", "state": "success", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c", "creator": {"login": "boss"}}
+        self.assertEqual(self.yes(statuses=[said])["url"], "https://x/o/r/pull/1#c")
         for other in ({"target_url": None}, {"creator": {"login": "github-actions[bot]"}}, {"creator": None}): self.no("no finished review", statuses=[{**said, **other}])
-        self.no("says failure", statuses=[{**said, "state": "failure"}, said])
+        self.no("says no", statuses=[{**said, "state": "failure"}, said])
         self.no("no finished review", statuses=[{**said, "creator": None}], list={"merge": {"ci.yml": ["gate"]}})
 
     def test_something_else_failed_or_still_runs(self):
@@ -403,17 +403,66 @@ class Command(unittest.TestCase):
             self.assertIn("NO:", said.getvalue())
 
 
-class WholeThreads(unittest.TestCase):
-    def read(self, more, resolved=False):
-        gh = v.GitHub("o/r", "t")
-        gh.ask = lambda path, body=None: {"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
-            {"isResolved": resolved, "path": "a.py", "comments": {"pageInfo": {"hasNextPage": more}, "nodes": [{"body": "nit"}]}}]}}}}}
-        return gh.threads(1)
+class WhatCounts(unittest.TestCase):
+    """Every yes is about something and was given at some time. Made-up histories are judged by the code and, independently, by the
+    facts they were made from, so a source that is believed about something else than it spoke of shows here, whatever it is."""
+    T = [f"2027-01-01T1{n}:00:00Z" for n in range(10)]
 
-    def test_an_open_thread_that_was_not_read_to_its_end_is_a_no(self):
-        with self.assertRaises(v.No): self.read(True)
-        self.assertEqual(len(self.read(True, resolved=True)), 1)
-        self.assertEqual(len(self.read(False)), 1)
+    def history(self, rng):
+        facts = []  # (time, kind, good)
+        raw = {"checks": [], "statuses": [], "threads": []}
+        moved = rng.choice(["", "", self.T[3]])
+        for _ in range(rng.randrange(1, 6)):
+            n = rng.randrange(10); at = self.T[n]
+            kind = rng.choice(["owner yes", "owner yes", "owner no", "someone", "bot", "bot", "severe", "severe", "minor", "edited"])
+            where = rng.choice(["https://x/o/r/pull/1#c", "https://x/o/r/pull/1", "https://x/o/r/pull/2", "https://x/other/r/pull/1", "", None])
+            here = where in ("https://x/o/r/pull/1#c", "https://x/o/r/pull/1") and at > moved
+            if kind in ("owner yes", "owner no", "someone"):
+                raw["statuses"].append({"context": "independent-review", "state": "failure" if kind == "owner no" else "success", "created_at": at, "target_url": where,
+                                        "creator": {"login": "agent" if kind == "someone" else "boss"}})
+                if kind == "owner no" or (kind == "owner yes" and here): facts.append((at, kind))
+            elif kind == "bot":
+                sha, end = rng.choice([SHA, SHA, OLD]), rng.choice(["success", "success", "neutral", "failure"])
+                raw["checks"].append({**bot(end, sha=sha), "started_at": at, "details_url": where})
+                if here and sha == SHA and end == "success": facts.append((at, "bot"))
+            else:
+                t = thread({"severe": "🟠 Major"}.get(kind, "nit"), True); node = t["comments"]["nodes"][0]; node["createdAt"] = at
+                if kind == "edited": node["editor"] = {"login": "agent"}
+                raw["threads"].append(t)
+                if kind != "minor": facts.append((at, "found"))
+        rng.shuffle(raw["statuses"])
+        return raw, facts, moved
+
+    def may(self, facts):
+        owner = sorted((at, kind == "owner no") for at, kind in facts if kind.startswith("owner"))
+        if owner and owner[-1][1]: return False
+        against = [at for at, kind in facts if kind in ("owner no", "found")]
+        if against: return bool(owner) and owner[-1][0] > max(against)
+        return any(kind in ("owner yes", "bot") for _, kind in facts)
+
+    def test_no_history_is_believed_about_something_else(self):
+        import random
+        rng, seen = random.Random(366), {True: 0, False: 0}
+        for _ in range(4000):
+            raw, facts, moved = self.history(rng)
+            try: v.decide(v.heard(SHA, 1, "o/r", moved, raw["checks"], raw["statuses"], raw["threads"], "boss")); got = True
+            except v.No: got = False
+            self.assertEqual(got, self.may(facts), (raw, moved)); seen[got] += 1
+        self.assertGreater(min(seen.values()), 400)
+
+    def test_only_one_place_reads_what_was_said(self):
+        """A new rule that looks at the raw answers itself would have to know again what each is about. That is how the faults came."""
+        import ast
+        tree = ast.parse(pathlib.Path(v.__file__).read_text())
+        for f in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+            words = {n.value for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+            if f.name not in ("heard", "rounds", "threads"):
+                self.assertFalse(words & {"isResolved", "creator", "target_url", "details_url", "createdAt"}, f.name)
+
+    def test_a_thread_that_was_not_read_to_its_end_is_a_no(self):
+        for closed in (True, False):
+            t = thread("nit", closed); t["comments"]["pageInfo"]["hasNextPage"] = True
+            with self.assertRaisesRegex(v.No, "more comments"): v.heard(SHA, 1, "o/r", "", [bot()], [], [t], "boss")
 
 
 class UsableElsewhere(unittest.TestCase):
