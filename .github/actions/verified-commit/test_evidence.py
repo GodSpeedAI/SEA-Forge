@@ -61,7 +61,8 @@ class Hub(v.GitHub):
         if p == "actions/runs": return {"workflow_runs": [{**r, "event": r["event"] or self.say["event"]} for r in self.say["runs"]]}
         if p.endswith("/jobs"): return {"jobs": next(r["jobs"] for r in self.say["runs"] if str(r["id"]) == p.split("/")[2])}
         if p.endswith("/check-runs"): return {"check_runs": self.say["checks"]}
-        if p.endswith("/statuses"): return self.say["statuses"]
+        if p.endswith("/statuses"): return self.say.get("said", {}).get(p.split("/")[1]) or (self.say["statuses"] if SHA in p else [])
+        if p.endswith("/commits"): return [{"sha": c} for c in [*self.say.get("said", {}), SHA]]
         if p.endswith("/files"): return self.say["files"]
         if p == "pulls": return self.say["others"]
         if p.endswith("/events"): return self.say["events"]
@@ -193,6 +194,23 @@ class Merge(unittest.TestCase):
         later = {"events": [{"event": "base_ref_changed", "created_at": "2027-01-01T11:00:00Z"}], "runs": [{**run(), "created_at": "2027-01-01T12:00:00Z"}]}
         self.no("no finished review|has not looked at it", checks=[bot()], **later)
         self.yes(checks=[{**bot(), "started_at": "2027-01-01T12:00:00Z"}], **later)
+
+    def test_after_three_rounds_the_cause_has_to_be_named_and_guarded(self):
+        no = {"context": "independent-review", "state": "failure", "creator": {"login": "boss"}}; yes = {**no, "state": "success", "target_url": "https://x/review"}
+        on = lambda c: {**thread("🔴 Critical", True), "comments": {"nodes": [{"body": "🔴 Critical", "originalCommit": {"oid": c}}]}}
+        told = "Text\n\n## Root cause\n- **Class:** a yes meant for one thing counts for another\n- **Allowed by:** it was looked up by commit only\n- **Made impossible by:** one place that binds it\n- **Guard:** `tests/test_bound.py`\n\n## More\n"
+        guard = [*CHANGE, {"filename": "tests/test_bound.py", "status": "added", "patch": "@@ -0,0 +1 @@\n+a"}]
+        two = {"threads": [on("c1"), on("c1"), on("c2")], "statuses": [yes]}
+        self.yes(**two)
+        # A finding of the bot on a third commit, or a no of the owner's account, also one that was followed by a yes.
+        for three in ({**two, "threads": [*two["threads"], on("c3")]}, {**two, "said": {"c3": [yes, no]}}, {**two, "statuses": [yes, no]}, {"statuses": [yes], "said": {"c1": [no], "c2": [no], "c3": [no]}}):
+            self.no("Stop repairing one finding at a time", **three)
+            self.no("Stop repairing", pr={"body": told}, **three)  # the check it names is not in the change
+            self.no("missing: Guard", pr={"body": told.replace("Guard", "Later")}, files=guard, **three)
+            self.no("name a test or check", pr={"body": told.replace("tests/test_bound.py", "src/a.py")}, files=guard, **three)
+            self.no("name a test or check", pr={"body": told}, files=[*CHANGE, {**guard[1], "status": "removed"}], **three)
+            self.assertEqual(v.merge(Hub(event="pull_request", pr={"body": told}, files=guard, **three), 1)["root_cause"]["guards"], ["tests/test_bound.py"])
+        self.yes(**{**two, "said": {"c3": [{**no, "creator": {"login": "agent"}}]}})
 
     def test_the_owners_no_stands_whatever_the_bot_says(self):
         said = {"context": "independent-review", "state": "failure", "description": "critical", "target_url": "https://x/review", "creator": {"login": "boss"}}

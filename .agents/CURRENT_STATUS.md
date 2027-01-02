@@ -1,13 +1,14 @@
 # Current Status
 
-**Status revision:** 671
-**Recorded At:** 2027-01-02T11:45:29Z
-**Stage:** The merge check heeds a no
-**Summary:** A clean second review of what was merged found two ways past the merge check. A finished CodeRabbit run outweighed a rejection from the owner's account, and a critical or major comment that the author closed on their own change counted as repaired. Now the owner account's last word stops every kind of change, and a change that had such a comment needs another review, however the comment was closed. The bot's success counts only for the pull request it links to.
+**Status revision:** 672
+**Recorded At:** 2027-01-02T12:26:22Z
+**Stage:** Three rounds, then the cause
+**Summary:** The owner's rule that three failed reviews end the repairing of single findings is enforced by the merge check now. It counts the commits of a pull request on which a review found something critical or major, and from the third it asks for the class of fault, what allowed it, what makes it impossible, and a test or check in the same change that fails when it comes back.
 **Verified:**
-- test_evidence.py: 57 passed
-- evidence.py workflows .github/workflows: every job that publishes waits for the evidence
+- test_evidence.py: 58 passed
 **Limits:**
+- A force push takes commits out of the count that the owner account's statuses give; comments of the bot stay counted
+- Whether a named cause is the true one is for the reviewer
 - an agent that holds the owner's token can technically approve the override environment; only the rule forbids it
 - matrix.py check exits 1: 0/123 VERIFIED, 75 partial, 24 unverified, 21 failed, 3 missing
 - 43 open rows have no next step yet

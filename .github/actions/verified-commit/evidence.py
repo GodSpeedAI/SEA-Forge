@@ -156,6 +156,38 @@ def last_word(statuses: list[dict], owner: object) -> dict | None:
     return mine
 
 
+ROUNDS = 3
+# Something that runs and can fail: a test, or a check that the workflows call.
+GUARD = re.compile(r"(?:^|/)(?:tests?|__tests__|e2e|conformance)/|(?:^|[/_.-])(?:tests?|spec|guard|check|lint)[_.-]|[_.-](?:tests?|spec|guard|check)\.\w+$|^\.github/(?:workflows|actions)/", re.I)
+
+
+def rounds(threads: list[dict], said: dict[str, list[dict]], owner: object) -> int:
+    """On how many commits of this pull request a review found something critical or major: the bot's comments, closed or not, and
+    what the owner's account said, also where it said something else later."""
+    found = {(n.get("originalCommit") or {}).get("oid") or "?" for t in threads for n in t["comments"]["nodes"] if SEVERE.search(str(n.get("body", "")))}
+    found |= {sha for sha, all_ in said.items() for s in all_ if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner and s.get("state") == "failure"}
+    return len(found)
+
+
+def root_cause(body: str, files: list[dict], count: int) -> dict | None:
+    """Repair, review and the next fault of the same kind, three times over, means that what makes them possible is still there. From
+    then on a pull request says which class of fault it was, what allowed it, and which check in this very change fails when it
+    comes back. Whether the words are true is for the reviewer. That they are there, and the check with them, is settled here."""
+    if count < ROUNDS:
+        return None
+    part = re.search(r"^#+ *Root cause *\n(.*?)(?=^#|\Z)", body.replace("\r", ""), re.M | re.S | re.I)
+    told = {k.lower(): v.strip() for k, v in re.findall(r"^\W*(Class|Allowed by|Made impossible by|Guard)\W*:\W*?[ \t]*(.+)$", part.group(1), re.M | re.I)} if part else {}
+    missing = [k for k in ("Class", "Allowed by", "Made impossible by", "Guard") if len(told.get(k.lower(), "")) < 8]
+    why = f"reviews found something critical or major on {count} commits of it. Stop repairing one finding at a time: "
+    if missing:
+        raise No(why + f"its text needs a part '## Root cause' with a line for each of Class, Allowed by, Made impossible by, Guard (missing: {', '.join(missing)})", final=True)
+    changed = {f["filename"] for f in files if f.get("status") in ("added", "modified", "renamed")}
+    guards = [g for g in re.findall(r"[\w./-]+", told["guard"]) if g in changed and GUARD.search(g)]
+    if not guards:
+        raise No(why + "'Guard' has to name a test or check that this pull request adds or changes", final=True)
+    return {"rounds": count, "class": told["class"], "guards": guards}
+
+
 def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict], owner: object, own_checks: bool = False) -> dict:
     """A finished review of this very commit, with nothing critical or major left open."""
     closed = None
@@ -233,7 +265,7 @@ class GitHub:
     def threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/")
         q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
+          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body originalCommit{oid}}}}}}}}"""
         out, cursor = [], None
         while True:
             got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
@@ -314,11 +346,15 @@ def merge(gh: GitHub, number: int) -> dict:
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
     files, statuses = gh.every(f"pulls/{number}/files"), gh.every(f"commits/{sha}/statuses")
     last_word(statuses, listed.get("owner"))
+    cause = None
     if only_a_release(pr, files):
         review = {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
     else:
-        review = reviewed(sha, reviews, statuses, gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
-    return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review}
+        threads = gh.threads(number)
+        said = {c["sha"]: gh.every(f"commits/{c['sha']}/statuses") for c in gh.every(f"pulls/{number}/commits") if c["sha"] != sha}
+        cause = root_cause(pr.get("body") or "", files, rounds(threads, {**said, sha: statuses}, listed.get("owner")))
+        review = reviewed(sha, reviews, statuses, threads, listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
+    return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review, **({"root_cause": cause} if cause else {})}
 
 
 # ── No job that publishes may go round it. ──────────────────────────────────────────────────────────────────────────────────
