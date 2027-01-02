@@ -213,6 +213,15 @@ class Merge(unittest.TestCase):
             self.assertEqual(v.merge(Hub(event="pull_request", pr={"body": told}, files=guard, **three), 1)["root_cause"]["guards"], ["tests/test_bound.py"])
         self.yes(**{**two, "said": {"c3": [{**no, "creator": {"login": "agent"}}]}})
 
+    def test_a_no_does_not_go_with_the_commits_it_was_said_about(self):
+        yes = {"context": "independent-review", "state": "success", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c", "creator": {"login": "boss"}}
+        pushed = lambda at: {"events": [{"event": "head_ref_force_pushed", "created_at": f"2027-01-01T{at}:00:00Z"}], "checks": [bot()]}
+        self.no("earlier commits were replaced", **pushed("11")); self.no("earlier commits were replaced", statuses=[yes], **pushed("13"))
+        self.assertEqual(self.yes(statuses=[yes], **pushed("11"))["by"], "independent-review")
+        release = {"files": RELEASE, "runs": [run(branch="release-please--branches--main")], "pr": {"user": {"type": "Bot"}, "head": {"sha": SHA, "ref": "release-please--branches--main", "repo": {"full_name": "o/r"}}}}
+        self.assertEqual(self.yes(**release, **pushed("11"))["by"], "nobody")
+        self.no("more commits than can be read", pr={"commits": 251}, checks=[bot()], statuses=[yes])
+
     def test_the_owners_no_stands_whatever_the_bot_says(self):
         said = {"context": "independent-review", "state": "failure", "description": "critical", "created_at": "2027-01-01T12:00:00Z", "target_url": "https://x/o/r/pull/1#c", "creator": {"login": "boss"}}
         release = {"files": RELEASE, "runs": [run(branch="release-please--branches--main")], "pr": {"user": {"type": "Bot"}, "head": {"sha": SHA, "ref": "release-please--branches--main", "repo": {"full_name": "o/r"}}}}
@@ -411,6 +420,8 @@ class WhatCounts(unittest.TestCase):
 
     def history(self, rng):
         facts, raw, moved = [], {"checks": [], "statuses": {SHA: [], OLD: []}, "texts": []}, rng.choice(["", "", self.T[3]])
+        raw["rewritten"] = rng.choice(["", "", "", self.T[rng.randrange(10)]])
+        if raw["rewritten"]: facts.append((raw["rewritten"], "gone", "?"))
         for _ in range(rng.randrange(1, 6)):
             at, sha = self.T[rng.randrange(10)], rng.choice([SHA, SHA, OLD])
             kind = rng.choice(["owner yes", "owner yes", "owner no", "someone", "bot", "bot", "found", "found", "minor"])
@@ -438,7 +449,7 @@ class WhatCounts(unittest.TestCase):
     def may(self, facts):
         owner = sorted((at, kind == "owner no") for at, kind, _ in facts if kind.startswith("owner"))
         if owner and owner[-1][1]: return False
-        against = [at for at, kind, _ in facts if kind in ("owner no", "found")]
+        against = [at for at, kind, _ in facts if kind in ("owner no", "found", "gone")]
         if against: return bool(owner) and owner[-1][0] > max(against)
         return any(kind in ("owner yes", "bot") for _, kind, _ in facts)
 
@@ -447,8 +458,8 @@ class WhatCounts(unittest.TestCase):
         rng, seen = random.Random(366), {True: 0, False: 0}
         for _ in range(8000):
             raw, facts, moved = self.history(rng)
-            words = v.heard(SHA, 1, "o/r", moved, raw["checks"], raw["statuses"], raw["texts"], "boss")
-            self.assertEqual({w.commit for w in words if not w.yes}, {c for _, kind, c in facts if kind in ("owner no", "found")})
+            words = v.heard(SHA, 1, "o/r", moved, raw["checks"], raw["statuses"], raw["texts"], "boss", raw["rewritten"])
+            self.assertEqual({w.commit for w in words if not w.yes}, {c for _, kind, c in facts if kind in ("owner no", "found", "gone")})
             try: v.decide(words); got = True
             except v.No: got = False
             self.assertEqual(got, self.may(facts), (raw, moved)); seen[got] += 1

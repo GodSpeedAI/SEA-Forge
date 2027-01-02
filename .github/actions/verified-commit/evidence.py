@@ -183,12 +183,14 @@ class Word:
     commit: str = "?"
 
 
-def heard(sha: str, number: int, repo: str, moved: str, checks: list[dict], statuses: dict[str, list[dict]], texts: list[dict], owner: object) -> list[Word]:
+def heard(sha: str, number: int, repo: str, moved: str, checks: list[dict], statuses: dict[str, list[dict]], texts: list[dict], owner: object, rewritten: str = "") -> list[Word]:
     """The only place where what GitHub returns becomes something that counts, for the decision and for the count of rounds alike.
     A yes is a word about this commit, this pull request and this target branch, or it is none. A no is a no for the whole pull
-    request, whichever of its commits it was said about: a new commit does not answer it. What could not be read to its end is a
-    refusal. Nothing below looks at the raw answers again."""
+    request, whichever of its commits it was said about: a new commit does not answer it. Where history was rewritten, a no may have
+    gone with it, so that is a no as well. What could not be read to its end is a refusal. Nothing below looks at the raw answers again."""
     words, here = [], re.compile(rf"https://[^?#]*/{re.escape(repo)}/pull/{number}(?:[?#].*)?", re.I)
+    if rewritten:
+        words.append(Word(rewritten, "history", False, "earlier commits were replaced, and what was said about them went with them"))
     for commit, all_ in statuses.items():
         for s in all_:  # a workflow can write a status too, so it has to come from the owner's account
             if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner:
@@ -220,7 +222,8 @@ def decide(words: list[Word], own_checks: bool = False, release: bool = False, b
     last = max(mine, key=lambda w: (w.at, not w.yes), default=None)  # said at the same time, the no counts
     if last and not last.yes:
         raise No(f"'{OTHER_REVIEW}' says no: {last.says}", final=True)
-    noes = [w for w in words if not w.yes]
+    # A release is made anew for every change, and holds nothing but what was reviewed with that change.
+    noes = [w for w in words if not w.yes and not (release and w.by == "history")]
     if last and all(last.at > w.at for w in noes):
         return {"by": last.by, "url": last.where, "says": last.says}
     if noes:
@@ -363,15 +366,18 @@ def merge(gh: GitHub, number: int) -> dict:
         if other["number"] != number and other["head"]["sha"] == sha and other["base"]["ref"] != main:
             raise No(f"#{other['number']} has the same commit and goes to {other['base']['ref']}; its runs cannot be told from this one's", final=True)
     listed, runs, others = gh.listed(), gh.runs(sha), gh.checks(sha)
-    moved = max((e.get("created_at") or "" for e in gh.every(f"issues/{number}/events") if "base" in str(e.get("event"))), default="")
+    events = gh.every(f"issues/{number}/events")
+    moved, rewritten = (max((e.get("created_at") or "9" for e in events if part in str(e.get("event"))), default="") for part in ("base", "force_pushed"))
     mine = [r for r in runs if (r.get("created_at") or "") > moved]
     checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
     files, commits = gh.every(f"pulls/{number}/files"), {c["sha"] for c in gh.every(f"pulls/{number}/commits")} | {sha}
+    if len(commits) < (pr.get("commits") or 0):
+        raise No("it has more commits than can be read, so what was said about some of them is not known", final=True)
     statuses = {c: gh.every(f"commits/{c}/statuses") for c in sorted(commits)}
-    words = heard(sha, number, gh.repo, moved, others, statuses, gh.texts(number), listed.get("owner"))
+    words = heard(sha, number, gh.repo, moved, others, statuses, gh.texts(number), listed.get("owner"), rewritten)
     # How many commits something critical or major was found on, answered by now or not.
-    cause = root_cause(pr.get("body") or "", files, len({w.commit for w in words if not w.yes}))
+    cause = root_cause(pr.get("body") or "", files, len({w.commit for w in words if not w.yes and w.by != "history"}))
     bot = next((r for r in others if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai"), {})
     review = decide(words, any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")), only_a_release(pr, files),
                     f"{REVIEWER} says: {(bot.get('output') or {}).get('title') or bot['status']}" if bot else "")
