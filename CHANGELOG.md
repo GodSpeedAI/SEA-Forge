@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.15.0...v0.15.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **ci:** one rule over everything said about a change, and a named cause after three rounds ([#366](https://github.com/GodSpeedAI/SEA-Forge/issues/366)) ([4eab1d4](https://github.com/GodSpeedAI/SEA-Forge/commit/4eab1d4aaf4436028f3bc8f18833e77a0b61e1b4))
+
 ## [0.15.0](https://github.com/GodSpeedAI/SEA-Forge/compare/v0.14.4...v0.15.0) (2027-01-01)
 
 
