@@ -147,21 +147,33 @@ def only_a_release(pr: dict, files: list[dict]) -> bool:
         and (pr["head"].get("repo") or {}).get("full_name") == (pr["base"].get("repo") or {}).get("full_name") and only_versions(files)
 
 
+def last_word(statuses: list[dict], owner: object) -> dict | None:
+    """What the owner's account said last about this commit. A workflow can write a status too, so it has to come from that account.
+    A no stands whatever any other review or kind of change says."""
+    mine = next((s for s in statuses if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner), None)  # newest first
+    if mine and mine.get("state") != "success":
+        raise No(f"'{OTHER_REVIEW}' says {mine.get('state')}: {mine.get('description') or 'no reason given'}", final=mine.get("state") != "pending")
+    return mine
+
+
 def reviewed(sha: str, runs: list[dict], statuses: list[dict], threads: list[dict], owner: object, own_checks: bool = False) -> dict:
     """A finished review of this very commit, with nothing critical or major left open."""
+    closed = None
     for t in threads:
-        if not t.get("isResolved"):
-            text = " ".join(str(c.get("body", "")) for c in t["comments"]["nodes"])
-            if SEVERE.search(text):
+        if SEVERE.search(" ".join(str(c.get("body", "")) for c in t["comments"]["nodes"])):
+            if not t.get("isResolved"):
                 raise No(f"a critical or major review comment is open on {t.get('path')}", final=True)
+            # The reviewer closes its own comment when it sees the repair. Closed by anyone else, nobody but that person says it is repaired.
+            if (t.get("resolvedBy") or {}).get("login") not in ("coderabbitai", "coderabbitai[bot]"):
+                closed = t.get("path")
     bot = [] if own_checks else [r for r in runs if r.get("name") == REVIEWER and (r.get("app") or {}).get("slug") == "coderabbitai" and r.get("head_sha") == sha]
-    if any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in bot):
+    if not closed and any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in bot):
         return {"by": REVIEWER, "url": next(r.get("html_url") for r in bot if r.get("conclusion") == "success")}
-    # Newest first: only the last word counts. A workflow can write a status too, so it has to come from the owner's account, and
-    # it has to say where the review can be read.
-    mine = next((s for s in statuses if s.get("context") == OTHER_REVIEW and owner and (s.get("creator") or {}).get("login") == owner), None)
+    mine = last_word(statuses, owner)
     if mine and mine.get("state") == "success" and mine.get("target_url"):
         return {"by": OTHER_REVIEW, "url": mine["target_url"], "says": mine.get("description")}
+    if closed:
+        raise No(f"a critical or major comment on {closed} was closed by someone other than its reviewer, so it needs the status '{OTHER_REVIEW}' from the owner's account")
     if own_checks:
         raise No(f"it changes what checks it, so it needs the status '{OTHER_REVIEW}' from the owner's account")
     state = next((f"{REVIEWER} says: {(r.get('output') or {}).get('title') or r.get('status')}" for r in bot), f"{REVIEWER} has not looked at it")
@@ -222,7 +234,7 @@ class GitHub:
     def threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/")
         q = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){
-          pageInfo{hasNextPage endCursor} nodes{isResolved path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
+          pageInfo{hasNextPage endCursor} nodes{isResolved resolvedBy{login} path comments(first:100){pageInfo{hasNextPage} nodes{body}}}}}}}"""
         out, cursor = [], None
         while True:
             got = self.ask("graphql", {"query": q, "variables": {"o": owner, "r": name, "n": number, "c": cursor}})
@@ -297,11 +309,12 @@ def merge(gh: GitHub, number: int) -> dict:
     mine = [r for r in runs if (r.get("created_at") or "") > moved]
     checks = checks_passed(named(listed, "merge"), mine, gh.jobs, sha, "pull_request", branch)
     all_finished(runs, [r for r in others if (r.get("app") or {}).get("slug") not in ("github-actions", "coderabbitai")])
-    files = gh.every(f"pulls/{number}/files")
+    files, statuses = gh.every(f"pulls/{number}/files"), gh.every(f"commits/{sha}/statuses")
+    last_word(statuses, listed.get("owner"))
     if only_a_release(pr, files):
         review = {"by": "nobody", "says": "only version numbers and the changelog, written by the release bot"}
     else:
-        review = reviewed(sha, others, gh.every(f"commits/{sha}/statuses"), gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
+        review = reviewed(sha, others, statuses, gh.threads(number), listed.get("owner"), any(CHECKING.match(str(f.get(k) or "")) for f in files for k in ("filename", "previous_filename")))
     return {"moment": "merge", "repository": gh.repo, "pull_request": number, "commit": sha, "checks": checks, "review": review}
 
 

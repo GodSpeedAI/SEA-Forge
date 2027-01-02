@@ -37,8 +37,8 @@ RELEASE = [{"filename": ".github/release-please-manifest.json", "status": "modif
            {"filename": "Cargo.toml", "status": "modified", "patch": '@@ -3 +3 @@\n [package]\n-version = "1.2.3" # x\n+version = "1.3.0" # x'}]
 
 
-def thread(text, resolved=False):
-    return {"isResolved": resolved, "path": "a.py", "comments": {"nodes": [{"body": text}]}}
+def thread(text, resolved=None):
+    return {"isResolved": bool(resolved), "resolvedBy": {"login": resolved} if resolved else None, "path": "a.py", "comments": {"nodes": [{"body": text}]}}
 
 
 class Hub(v.GitHub):
@@ -180,13 +180,29 @@ class Merge(unittest.TestCase):
     def test_a_stale_review(self): self.no("no finished review", checks=[bot(sha=OLD)])
     def test_open_severe_comment(self):
         for text in ("🟠 Major", "**Critical**", "[P1] broken"): self.no("is open", checks=[bot()], threads=[thread(text)])
-    def test_minor_or_resolved_comment_may_stay(self): self.yes(checks=[bot()], threads=[thread("🟡 Minor"), thread("🟠 Major", True)])
+    def test_minor_or_resolved_comment_may_stay(self): self.yes(checks=[bot()], threads=[thread("🟡 Minor"), thread("🟠 Major", "coderabbitai")])
+    def test_a_severe_comment_closed_by_someone_else_needs_another_review(self):
+        said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
+        for gone in ("author", "boss", "coderabbitai-fan"):
+            self.no("closed by someone other than its reviewer", checks=[bot()], threads=[thread("🟠 Major", gone)])
+            self.assertEqual(self.yes(checks=[bot()], threads=[thread("🟠 Major", gone)], statuses=[said])["by"], "independent-review")
+        self.no("closed by someone other", checks=[bot()], threads=[{**thread("🟠 Major", "x"), "resolvedBy": None}])
+        self.yes(checks=[bot()], threads=[thread("🟡 Minor", "author")])
+
+    def test_the_owners_no_stands_whatever_the_bot_says(self):
+        said = {"context": "independent-review", "state": "failure", "description": "critical", "target_url": "https://x/review", "creator": {"login": "boss"}}
+        release = {"files": RELEASE, "runs": [run(branch="release-please--branches--main")], "pr": {"user": {"type": "Bot"}, "head": {"sha": SHA, "ref": "release-please--branches--main", "repo": {"full_name": "o/r"}}}}
+        self.assertEqual(self.yes(**release)["by"], "nobody")
+        for state in ("failure", "error", "pending"):
+            for more in ({"checks": [bot()]}, release): self.no(f"says {state}", statuses=[{**said, "state": state}, {**said, "state": "success"}], **more)
+        self.yes(checks=[bot()], statuses=[{**said, "state": "success"}, said])
+        self.yes(checks=[bot()], statuses=[{**said, "creator": {"login": "agent"}}])
 
     def test_another_reviewer_speaks_through_the_owner_and_says_where(self):
         said = {"context": "independent-review", "state": "success", "target_url": "https://x/review", "creator": {"login": "boss"}}
         self.assertEqual(self.yes(statuses=[said])["url"], "https://x/review")
         for other in ({"target_url": None}, {"creator": {"login": "github-actions[bot]"}}, {"creator": None}): self.no("no finished review", statuses=[{**said, **other}])
-        self.no("no finished review", statuses=[{**said, "state": "failure"}, said])
+        self.no("says failure", statuses=[{**said, "state": "failure"}, said])
         self.no("no finished review", statuses=[{**said, "creator": None}], list={"merge": {"ci.yml": ["gate"]}})
 
     def test_something_else_failed_or_still_runs(self):

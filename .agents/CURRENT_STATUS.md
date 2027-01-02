@@ -1,15 +1,13 @@
 # Current Status
 
-**Status revision:** 670
-**Recorded At:** 2027-01-01T23:02:16Z
-**Stage:** SEA-Forge can decide whether a phone may be enrolled (Horizon #184)
-**Summary:** A new operation kind, device_enrollment: no rule about capabilities or actions matches it, an allow rule names subjects and resources and can carry nothing else (an independent review found that conditions were dropped silently), and a request must carry the digest of the exact device. The release checker now refuses when an open review thread cannot be read to its end. One link in old evidence pointed at a path on one machine, which kept GitHub from unpacking this repository as an action; it is relative now and a test refuses such links. The commit a caller expects is now checked however it asks; it was ignored when a tag was named. No approval can enrol a device: the loader refuses such rules and a request that carries one is refused.
+**Status revision:** 671
+**Recorded At:** 2027-01-02T11:45:29Z
+**Stage:** The merge check heeds a no
+**Summary:** A clean second review of what was merged found two ways past the merge check. A finished CodeRabbit run outweighed a rejection from the owner's account, and a critical or major comment that the author closed on their own change counted as repaired. Now the owner account's last word stops every kind of change, and such a comment needs another review unless its reviewer closed it.
 **Verified:**
-- cargo test -p sea-forge-authority: every test binary passed (cep_authority: 43)
-- test_evidence.py: 54 passed
-- Horizon's client against this server: 5 live tests passed, among them a real yes replayed for another phone (refused)
+- test_evidence.py: 56 passed
+- evidence.py workflows .github/workflows: every job that publishes waits for the evidence
 **Limits:**
-- the new release flow has not published anything yet; its first real run is the next release
 - an agent that holds the owner's token can technically approve the override environment; only the rule forbids it
 - matrix.py check exits 1: 0/123 VERIFIED, 75 partial, 24 unverified, 21 failed, 3 missing
 - 43 open rows have no next step yet
@@ -18,11 +16,10 @@
 - #149 phone passkey test over tailscale serve is NOT_RUN and needs the owner
 - 3 open material defects remain in .agents/reports/2026-12-27-federation-closure/defects.json: DEF-RELEASE-PINS, DEF-LIVE-PROOFS, DEF-INDEPENDENT-RECHECKS
 - Federation closure remains incomplete (never call complete until matrix.py check passes at 123/123 with 0 open material defects)
-**Next:** Release this, then the Horizon side (#184), then the owner repeats the phone test (#149). Pin the checker in the other four repositories and require their checks on main.
+**Next:** Pin the new checker in the other repositories, publish Workbench 0.8.2 and Horizon 0.11.2, run the live journeys on them and judge the requirements again.
 **Evidence:**
+- `.github/actions/verified-commit/evidence.py`
 - `.github/actions/verified-commit/test_evidence.py`
-- `.github/release-evidence.json`
 - `.agents/reports/2026-12-27-federation-closure/matrix.py`
-- `.agents/reports/2026-12-27-federation-closure/settlement.json`
 **Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/305
 **Ledger:** `.agents/LESSONS.md`
