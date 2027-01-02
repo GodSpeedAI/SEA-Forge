@@ -56,7 +56,7 @@ tempfile.workspace = true
 # breakaway probe re-execs this test binary as the workload and needs the
 # raw CreateProcessW call the interpreter-based probes could not make.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
